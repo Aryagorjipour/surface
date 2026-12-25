@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/Aryagorjipour/surface/internal/mailbox"
+	"github.com/Aryagorjipour/surface/pkg/mailboxclient"
 	"github.com/Aryagorjipour/surface/pkg/session"
 )
 
@@ -86,7 +87,7 @@ func TestMailboxRoundTrip(t *testing.T) {
 	if bytes.Contains(body, []byte("meet at the dock")) {
 		t.Fatal("plaintext on the shelf")
 	}
-	req, err := http.NewRequest(http.MethodGet, srv.URL+"/mailbox/"+mailbox.SlotOf(bob.Public()).String(), nil)
+	req, err := http.NewRequest(http.MethodGet, srv.URL+"/mailbox/"+mailboxclient.SlotOf(bob.Public()).String(), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -119,8 +120,8 @@ func TestMailboxRoundTrip(t *testing.T) {
 		t.Fatalf("pull fields %+v", rows[0])
 	}
 
-	var got []mailbox.Delivered
-	show := func(d mailbox.Delivered) error {
+	var got []mailboxclient.Delivered
+	show := func(d mailboxclient.Delivered) error {
 		got = append(got, d)
 		return nil
 	}
@@ -138,7 +139,7 @@ func TestMailboxRoundTrip(t *testing.T) {
 		t.Fatalf("second collect %+v", got)
 	}
 	if _, err := store.db.ExecContext(ctx, `INSERT INTO mailbox (id, slot, body, expires_at) VALUES (?, ?, ?, ?)`,
-		id.String(), mailbox.SlotOf(bob.Public()).String(), body, time.Now().Add(time.Hour).Unix()); err != nil {
+		id.String(), mailboxclient.SlotOf(bob.Public()).String(), body, time.Now().Add(time.Hour).Unix()); err != nil {
 		t.Fatal(err)
 	}
 	got = nil
@@ -183,7 +184,7 @@ func TestMailboxTamperAndUnknown(t *testing.T) {
 		t.Fatal(err)
 	}
 	var shown int
-	if err := bob.Collect(ctx, func(mailbox.Delivered) error {
+	if err := bob.Collect(ctx, func(mailboxclient.Delivered) error {
 		shown++
 		return nil
 	}); err != nil {
@@ -209,7 +210,7 @@ func TestMailboxTamperAndUnknown(t *testing.T) {
 		t.Fatal(err)
 	}
 	shown = 0
-	if err := stranger.Collect(ctx, func(mailbox.Delivered) error {
+	if err := stranger.Collect(ctx, func(mailboxclient.Delivered) error {
 		shown++
 		return nil
 	}); err != nil {
@@ -233,7 +234,7 @@ func TestMailboxLeaveRefusals(t *testing.T) {
 	root := t.TempDir()
 	alice := openTestBox(t, filepath.Join(root, "alice"), "alice", srv.URL)
 	bob := openTestBox(t, filepath.Join(root, "bob"), "bob", srv.URL)
-	if _, err := alice.Leave(ctx, "bob", "nope"); !errors.Is(err, mailbox.ErrNoKey) {
+	if _, err := alice.Leave(ctx, "bob", "nope"); !errors.Is(err, mailboxclient.ErrNoKey) {
 		t.Fatalf("no key: %v", err)
 	}
 	if rows := mailboxCount(t, store); rows != 0 || outboxFiles(t, filepath.Join(root, "alice")) != 0 {
@@ -243,7 +244,7 @@ func TestMailboxLeaveRefusals(t *testing.T) {
 	if err := busy.Hold("bob", bob.Public().String()); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := busy.Leave(ctx, "bob", "nope"); !errors.Is(err, mailbox.ErrBusy) {
+	if _, err := busy.Leave(ctx, "bob", "nope"); !errors.Is(err, mailboxclient.ErrBusy) {
 		t.Fatalf("busy: %v", err)
 	}
 	if rows := mailboxCount(t, store); rows != 0 || outboxFiles(t, filepath.Join(root, "busy")) != 0 {
@@ -252,7 +253,7 @@ func TestMailboxLeaveRefusals(t *testing.T) {
 	if err := alice.Hold("bob", bob.Public().String()); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := alice.Leave(ctx, "bob", strings.Repeat("x", mailbox.MaxPlain+1)); !errors.Is(err, mailbox.ErrTooBig) {
+	if _, err := alice.Leave(ctx, "bob", strings.Repeat("x", mailboxclient.MaxPlain+1)); !errors.Is(err, mailboxclient.ErrTooBig) {
 		t.Fatalf("long: %v", err)
 	}
 	if rows := mailboxCount(t, store); rows != 0 || outboxFiles(t, filepath.Join(root, "alice")) != 0 {
@@ -488,7 +489,7 @@ func TestMailboxKeyPossessionBypassRejected(t *testing.T) {
 		t.Fatalf("register stolen mailbox key %d", resp.StatusCode)
 	}
 
-	slot := mailbox.SlotOf(alice.Public()).String()
+	slot := mailboxclient.SlotOf(alice.Public()).String()
 	req, err = http.NewRequest(http.MethodGet, srv.URL+"/mailbox/"+slot, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -569,7 +570,7 @@ func TestMailboxOwnerOnlyFetchAndDelete(t *testing.T) {
 		return resp.StatusCode
 	}
 
-	slot := mailbox.SlotOf(alice.Public()).String()
+	slot := mailboxclient.SlotOf(alice.Public()).String()
 	if code := getAs(carolToken, alice.Public().String(), slot); code != http.StatusForbidden {
 		t.Fatalf("carol get alice mailbox %d", code)
 	}
@@ -643,7 +644,7 @@ func TestMailboxExpireBeforeCollect(t *testing.T) {
 	bob.SetSession(token)
 	mailboxOwnerSessions.Store(bob.Public().String(), token)
 	var shown int
-	if err := bob.Collect(ctx, func(mailbox.Delivered) error {
+	if err := bob.Collect(ctx, func(mailboxclient.Delivered) error {
 		shown++
 		return nil
 	}); err != nil {
@@ -678,7 +679,7 @@ func mountMailboxServer(t *testing.T, ttl time.Duration) (*Store, *httptest.Serv
 
 var mailboxOwnerSessions sync.Map
 
-func mailboxOwnerSession(box *mailbox.Box) string {
+func mailboxOwnerSession(box *mailboxclient.Box) string {
 	if box == nil {
 		return ""
 	}
@@ -709,7 +710,7 @@ func callMuxMailboxAs(mux *http.ServeMux, method, target, body, mailboxKey, sess
 	return rec
 }
 
-func mailboxChatSessionBox(t *testing.T, endpoint string, box *mailbox.Box) (string, string) {
+func mailboxChatSessionBox(t *testing.T, endpoint string, box *mailboxclient.Box) (string, string) {
 	t.Helper()
 	priv, err := ecdh.X25519().GenerateKey(rand.Reader)
 	if err != nil {
@@ -802,19 +803,19 @@ func registerMailboxOwner(t *testing.T, endpoint, pub, token, mailboxKey string)
 	}
 }
 
-func openTestBox(t *testing.T, dir, me, endpoint string) *mailbox.Box {
+func openTestBox(t *testing.T, dir, me, endpoint string) *mailboxclient.Box {
 	t.Helper()
 	return openTestBoxBusyFunc(t, dir, me, endpoint, func(string) bool { return false })
 }
 
-func openTestBoxBusy(t *testing.T, dir, me, endpoint string) *mailbox.Box {
+func openTestBoxBusy(t *testing.T, dir, me, endpoint string) *mailboxclient.Box {
 	t.Helper()
 	return openTestBoxBusyFunc(t, dir, me, endpoint, func(string) bool { return true })
 }
 
-func openTestBoxBusyFunc(t *testing.T, dir, me, endpoint string, busy func(string) bool) *mailbox.Box {
+func openTestBoxBusyFunc(t *testing.T, dir, me, endpoint string, busy func(string) bool) *mailboxclient.Box {
 	t.Helper()
-	box, err := mailbox.Open(mailbox.Config{
+	box, err := mailboxclient.Open(mailboxclient.Config{
 		Dir:      dir,
 		Me:       me,
 		TTL:      time.Hour,

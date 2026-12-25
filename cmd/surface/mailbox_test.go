@@ -15,7 +15,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Aryagorjipour/surface/internal/mailbox"
+	"github.com/Aryagorjipour/surface/pkg/mailboxclient"
 	tea "github.com/charmbracelet/bubbletea"
 )
 
@@ -111,7 +111,7 @@ func TestMailboxCommands(t *testing.T) {
 	}
 
 	dir := t.TempDir()
-	box, err := mailbox.Open(mailbox.Config{
+	box, err := mailboxclient.Open(mailboxclient.Config{
 		Dir: dir, Me: "alice", TTL: time.Hour, Endpoint: a.base, Bearer: a.token,
 		Busy: func(peer string) bool { return a.registry.Owns(peer) },
 	})
@@ -134,7 +134,7 @@ func TestMailboxCommands(t *testing.T) {
 		t.Fatalf("no key %q", got)
 	}
 
-	peer, err := mailbox.Open(mailbox.Config{
+	peer, err := mailboxclient.Open(mailboxclient.Config{
 		Dir: filepath.Join(t.TempDir(), "bob"), Me: "bob", TTL: time.Hour, Endpoint: a.base, Bearer: a.token,
 		Busy: func(string) bool { return false },
 	})
@@ -170,7 +170,7 @@ func TestCollectLogsClassOnly(t *testing.T) {
 		token:  "tok",
 		logger: slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelWarn})),
 	}
-	box, err := mailbox.Open(mailbox.Config{
+	box, err := mailboxclient.Open(mailboxclient.Config{
 		Dir: t.TempDir(), Me: "alice", TTL: time.Hour, Endpoint: a.base, Bearer: a.token,
 		Busy: func(string) bool { return false },
 	})
@@ -218,7 +218,7 @@ func TestHeartbeatCollectsWhenOpen(t *testing.T) {
 		t.Fatalf("unset gets %d", gets)
 	}
 	mu.Unlock()
-	box, err := mailbox.Open(mailbox.Config{
+	box, err := mailboxclient.Open(mailboxclient.Config{
 		Dir: t.TempDir(), Me: "alice", TTL: time.Hour, Endpoint: srv.URL, Bearer: "tok",
 		Busy: func(string) bool { return false },
 	})
@@ -278,8 +278,8 @@ func TestMailboxDuringBootstrap(t *testing.T) {
 		}
 	}))
 	defer boxSrv.Close()
-	openBox := func(a *app, me string) *mailbox.Box {
-		box, err := mailbox.Open(mailbox.Config{
+	openBox := func(a *app, me string) *mailboxclient.Box {
+		box, err := mailboxclient.Open(mailboxclient.Config{
 			Dir: t.TempDir(), Me: me, TTL: time.Hour, Endpoint: boxSrv.URL, Bearer: "dev",
 			Busy: func(string) bool { return false },
 		})
@@ -318,7 +318,7 @@ func TestMailboxDuringBootstrap(t *testing.T) {
 		t.Fatalf("after %q", again)
 	}
 	var got []string
-	if err := bob.Collect(context.Background(), func(d mailbox.Delivered) error {
+	if err := bob.Collect(context.Background(), func(d mailboxclient.Delivered) error {
 		got = append(got, d.Text)
 		return nil
 	}); err != nil {

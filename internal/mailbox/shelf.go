@@ -5,17 +5,22 @@ import (
 	"context"
 	"database/sql"
 	"time"
+
+	"github.com/Aryagorjipour/surface/pkg/mailboxclient"
 )
 
+// Shelf is the connector store for sealed drops.
 type Shelf struct {
 	db  *sql.DB
 	ttl time.Duration
 	now func() time.Time
 }
 
+// NewShelf returns a shelf that expires rows after ttl.
+// now defaults to time.Now when nil.
 func NewShelf(db *sql.DB, ttl time.Duration, now func() time.Time) (*Shelf, error) {
 	if db == nil || ttl <= 0 {
-		return nil, ErrInvalid
+		return nil, mailboxclient.ErrInvalid
 	}
 	if now == nil {
 		now = time.Now
@@ -23,9 +28,10 @@ func NewShelf(db *sql.DB, ttl time.Duration, now func() time.Time) (*Shelf, erro
 	return &Shelf{db: db, ttl: ttl, now: now}, nil
 }
 
+// Migrate creates the mailbox table and slot index.
 func Migrate(ctx context.Context, db *sql.DB) error {
 	if db == nil {
-		return ErrInvalid
+		return mailboxclient.ErrInvalid
 	}
 	if ctx == nil {
 		ctx = context.Background()
@@ -44,9 +50,10 @@ func Migrate(ctx context.Context, db *sql.DB) error {
 	return err
 }
 
+// Remove drops the mailbox table.
 func Remove(ctx context.Context, db *sql.DB) error {
 	if db == nil {
-		return ErrInvalid
+		return mailboxclient.ErrInvalid
 	}
 	if ctx == nil {
 		ctx = context.Background()
@@ -57,14 +64,15 @@ func Remove(ctx context.Context, db *sql.DB) error {
 
 // Stage inserts one body for id with expires_at = now+ttl.
 // The same id and the same bytes leave expires_at unchanged.
-// The same id and different bytes return ErrConflict.
-func (s *Shelf) Stage(ctx context.Context, id DropID, slot Slot, body Ciphertext) error {
+// The same id and different bytes return mailboxclient.ErrConflict.
+func (s *Shelf) Stage(ctx context.Context, id mailboxclient.DropID, slot mailboxclient.Slot, body mailboxclient.Ciphertext) error {
 	if s == nil || s.db == nil {
-		return ErrInvalid
+		return mailboxclient.ErrInvalid
 	}
-	n := len(body.raw)
-	if n < headerLen || n > MaxBytes {
-		return ErrTooBig
+	raw := body.Bytes()
+	n := len(raw)
+	if n < mailboxclient.MinBytes || n > mailboxclient.MaxBytes {
+		return mailboxclient.ErrTooBig
 	}
 	if ctx == nil {
 		ctx = context.Background()
@@ -78,24 +86,24 @@ func (s *Shelf) Stage(ctx context.Context, id DropID, slot Slot, body Ciphertext
 	if _, err := tx.ExecContext(ctx, `
 		INSERT INTO mailbox (id, slot, body, expires_at)
 		VALUES (?, ?, ?, ?)
-		ON CONFLICT(id) DO NOTHING`, id.String(), slot.String(), body.raw, exp); err != nil {
+		ON CONFLICT(id) DO NOTHING`, id.String(), slot.String(), raw, exp); err != nil {
 		return err
 	}
 	var existing []byte
 	if err := tx.QueryRowContext(ctx, `SELECT body FROM mailbox WHERE id = ?`, id.String()).Scan(&existing); err != nil {
 		return err
 	}
-	if !bytes.Equal(existing, body.raw) {
-		return ErrConflict
+	if !bytes.Equal(existing, raw) {
+		return mailboxclient.ErrConflict
 	}
 	return tx.Commit()
 }
 
 // Pull returns at most 32 unexpired rows for slot, oldest expiry first.
 // It does not delete.
-func (s *Shelf) Pull(ctx context.Context, slot Slot, now time.Time) ([]Stored, error) {
+func (s *Shelf) Pull(ctx context.Context, slot mailboxclient.Slot, now time.Time) ([]mailboxclient.Stored, error) {
 	if s == nil || s.db == nil {
-		return nil, ErrInvalid
+		return nil, mailboxclient.ErrInvalid
 	}
 	if ctx == nil {
 		ctx = context.Background()
@@ -109,18 +117,18 @@ func (s *Shelf) Pull(ctx context.Context, slot Slot, now time.Time) ([]Stored, e
 		return nil, err
 	}
 	defer func() { _ = rows.Close() }()
-	out := []Stored{}
+	out := []mailboxclient.Stored{}
 	for rows.Next() {
 		var idText string
 		var blob []byte
 		if err := rows.Scan(&idText, &blob); err != nil {
 			return nil, err
 		}
-		id, err := ParseDropID(idText)
+		id, err := mailboxclient.ParseDropID(idText)
 		if err != nil {
-			return nil, ErrInvalid
+			return nil, mailboxclient.ErrInvalid
 		}
-		out = append(out, Stored{ID: id, Body: Ciphertext{raw: append([]byte(nil), blob...)}})
+		out = append(out, mailboxclient.Stored{ID: id, Body: mailboxclient.RawCiphertext(blob)})
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
@@ -128,10 +136,10 @@ func (s *Shelf) Pull(ctx context.Context, slot Slot, now time.Time) ([]Stored, e
 	return out, nil
 }
 
-// SlotOfID returns the slot stored for id. A missing row is ErrInvalid.
-func (s *Shelf) SlotOfID(ctx context.Context, id DropID) (Slot, error) {
+// SlotOfID returns the slot stored for id. A missing row is mailboxclient.ErrInvalid.
+func (s *Shelf) SlotOfID(ctx context.Context, id mailboxclient.DropID) (mailboxclient.Slot, error) {
 	if s == nil || s.db == nil {
-		return Slot{}, ErrInvalid
+		return mailboxclient.Slot{}, mailboxclient.ErrInvalid
 	}
 	if ctx == nil {
 		ctx = context.Background()
@@ -139,17 +147,18 @@ func (s *Shelf) SlotOfID(ctx context.Context, id DropID) (Slot, error) {
 	var text string
 	err := s.db.QueryRowContext(ctx, `SELECT slot FROM mailbox WHERE id = ?`, id.String()).Scan(&text)
 	if err == sql.ErrNoRows {
-		return Slot{}, ErrInvalid
+		return mailboxclient.Slot{}, mailboxclient.ErrInvalid
 	}
 	if err != nil {
-		return Slot{}, err
+		return mailboxclient.Slot{}, err
 	}
-	return ParseSlot(text)
+	return mailboxclient.ParseSlot(text)
 }
 
-func (s *Shelf) Delete(ctx context.Context, id DropID) error {
+// Delete removes id. A missing row is success.
+func (s *Shelf) Delete(ctx context.Context, id mailboxclient.DropID) error {
 	if s == nil || s.db == nil {
-		return ErrInvalid
+		return mailboxclient.ErrInvalid
 	}
 	if ctx == nil {
 		ctx = context.Background()
@@ -158,9 +167,10 @@ func (s *Shelf) Delete(ctx context.Context, id DropID) error {
 	return err
 }
 
+// Expire deletes rows whose expires_at is at or before now.
 func (s *Shelf) Expire(ctx context.Context, now time.Time) error {
 	if s == nil || s.db == nil {
-		return ErrInvalid
+		return mailboxclient.ErrInvalid
 	}
 	if ctx == nil {
 		ctx = context.Background()
@@ -202,3 +212,5 @@ func (s *Shelf) count(ctx context.Context) (int, error) {
 	err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM mailbox`).Scan(&n)
 	return n, err
 }
+
+const pullLimit = 32

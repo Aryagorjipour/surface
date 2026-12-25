@@ -6,7 +6,6 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"net"
 	"net/http"
@@ -291,30 +290,23 @@ func (a *app) postDone(id string) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
-	resp, err := a.doCtx(ctx, http.MethodPost, a.base+"/requests/"+id+"/punch", []byte(`{"done":true}`))
+	c, err := a.connector()
 	if err != nil {
 		return
 	}
-	a.drain(resp.Body)
+	_ = c.PunchDone(ctx, id)
 }
 
 func (a *app) postTicket(ctx context.Context, id, ticket string) string {
-	body := `{"ticket":"` + ticket + `"}`
-	resp, err := a.doCtx(ctx, http.MethodPost, a.base+"/requests/"+id+"/punch", []byte(body))
+	c, err := a.connector()
 	if err != nil {
 		return ""
 	}
-	defer a.drain(resp.Body)
-	if resp.StatusCode != http.StatusOK {
+	peer, err := c.PunchTicket(ctx, id, ticket)
+	if err != nil {
 		return ""
 	}
-	var out struct {
-		Peer string `json:"peer"`
-	}
-	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
-		return ""
-	}
-	return out.Peer
+	return peer
 }
 
 func (a *app) punchPath(ctx context.Context, id, caller, target string, proof session.HandshakeKey, dialer bool) {

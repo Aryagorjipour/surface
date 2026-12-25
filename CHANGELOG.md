@@ -66,6 +66,7 @@ First public release.
 
 ### Added
 
+- `pkg/mailboxclient` holds the client mailbox: local box, sealing, and opening. `pkg/connectorclient` is the Connector HTTP client, including proof-of-possession session tokens. Both packages return domain sentinel errors. These packages are a pre-release internal API and are not tagged.
 - `pkg/session` holds the direct-chat codec. Handshake state is the exported `Handshake` type, and `ErrRefused` and `ErrFinished` are exported. `pkg/transport` defines a WebSocket-free `Transport` and an in-memory `Pipe`. These packages are a pre-release internal API and are not tagged.
 - `surface` pins peer identity keys on first use in `surface-peers/<my-key>/pins.json`. A changed key for a known label or peer prints both fingerprints and keeps the old pin until `trust`. `fingerprint` shows the short hash, and `label` stores a local display name.
 - User routes require a short-lived per-identity session token. Pending lists, connect, accept, reject, request status, punch, lookup, and mailbox calls are limited to the matching identity or request parties.

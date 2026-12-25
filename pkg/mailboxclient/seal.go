@@ -1,4 +1,4 @@
-package mailbox
+package mailboxclient
 
 import (
 	"crypto/aes"

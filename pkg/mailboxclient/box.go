@@ -1,4 +1,4 @@
-package mailbox
+package mailboxclient
 
 import (
 	"bytes"
@@ -29,18 +29,40 @@ const (
 	inboxDir     = "inbox"
 )
 
-type Config struct {
-	Dir            string
-	Me             string
-	TTL            time.Duration
-	Endpoint       string
-	Bearer         string
-	Session        string
-	RefreshSession func() string
-	Busy           func(peer string) bool
-	HTTP           *http.Client
+// Remote is the connector mailbox HTTP surface used by [Box].
+// Put stages payload for id. Pull returns rows for slot. Delete removes id.
+type Remote interface {
+	Put(ctx context.Context, id DropID, payload []byte) error
+	Pull(ctx context.Context, slot Slot) ([]Stored, error)
+	Delete(ctx context.Context, id DropID) error
 }
 
+// Config opens a local mailbox [Box].
+// TTL must be positive. Busy is required. Remote, when set, replaces Endpoint HTTP.
+type Config struct {
+	// Dir is the local mailbox directory.
+	Dir string
+	// Me is the local display name sealed into each drop.
+	Me string
+	// TTL must be positive. A non-positive TTL returns ErrOff.
+	TTL time.Duration
+	// Endpoint is the connector base URL used when Remote is nil.
+	Endpoint string
+	// Bearer is the optional network-join token.
+	Bearer string
+	// Session is the initial per-identity session token.
+	Session string
+	// RefreshSession returns a new session token after HTTP 401.
+	RefreshSession func() string
+	// Busy reports whether a live conversation already owns peer.
+	Busy func(peer string) bool
+	// HTTP is the client used when Remote is nil. Nil uses http.DefaultClient.
+	HTTP *http.Client
+	// Remote, when set, carries mailbox HTTP instead of Endpoint.
+	Remote Remote
+}
+
+// Box is one local mailbox identity, book, outbox, and inbox.
 type Box struct {
 	mu      sync.Mutex
 	dir     string
@@ -52,6 +74,7 @@ type Box struct {
 	auth    string
 	session atomic.Value
 	refresh func() string
+	remote  Remote
 	held    []Held
 }
 
@@ -102,10 +125,21 @@ func Open(cfg Config) (*Box, error) {
 		base:    strings.TrimRight(cfg.Endpoint, "/"),
 		auth:    cfg.Bearer,
 		refresh: cfg.RefreshSession,
+		remote:  cfg.Remote,
 		held:    held,
 	}
 	box.session.Store(cfg.Session)
 	return box, nil
+}
+
+// SetRemote replaces the connector mailbox HTTP surface used by Leave and Collect.
+func (b *Box) SetRemote(remote Remote) {
+	if b == nil {
+		return
+	}
+	b.mu.Lock()
+	b.remote = remote
+	b.mu.Unlock()
 }
 
 // SetSession replaces the per-identity session token sent on mailbox calls.
@@ -124,6 +158,12 @@ func (b *Box) sessionToken() string {
 	return token
 }
 
+// MailboxPublic returns this box's mailbox recipient key text.
+func (b *Box) MailboxPublic() string {
+	return b.Public().String()
+}
+
+// Public returns this box's mailbox recipient key.
 func (b *Box) Public() RecipientKey {
 	if b == nil {
 		return RecipientKey{}
@@ -396,42 +436,60 @@ func (b *Box) finishLocal(ctx context.Context, id DropID, fresh, final string, s
 }
 
 func (b *Box) put(ctx context.Context, id DropID, payload []byte) error {
+	if b.remote != nil {
+		return b.remote.Put(ctx, id, payload)
+	}
 	code, _, err := b.exchange(ctx, http.MethodPut, b.base+"/mailbox/"+id.String(), payload)
 	if err != nil {
 		return err
 	}
-	switch code {
-	case http.StatusOK:
-		return nil
-	case http.StatusConflict:
-		return ErrConflict
-	case http.StatusBadRequest:
-		return ErrInvalid
-	default:
-		return errors.New("mailbox unavailable")
-	}
+	return mapStatus(code)
 }
 
 func (b *Box) pull(ctx context.Context) ([]Stored, error) {
+	if b.remote != nil {
+		return b.remote.Pull(ctx, SlotOf(b.id.Public()))
+	}
 	code, body, err := b.exchange(ctx, http.MethodGet, b.base+"/mailbox/"+SlotOf(b.id.Public()).String(), nil)
 	if err != nil {
 		return nil, err
 	}
-	if code != http.StatusOK {
-		return nil, errors.New("mailbox unavailable")
+	if err := mapStatus(code); err != nil {
+		return nil, err
 	}
 	return DecodePull(body)
 }
 
 func (b *Box) remove(ctx context.Context, id DropID) error {
+	if b.remote != nil {
+		return b.remote.Delete(ctx, id)
+	}
 	code, _, err := b.exchange(ctx, http.MethodDelete, b.base+"/mailbox/"+id.String(), nil)
 	if err != nil {
 		return err
 	}
-	if code != http.StatusOK {
-		return errors.New("mailbox unavailable")
+	return mapStatus(code)
+}
+
+func mapStatus(code int) error {
+	switch code {
+	case http.StatusOK:
+		return nil
+	case http.StatusBadRequest:
+		return ErrInvalid
+	case http.StatusUnauthorized:
+		return ErrUnauthorized
+	case http.StatusForbidden:
+		return ErrForbidden
+	case http.StatusNotFound:
+		return ErrNotFound
+	case http.StatusConflict:
+		return ErrConflict
+	case http.StatusTooManyRequests:
+		return ErrRateLimited
+	default:
+		return ErrUnavailable
 	}
-	return nil
 }
 
 func (b *Box) exchange(ctx context.Context, method, url string, body []byte) (int, []byte, error) {

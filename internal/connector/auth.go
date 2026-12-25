@@ -13,7 +13,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/Aryagorjipour/surface/internal/mailbox"
+	"github.com/Aryagorjipour/surface/pkg/mailboxclient"
 	"github.com/Aryagorjipour/surface/pkg/session"
 	"github.com/google/uuid"
 )
@@ -196,7 +196,7 @@ func parseSession(secret []byte, token string, now time.Time) (string, string, b
 		return "", "", false
 	}
 	if mailboxKey != "" {
-		if _, err := mailbox.ParseRecipientKey(mailboxKey); err != nil {
+		if _, err := mailboxclient.ParseRecipientKey(mailboxKey); err != nil {
 			return "", "", false
 		}
 	}
@@ -310,7 +310,7 @@ func (h *Handlers) handleVerify(w http.ResponseWriter, r *http.Request) {
 	}
 	mailboxKey := ""
 	if req.MailboxKey != "" || req.MailboxProof != "" {
-		parsed, err := mailbox.ParseRecipientKey(req.MailboxKey)
+		parsed, err := mailboxclient.ParseRecipientKey(req.MailboxKey)
 		if err != nil || req.MailboxProof == "" || !session.CheckMailboxChallenge(ch.priv, parsed.PublicKey(), ch.id, ch.nonce, req.PublicKey, req.MailboxKey, req.MailboxProof) {
 			h.reject(w, http.StatusForbidden, "verify", "forbidden")
 			return

@@ -2,11 +2,9 @@ package main
 
 import (
 	"bufio"
-	"bytes"
 	"context"
 	"crypto/ecdh"
 	"crypto/x509"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -21,8 +19,9 @@ import (
 	"log/slog"
 
 	"github.com/Aryagorjipour/surface/internal/hostport"
-	"github.com/Aryagorjipour/surface/internal/mailbox"
 	"github.com/Aryagorjipour/surface/internal/shared"
+	"github.com/Aryagorjipour/surface/pkg/connectorclient"
+	"github.com/Aryagorjipour/surface/pkg/mailboxclient"
 	"github.com/Aryagorjipour/surface/pkg/session"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/coder/websocket"
@@ -34,11 +33,6 @@ type peer struct {
 	Address  string `json:"address"`
 	State    string `json:"state"`
 	Identity string `json:"identity"`
-}
-
-type connectResp struct {
-	RequestID string `json:"request_id"`
-	Status    string `json:"status"`
 }
 
 type savedCaller struct {
@@ -89,10 +83,11 @@ type app struct {
 	relayAddr    string
 	out          io.Writer
 	deskCh       chan tea.Msg
-	box          *mailbox.Box
+	box          *mailboxclient.Box
+	client       *connectorclient.Client
+	clientBase   string
 	labels       map[string]string
 	sessionToken string
-	sessionExp   time.Time
 	pinsRoot     string
 	pinsLoaded   bool
 	pinnedKeys   map[string]struct{}
@@ -482,93 +477,6 @@ func (a *app) handleLobbyVerb(verb string, rest []string) error {
 
 var errStop = errors.New("stop")
 
-func (a *app) drain(body io.ReadCloser) {
-	if body == nil {
-		return
-	}
-	if _, err := io.Copy(io.Discard, body); err != nil {
-		a.logger.Warn("drain response")
-	}
-	if err := body.Close(); err != nil {
-		a.logger.Warn("close response")
-	}
-}
-
-func (a *app) do(method, url string, body []byte) (*http.Response, error) {
-	ctx := context.Background()
-	if a != nil && a.ctx != nil {
-		ctx = a.ctx
-	}
-	return a.doCtx(ctx, method, url, body)
-}
-
-func (a *app) doCtx(ctx context.Context, method, url string, body []byte) (*http.Response, error) {
-	return a.doAuth(ctx, method, url, body, true)
-}
-
-func (a *app) doAuth(ctx context.Context, method, url string, body []byte, retry bool) (*http.Response, error) {
-	authPath := strings.Contains(url, "/auth/challenge") || strings.Contains(url, "/auth/verify")
-	session := ""
-	if !authPath {
-		token, err := a.ensureSession()
-		if err != nil {
-			return nil, err
-		}
-		session = token
-	}
-	var reader io.Reader
-	if body != nil {
-		reader = bytes.NewReader(body)
-	}
-	if ctx == nil {
-		ctx = context.Background()
-		if a != nil && a.ctx != nil {
-			ctx = a.ctx
-		}
-	}
-	req, err := http.NewRequestWithContext(ctx, method, url, reader)
-	if err != nil {
-		return nil, err
-	}
-	if a.token != "" {
-		req.Header.Set("Authorization", "Bearer "+a.token)
-	}
-	if session != "" {
-		req.Header.Set("X-Surface-Session", session)
-	}
-	if body != nil {
-		req.Header.Set("Content-Type", "application/json")
-	}
-	resp, err := http.DefaultClient.Do(req)
-	if err != nil {
-		return nil, err
-	}
-	if retry && !authPath && resp.StatusCode == http.StatusUnauthorized {
-		a.drain(resp.Body)
-		if _, err := a.refreshSession(); err != nil {
-			return nil, err
-		}
-		return a.doAuth(ctx, method, url, body, false)
-	}
-	return resp, nil
-}
-
-func (a *app) peerRegisterBody(key, address, state, token string) map[string]string {
-	body := map[string]string{
-		"key":           key,
-		"address":       address,
-		"state":         state,
-		"identity":      key,
-		"session_token": token,
-	}
-	if box := a.mailboxBox(); box != nil {
-		if pub := box.Public().String(); pub != "" {
-			body["mailbox_key"] = pub
-		}
-	}
-	return body
-}
-
 func (a *app) register(state string) error {
 	return a.registerAt(state, a.listenAddr.String())
 }
@@ -577,36 +485,14 @@ func (a *app) registerAt(state, address string) error {
 	a.mu.Lock()
 	a.presence = state
 	a.mu.Unlock()
-	if err := a.ensureIdentity(); err != nil {
-		return err
-	}
-	token, err := a.ensureSession()
+	c, err := a.connector()
 	if err != nil {
 		return err
 	}
-	key := a.peerKey()
-	body, _ := json.Marshal(a.peerRegisterBody(key, address, state, token))
-	resp, err := a.do(http.MethodPost, a.base+"/peers", body)
-	if err != nil {
-		return err
+	if err := c.Register(a.requestCtx(), address, state); err != nil {
+		return mapClientErr(err)
 	}
-	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
-		a.drain(resp.Body)
-		token, err = a.refreshSession()
-		if err != nil {
-			return err
-		}
-		body, _ = json.Marshal(a.peerRegisterBody(key, address, state, token))
-		resp, err = a.do(http.MethodPost, a.base+"/peers", body)
-		if err != nil {
-			return err
-		}
-	}
-	a.drain(resp.Body)
-	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("status %d", resp.StatusCode)
-	}
-	a.rememberLabel(a.myKey, key)
+	a.rememberLabel(a.myKey, a.peerKey())
 	return nil
 }
 
@@ -625,30 +511,26 @@ func (a *app) openBox(ttl time.Duration) error {
 	if a == nil || ttl <= 0 {
 		return nil
 	}
-	box, err := mailbox.Open(mailbox.Config{
-		Dir:      filepath.Join("surface-mailbox", a.myKey),
-		Me:       a.myKey,
-		TTL:      ttl,
-		Endpoint: a.base,
-		Bearer:   a.token,
-		Session:  a.sessionToken,
-		RefreshSession: func() string {
-			token, err := a.refreshSession()
-			if err != nil {
-				return ""
-			}
-			return token
-		},
+	box, err := mailboxclient.Open(mailboxclient.Config{
+		Dir:  filepath.Join("surface-mailbox", a.myKey),
+		Me:   a.myKey,
+		TTL:  ttl,
 		Busy: func(peer string) bool { return a.registry.Owns(peer) },
 	})
 	if err != nil {
 		return err
 	}
 	a.setMailboxBox(box)
+	c, err := a.connector()
+	if err != nil {
+		return err
+	}
+	c.SetMailbox(box)
+	box.SetRemote(c.MailboxRemote(box.Public().String()))
 	return nil
 }
 
-func (a *app) mailboxBox() *mailbox.Box {
+func (a *app) mailboxBox() *mailboxclient.Box {
 	if a == nil {
 		return nil
 	}
@@ -657,7 +539,7 @@ func (a *app) mailboxBox() *mailbox.Box {
 	return a.box
 }
 
-func (a *app) setMailboxBox(box *mailbox.Box) {
+func (a *app) setMailboxBox(box *mailboxclient.Box) {
 	if a == nil {
 		return
 	}
@@ -698,28 +580,28 @@ func (a *app) handleMailbox(verb string, rest []string) error {
 	switch verb {
 	case "pubkey":
 		if len(rest) != 0 {
-			a.println(mailbox.Class(mailbox.ErrInvalid))
+			a.println(mailboxclient.Class(mailboxclient.ErrInvalid))
 			return nil
 		}
 		a.println(box.Public().String())
 	case "hold":
 		if len(rest) != 2 {
-			a.println(mailbox.Class(mailbox.ErrInvalid))
+			a.println(mailboxclient.Class(mailboxclient.ErrInvalid))
 			return nil
 		}
 		if err := box.Hold(rest[0], rest[1]); err != nil {
-			a.println(mailbox.Class(err))
+			a.println(mailboxclient.Class(err))
 			return nil
 		}
 	case "leave":
 		if len(rest) < 2 {
-			a.println("leave refused", mailbox.Class(mailbox.ErrInvalid))
+			a.println("leave refused", mailboxclient.Class(mailboxclient.ErrInvalid))
 			return nil
 		}
 		a.syncBoxSession()
 		_, err := box.Leave(a.ctx, rest[0], strings.Join(rest[1:], " "))
 		if err != nil {
-			a.println("leave refused", mailbox.Class(err))
+			a.println("leave refused", mailboxclient.Class(err))
 			return nil
 		}
 		a.println("staged")
@@ -749,12 +631,12 @@ func (a *app) collect() {
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	err := box.Collect(ctx, func(d mailbox.Delivered) error {
+	err := box.Collect(ctx, func(d mailboxclient.Delivered) error {
 		a.say("left:", d.From, d.Text)
 		return nil
 	})
 	if err != nil && a.logger != nil {
-		a.logger.Warn("mailbox", "op", "collect", "class", mailbox.Class(err))
+		a.logger.Warn("mailbox", "op", "collect", "class", mailboxclient.Class(err))
 	}
 }
 
@@ -775,25 +657,19 @@ func (a *app) heartbeatLoop() {
 
 func (a *app) lookup(ref string) (*peer, error) {
 	key := a.resolvePeer(ref)
-	resp, err := a.do(http.MethodGet, a.base+"/peers/"+key, nil)
+	c, err := a.connector()
 	if err != nil {
 		return nil, err
 	}
-	defer a.drain(resp.Body)
-	if resp.StatusCode == http.StatusNotFound {
-		return nil, fmt.Errorf("not found")
+	got, err := c.Lookup(a.requestCtx(), key)
+	if err != nil {
+		return nil, mapClientErr(err)
 	}
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("status %d", resp.StatusCode)
-	}
-	var p peer
-	if err := json.NewDecoder(resp.Body).Decode(&p); err != nil {
+	p := peerFromClient(got)
+	if err := a.checkPeerPin(ref, presentedKey(p)); err != nil {
 		return nil, err
 	}
-	if err := a.checkPeerPin(ref, presentedKey(&p)); err != nil {
-		return nil, err
-	}
-	return &p, nil
+	return p, nil
 }
 
 func (a *app) pollPending() {
@@ -804,38 +680,25 @@ func (a *app) pollPending() {
 		case <-a.ctx.Done():
 			return
 		case <-tick.C:
-			resp, err := a.do(http.MethodGet, a.base+"/pending?key="+a.peerKey(), nil)
+			c, err := a.connector()
 			if err != nil {
 				continue
 			}
-			if resp.StatusCode == http.StatusTooManyRequests {
-				a.drain(resp.Body)
-				if a.logger != nil {
-					a.logger.Warn("too many requests")
-				}
-				continue
-			}
-			if resp.StatusCode != http.StatusOK {
-				a.drain(resp.Body)
-				if a.logger != nil {
-					a.logger.Warn("decode pending")
-				}
-				continue
-			}
-			var reqs []map[string]any
-			err = json.NewDecoder(resp.Body).Decode(&reqs)
-			a.drain(resp.Body)
+			reqs, err := c.Pending(a.requestCtx(), a.peerKey())
 			if err != nil {
+				if errors.Is(err, connectorclient.ErrRateLimited) {
+					if a.logger != nil {
+						a.logger.Warn("too many requests")
+					}
+					continue
+				}
 				if a.logger != nil {
 					a.logger.Warn("decode pending")
 				}
 				continue
 			}
 			for _, r := range reqs {
-				id, _ := r["request_id"].(string)
-				from, _ := r["from_key"].(string)
-				ident, _ := r["from_identity"].(string)
-				a.considerInvite(id, from, ident)
+				a.considerInvite(r.RequestID, r.FromKey, r.FromIdentity)
 			}
 		}
 	}
@@ -931,27 +794,19 @@ func (a *app) resurfaceHeldInvites() {
 }
 
 func (a *app) postAction(id, action string) error {
-	resp, err := a.do(http.MethodPost, a.base+"/requests/"+id+"/"+action, nil)
+	c, err := a.connector()
 	if err != nil {
 		return err
 	}
-	defer a.drain(resp.Body)
-	if resp.StatusCode == http.StatusTooManyRequests {
-		return errors.New("too many requests")
+	switch action {
+	case "accept":
+		err = c.Accept(a.requestCtx(), id)
+	case "reject":
+		err = c.Reject(a.requestCtx(), id)
+	default:
+		return fmt.Errorf("status %d", 400)
 	}
-	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("status %d", resp.StatusCode)
-	}
-	var body struct {
-		Status string `json:"status"`
-	}
-	if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
-		return err
-	}
-	if action == "accept" && body.Status != "accepted" {
-		return fmt.Errorf("status %d", resp.StatusCode)
-	}
-	return nil
+	return mapClientErr(err)
 }
 
 func (a *app) ensureIdentity() error {
@@ -983,50 +838,23 @@ func (a *app) doConnect(ref string) error {
 		target = p.Key
 	}
 
-	body, _ := json.Marshal(map[string]string{
-		"from_key": a.peerKey(), "to_key": target, "from_address": a.listenAddr.String(),
-	})
-	resp, err := a.do(http.MethodPost, a.base+"/connect", body)
+	c, err := a.connector()
 	if err != nil {
 		return err
 	}
-	defer a.drain(resp.Body)
-	if resp.StatusCode == http.StatusTooManyRequests {
-		return errors.New("too many requests")
-	}
-	if resp.StatusCode != http.StatusCreated && resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("status %d", resp.StatusCode)
-	}
-	var cr connectResp
-	if err := json.NewDecoder(resp.Body).Decode(&cr); err != nil {
-		return err
+	cr, err := c.Connect(a.requestCtx(), a.peerKey(), target, a.listenAddr.String())
+	if err != nil {
+		return mapClientErr(err)
 	}
 	a.println("request created:", cr.RequestID)
 
 	for i := 0; i < 30; i++ {
 		time.Sleep(loadAcceptPoll())
-		resp, err := a.do(http.MethodGet, a.base+"/requests/"+cr.RequestID, nil)
+		status, err := c.GetRequest(a.requestCtx(), cr.RequestID)
 		if err != nil {
-			continue
-		}
-		if resp.StatusCode == http.StatusTooManyRequests {
-			a.drain(resp.Body)
-			return errors.New("too many requests")
-		}
-		if resp.StatusCode != http.StatusOK {
-			a.drain(resp.Body)
-			if a.logger != nil {
-				a.logger.Warn("decode request status")
+			if errors.Is(err, connectorclient.ErrRateLimited) {
+				return errors.New("too many requests")
 			}
-			continue
-		}
-		var status struct {
-			Status     string `json:"status"`
-			ToIdentity string `json:"to_identity"`
-		}
-		err = json.NewDecoder(resp.Body).Decode(&status)
-		a.drain(resp.Body)
-		if err != nil {
 			if a.logger != nil {
 				a.logger.Warn("decode request status")
 			}
@@ -1149,23 +977,19 @@ func (a *app) callerSnap(id string) savedCaller {
 	if saved.name != "" && saved.identity != "" {
 		return saved
 	}
-	resp, err := a.do(http.MethodGet, a.base+"/requests/"+id, nil)
+	c, err := a.connector()
 	if err != nil {
 		return saved
 	}
-	defer a.drain(resp.Body)
-	var body struct {
-		From     string `json:"from_key"`
-		Identity string `json:"from_identity"`
-	}
-	if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
+	req, err := c.GetRequest(a.requestCtx(), id)
+	if err != nil {
 		return saved
 	}
 	if saved.name == "" {
-		saved.name = body.From
+		saved.name = req.FromKey
 	}
 	if saved.identity == "" {
-		saved.identity = body.Identity
+		saved.identity = req.FromIdentity
 	}
 	a.mu.Lock()
 	a.fromKey[id] = saved
@@ -1260,19 +1084,13 @@ func (a *app) handleConvEvent(ev ConvEvent) {
 }
 
 func (a *app) requestReadable(id string) bool {
-	resp, err := a.do(http.MethodGet, a.base+"/requests/"+id, nil)
+	c, err := a.connector()
 	if err != nil {
 		return false
 	}
-	defer a.drain(resp.Body)
-	if resp.StatusCode != http.StatusOK {
+	req, err := c.GetRequest(a.requestCtx(), id)
+	if err != nil {
 		return false
 	}
-	var status struct {
-		Status string `json:"status"`
-	}
-	if err := json.NewDecoder(resp.Body).Decode(&status); err != nil {
-		return false
-	}
-	return status.Status == "accepted"
+	return req.Status == "accepted"
 }
