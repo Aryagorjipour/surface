@@ -289,7 +289,9 @@ func (a *app) postDone(id string) {
 	if id == "" {
 		return
 	}
-	resp, err := a.do(http.MethodPost, a.base+"/requests/"+id+"/punch", []byte(`{"done":true}`))
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	resp, err := a.doCtx(ctx, http.MethodPost, a.base+"/requests/"+id+"/punch", []byte(`{"done":true}`))
 	if err != nil {
 		return
 	}
@@ -298,7 +300,7 @@ func (a *app) postDone(id string) {
 
 func (a *app) postTicket(ctx context.Context, id, ticket string) string {
 	body := `{"ticket":"` + ticket + `"}`
-	resp, err := a.do(http.MethodPost, a.base+"/requests/"+id+"/punch", []byte(body))
+	resp, err := a.doCtx(ctx, http.MethodPost, a.base+"/requests/"+id+"/punch", []byte(body))
 	if err != nil {
 		return ""
 	}

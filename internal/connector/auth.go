@@ -13,6 +13,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/Aryagorjipour/surface/internal/mailbox"
 	"github.com/Aryagorjipour/surface/internal/session"
 	"github.com/google/uuid"
 )
@@ -140,7 +141,11 @@ func newSessionSecret() ([]byte, error) {
 }
 
 func issueSessionToken(secret []byte, clientPub string, exp time.Time) string {
-	payload := clientPub + sessionTokenSep + strconv.FormatInt(exp.Unix(), 10)
+	return issueSessionTokenMailbox(secret, clientPub, "", exp)
+}
+
+func issueSessionTokenMailbox(secret []byte, clientPub, mailboxKey string, exp time.Time) string {
+	payload := clientPub + sessionTokenSep + strconv.FormatInt(exp.Unix(), 10) + sessionTokenSep + mailboxKey
 	mac := sessionMAC(secret, payload)
 	return base64.RawURLEncoding.EncodeToString([]byte(payload)) + sessionTokenSep + base64.RawURLEncoding.EncodeToString(mac)
 }
@@ -154,37 +159,48 @@ func sessionMAC(secret []byte, payload string) []byte {
 }
 
 func sessionIdentity(secret []byte, token string, now time.Time) (string, bool) {
+	pub, _, ok := parseSession(secret, token, now)
+	return pub, ok
+}
+
+func parseSession(secret []byte, token string, now time.Time) (string, string, bool) {
 	if len(secret) == 0 || token == "" {
-		return "", false
+		return "", "", false
 	}
 	payloadB64, macB64, ok := strings.Cut(token, sessionTokenSep)
 	if !ok || payloadB64 == "" || macB64 == "" || strings.Contains(macB64, sessionTokenSep) {
-		return "", false
+		return "", "", false
 	}
 	payload, err := base64.RawURLEncoding.DecodeString(payloadB64)
 	if err != nil {
-		return "", false
+		return "", "", false
 	}
 	gotMAC, err := base64.RawURLEncoding.DecodeString(macB64)
 	if err != nil || len(gotMAC) != sha256.Size {
-		return "", false
+		return "", "", false
 	}
 	wantMAC := sessionMAC(secret, string(payload))
 	if !hmac.Equal(wantMAC, gotMAC) {
-		return "", false
+		return "", "", false
 	}
-	pub, expText, ok := strings.Cut(string(payload), sessionTokenSep)
+	pub, rest, ok := strings.Cut(string(payload), sessionTokenSep)
 	if !ok || pub == "" || !session.ValidPublic(pub) {
-		return "", false
+		return "", "", false
 	}
+	expText, mailboxKey, _ := strings.Cut(rest, sessionTokenSep)
 	expUnix, err := strconv.ParseInt(expText, 10, 64)
 	if err != nil {
-		return "", false
+		return "", "", false
 	}
 	if !now.Before(time.Unix(expUnix, 0)) {
-		return "", false
+		return "", "", false
 	}
-	return pub, true
+	if mailboxKey != "" {
+		if _, err := mailbox.ParseRecipientKey(mailboxKey); err != nil {
+			return "", "", false
+		}
+	}
+	return pub, mailboxKey, true
 }
 
 type challengeRequest struct {
@@ -199,14 +215,17 @@ type challengeResponse struct {
 }
 
 type verifyRequest struct {
-	ChallengeID string `json:"challenge_id"`
-	PublicKey   string `json:"public_key"`
-	Proof       string `json:"proof"`
+	ChallengeID  string `json:"challenge_id"`
+	PublicKey    string `json:"public_key"`
+	Proof        string `json:"proof"`
+	MailboxKey   string `json:"mailbox_key"`
+	MailboxProof string `json:"mailbox_proof"`
 }
 
 type verifyResponse struct {
 	SessionToken string    `json:"session_token"`
 	PublicKey    string    `json:"public_key"`
+	MailboxKey   string    `json:"mailbox_key,omitempty"`
 	ExpiresAt    time.Time `json:"expires_at"`
 }
 
@@ -289,15 +308,25 @@ func (h *Handlers) handleVerify(w http.ResponseWriter, r *http.Request) {
 		h.reject(w, http.StatusForbidden, "verify", "forbidden")
 		return
 	}
+	mailboxKey := ""
+	if req.MailboxKey != "" || req.MailboxProof != "" {
+		parsed, err := mailbox.ParseRecipientKey(req.MailboxKey)
+		if err != nil || req.MailboxProof == "" || !session.CheckMailboxChallenge(ch.priv, parsed.PublicKey(), ch.id, ch.nonce, req.PublicKey, req.MailboxKey, req.MailboxProof) {
+			h.reject(w, http.StatusForbidden, "verify", "forbidden")
+			return
+		}
+		mailboxKey = req.MailboxKey
+	}
 	if !h.lim().AllowKey(req.PublicKey) {
 		h.reject(w, http.StatusTooManyRequests, "verify", "too many requests")
 		return
 	}
 	exp := h.clock().Add(sessionTTL)
-	token := issueSessionToken(h.sessionSecret, req.PublicKey, exp)
+	token := issueSessionTokenMailbox(h.sessionSecret, req.PublicKey, mailboxKey, exp)
 	h.writeJSON(w, 0, verifyResponse{
 		SessionToken: token,
 		PublicKey:    req.PublicKey,
+		MailboxKey:   mailboxKey,
 		ExpiresAt:    exp.UTC(),
 	})
 }
@@ -312,6 +341,11 @@ func (h *Handlers) requestSession(r *http.Request) string {
 func (h *Handlers) sessionFromRequest(r *http.Request) (string, bool) {
 	h.ensureAuth()
 	return sessionIdentity(h.sessionSecret, h.requestSession(r), h.clock())
+}
+
+func (h *Handlers) sessionMailbox(r *http.Request) (string, string, bool) {
+	h.ensureAuth()
+	return parseSession(h.sessionSecret, h.requestSession(r), h.clock())
 }
 
 func (h *Handlers) requireSession(w http.ResponseWriter, r *http.Request, op string) (string, bool) {

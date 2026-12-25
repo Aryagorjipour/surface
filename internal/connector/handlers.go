@@ -13,7 +13,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/Aryagorjipour/surface/internal/mailbox"
 	"github.com/google/uuid"
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
@@ -364,18 +363,12 @@ func (h *Handlers) handleUpsertPeer(w http.ResponseWriter, r *http.Request) {
 		h.reject(w, fault.Status, "register", fault.Phrase)
 		return
 	}
-	if req.MailboxKey != "" {
-		if _, err := mailbox.ParseRecipientKey(req.MailboxKey); err != nil {
-			h.reject(w, http.StatusBadRequest, "register", "invalid mailbox key")
-			return
-		}
-	}
 	token := req.SessionToken
 	if token == "" {
 		token = h.requestSession(r)
 	}
 	h.ensureAuth()
-	id, ok := sessionIdentity(h.sessionSecret, token, h.clock())
+	id, sessionMailbox, ok := parseSession(h.sessionSecret, token, h.clock())
 	if !ok {
 		h.reject(w, http.StatusUnauthorized, "register", "unauthorized")
 		return
@@ -384,12 +377,16 @@ func (h *Handlers) handleUpsertPeer(w http.ResponseWriter, r *http.Request) {
 		h.reject(w, http.StatusForbidden, "register", "forbidden")
 		return
 	}
+	if req.MailboxKey != "" && req.MailboxKey != sessionMailbox {
+		h.reject(w, http.StatusForbidden, "register", "forbidden")
+		return
+	}
 	if !h.lim().AllowKey(req.Key) {
 		h.reject(w, http.StatusTooManyRequests, "register", "too many requests")
 		return
 	}
 
-	if err := h.store.UpsertPeerMailbox(r.Context(), req.Key, req.Address, req.State, req.Identity, req.MailboxKey); err != nil {
+	if err := h.store.UpsertPeerMailbox(r.Context(), req.Key, req.Address, req.State, req.Identity, sessionMailbox); err != nil {
 		h.logger.Error("upsert failed", "err", err)
 		http.Error(w, "store error", http.StatusInternalServerError)
 		return

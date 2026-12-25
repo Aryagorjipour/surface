@@ -66,3 +66,35 @@ func TestChallengeProofRoundTrip(t *testing.T) {
 		t.Fatal("proof accepted for the wrong client key")
 	}
 }
+
+func TestMailboxChallengeProofRoundTrip(t *testing.T) {
+	mailboxPriv, err := ecdh.X25519().GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	server, err := ecdh.X25519().GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	nonce, err := NewChallengeNonce()
+	if err != nil {
+		t.Fatal(err)
+	}
+	nonceText := base64.RawURLEncoding.EncodeToString(nonce)
+	clientPub := PublicText(mailboxPriv.PublicKey())
+	mailboxKey := "x25519:" + base64.StdEncoding.EncodeToString(mailboxPriv.PublicKey().Bytes())
+	proof, err := ProveMailboxChallenge(mailboxPriv, PublicText(server.PublicKey()), "chal-1", nonceText, clientPub, mailboxKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !CheckMailboxChallenge(server, mailboxPriv.PublicKey(), "chal-1", nonceText, clientPub, mailboxKey, proof) {
+		t.Fatal("valid mailbox proof refused")
+	}
+	other, err := ecdh.X25519().GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if CheckMailboxChallenge(server, other.PublicKey(), "chal-1", nonceText, clientPub, mailboxKey, proof) {
+		t.Fatal("mailbox proof accepted for the wrong key")
+	}
+}

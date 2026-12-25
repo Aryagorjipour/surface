@@ -131,6 +131,11 @@ func (k RecipientKey) String() string {
 	return keyPrefix + base64.StdEncoding.EncodeToString(k.pub.Bytes())
 }
 
+// PublicKey returns the X25519 public key, or nil.
+func (k RecipientKey) PublicKey() *ecdh.PublicKey {
+	return k.pub
+}
+
 func (k RecipientKey) equal(o RecipientKey) bool {
 	if k.pub == nil || o.pub == nil {
 		return false

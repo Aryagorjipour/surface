@@ -332,7 +332,7 @@ func TestMailboxStageReplayAndDelete(t *testing.T) {
 	if conflict.Code != http.StatusConflict {
 		t.Fatalf("conflict %d", conflict.Code)
 	}
-	pub, token := mailboxChatSession(t, srv.URL)
+	pub, token := mailboxChatSessionBox(t, srv.URL, bob)
 	registerMailboxOwner(t, srv.URL, pub, token, bob.Public().String())
 	mailboxOwnerSessions.Store(bob.Public().String(), token)
 	missing := callMuxMailboxAs(mux, http.MethodDelete, "/mailbox/"+strings.Repeat("12", 16), "", bob.Public().String(), token)
@@ -351,6 +351,176 @@ func TestMailboxStageReplayAndDelete(t *testing.T) {
 	}
 }
 
+func TestMailboxKeyPossessionBypassRejected(t *testing.T) {
+	_, srv, cleanup := mountMailboxServer(t, time.Hour)
+	defer cleanup()
+	alice := openTestBox(t, filepath.Join(t.TempDir(), "alice"), "alice", srv.URL)
+	bob := openTestBox(t, filepath.Join(t.TempDir(), "bob"), "bob", srv.URL)
+	if err := bob.Hold("alice", alice.Public().String()); err != nil {
+		t.Fatal(err)
+	}
+	id, err := bob.Leave(context.Background(), "alice", "secret-drop")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	attacker, err := ecdh.X25519().GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	attackerPub := session.PublicText(attacker.PublicKey())
+	chalBody, err := json.Marshal(map[string]string{"public_key": attackerPub})
+	if err != nil {
+		t.Fatal(err)
+	}
+	req, err := http.NewRequest(http.MethodPost, srv.URL+"/auth/challenge", strings.NewReader(string(chalBody)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Authorization", "Bearer "+testBearer)
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var chal challengeResponse
+	if err := json.NewDecoder(resp.Body).Decode(&chal); err != nil {
+		_ = resp.Body.Close()
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	proof, err := session.ProveChallenge(attacker, chal.ServerPublicKey, chal.ChallengeID, chal.Nonce, attackerPub)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stolen, err := json.Marshal(map[string]string{
+		"challenge_id":  chal.ChallengeID,
+		"public_key":    attackerPub,
+		"proof":         proof,
+		"mailbox_key":   alice.Public().String(),
+		"mailbox_proof": "not-a-proof",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	req, err = http.NewRequest(http.MethodPost, srv.URL+"/auth/verify", strings.NewReader(string(stolen)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Authorization", "Bearer "+testBearer)
+	req.Header.Set("Content-Type", "application/json")
+	resp, err = http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("stolen mailbox verify %d", resp.StatusCode)
+	}
+
+	// The first challenge was consumed by the stolen verify. Issue a fresh one.
+	req, err = http.NewRequest(http.MethodPost, srv.URL+"/auth/challenge", strings.NewReader(string(chalBody)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Authorization", "Bearer "+testBearer)
+	req.Header.Set("Content-Type", "application/json")
+	resp, err = http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&chal); err != nil {
+		_ = resp.Body.Close()
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	proof, err = session.ProveChallenge(attacker, chal.ServerPublicKey, chal.ChallengeID, chal.Nonce, attackerPub)
+	if err != nil {
+		t.Fatal(err)
+	}
+	plain, err := json.Marshal(map[string]string{
+		"challenge_id": chal.ChallengeID,
+		"public_key":   attackerPub,
+		"proof":        proof,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	req, err = http.NewRequest(http.MethodPost, srv.URL+"/auth/verify", strings.NewReader(string(plain)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Authorization", "Bearer "+testBearer)
+	req.Header.Set("Content-Type", "application/json")
+	resp, err = http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var verified verifyResponse
+	if err := json.NewDecoder(resp.Body).Decode(&verified); err != nil {
+		_ = resp.Body.Close()
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	if verified.SessionToken == "" || verified.MailboxKey != "" {
+		t.Fatalf("attacker session mailbox %q", verified.MailboxKey)
+	}
+	reg, err := json.Marshal(map[string]string{
+		"key": attackerPub, "address": "127.0.0.1:9", "state": "available", "identity": attackerPub,
+		"session_token": verified.SessionToken, "mailbox_key": alice.Public().String(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	req, err = http.NewRequest(http.MethodPost, srv.URL+"/peers", strings.NewReader(string(reg)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Authorization", "Bearer "+testBearer)
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set(SessionHeader, verified.SessionToken)
+	resp, err = http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("register stolen mailbox key %d", resp.StatusCode)
+	}
+
+	slot := mailbox.SlotOf(alice.Public()).String()
+	req, err = http.NewRequest(http.MethodGet, srv.URL+"/mailbox/"+slot, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Authorization", "Bearer "+testBearer)
+	req.Header.Set(SessionHeader, verified.SessionToken)
+	req.Header.Set(MailboxKeyHeader, alice.Public().String())
+	resp, err = http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("attacker get %d", resp.StatusCode)
+	}
+	req, err = http.NewRequest(http.MethodDelete, srv.URL+"/mailbox/"+id.String(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Authorization", "Bearer "+testBearer)
+	req.Header.Set(SessionHeader, verified.SessionToken)
+	req.Header.Set(MailboxKeyHeader, alice.Public().String())
+	resp, err = http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("attacker delete %d", resp.StatusCode)
+	}
+}
+
 func TestMailboxOwnerOnlyFetchAndDelete(t *testing.T) {
 	_, srv, cleanup := mountMailboxServer(t, time.Hour)
 	defer cleanup()
@@ -365,7 +535,7 @@ func TestMailboxOwnerOnlyFetchAndDelete(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	carolPub, carolToken := mailboxChatSession(t, srv.URL)
+	carolPub, carolToken := mailboxChatSessionBox(t, srv.URL, bob)
 	registerMailboxOwner(t, srv.URL, carolPub, carolToken, bob.Public().String())
 
 	getAs := func(token, mailboxKey, slot string) int {
@@ -468,7 +638,7 @@ func TestMailboxExpireBeforeCollect(t *testing.T) {
 	if mailboxCount(t, store) != 0 {
 		t.Fatal("expire left the row")
 	}
-	pub, token := mailboxChatSession(t, srv.URL)
+	pub, token := mailboxChatSessionBox(t, srv.URL, bob)
 	registerMailboxOwner(t, srv.URL, pub, token, bob.Public().String())
 	bob.SetSession(token)
 	mailboxOwnerSessions.Store(bob.Public().String(), token)
@@ -521,7 +691,7 @@ func mailboxOwnerSession(box *mailbox.Box) string {
 }
 
 func callMuxMailbox(mux *http.ServeMux, method, target, body, mailboxKey string) *httptest.ResponseRecorder {
-	return callMuxMailboxAs(mux, method, target, body, mailboxKey, mintTestSession(mux, testPeerKey("lookup-caller")))
+	return callMuxMailboxAs(mux, method, target, body, mailboxKey, mintTestMailboxSession(mux, testPeerKey("lookup-caller"), mailboxKey))
 }
 
 func callMuxMailboxAs(mux *http.ServeMux, method, target, body, mailboxKey, sessionToken string) *httptest.ResponseRecorder {
@@ -539,7 +709,7 @@ func callMuxMailboxAs(mux *http.ServeMux, method, target, body, mailboxKey, sess
 	return rec
 }
 
-func mailboxChatSession(t *testing.T, endpoint string) (string, string) {
+func mailboxChatSessionBox(t *testing.T, endpoint string, box *mailbox.Box) (string, string) {
 	t.Helper()
 	priv, err := ecdh.X25519().GenerateKey(rand.Reader)
 	if err != nil {
@@ -570,7 +740,16 @@ func mailboxChatSession(t *testing.T, endpoint string) (string, string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	verifyBody, err := json.Marshal(map[string]string{"challenge_id": chal.ChallengeID, "public_key": pub, "proof": proof})
+	verify := map[string]string{"challenge_id": chal.ChallengeID, "public_key": pub, "proof": proof}
+	if box != nil {
+		mailboxKey, mailboxProof, err := box.ProveMailbox(chal.ServerPublicKey, chal.ChallengeID, chal.Nonce, pub)
+		if err != nil {
+			t.Fatal(err)
+		}
+		verify["mailbox_key"] = mailboxKey
+		verify["mailbox_proof"] = mailboxProof
+	}
+	verifyBody, err := json.Marshal(verify)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -646,7 +825,7 @@ func openTestBoxBusyFunc(t *testing.T, dir, me, endpoint string, busy func(strin
 	if err != nil {
 		t.Fatal(err)
 	}
-	pub, token := mailboxChatSession(t, endpoint)
+	pub, token := mailboxChatSessionBox(t, endpoint, box)
 	registerMailboxOwner(t, endpoint, pub, token, box.Public().String())
 	box.SetSession(token)
 	mailboxOwnerSessions.Store(box.Public().String(), token)

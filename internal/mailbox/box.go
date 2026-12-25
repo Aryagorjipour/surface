@@ -17,6 +17,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/Aryagorjipour/surface/internal/session"
 )
 
 const (
@@ -127,6 +129,19 @@ func (b *Box) Public() RecipientKey {
 		return RecipientKey{}
 	}
 	return b.id.Public()
+}
+
+// ProveMailbox returns the mailbox public key and a challenge proof for that key.
+func (b *Box) ProveMailbox(serverPub, challengeID, nonce, clientPub string) (string, string, error) {
+	if b == nil || b.id.priv == nil {
+		return "", "", ErrInvalid
+	}
+	key := b.Public().String()
+	proof, err := session.ProveMailboxChallenge(b.id.priv, serverPub, challengeID, nonce, clientPub, key)
+	if err != nil {
+		return "", "", err
+	}
+	return key, proof, nil
 }
 
 // Hold records peer to key in the local book.

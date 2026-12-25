@@ -97,11 +97,20 @@ func (a *app) refreshSession() (string, error) {
 	if err != nil {
 		return "", err
 	}
-	verifyBody, err := json.Marshal(map[string]string{
+	verify := map[string]string{
 		"challenge_id": chal.ChallengeID,
 		"public_key":   pub,
 		"proof":        proof,
-	})
+	}
+	if box := a.mailboxBox(); box != nil {
+		mailboxKey, mailboxProof, err := box.ProveMailbox(chal.ServerPublicKey, chal.ChallengeID, chal.Nonce, pub)
+		if err != nil {
+			return "", err
+		}
+		verify["mailbox_key"] = mailboxKey
+		verify["mailbox_proof"] = mailboxProof
+	}
+	verifyBody, err := json.Marshal(verify)
 	if err != nil {
 		return "", err
 	}

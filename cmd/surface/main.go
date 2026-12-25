@@ -454,10 +454,18 @@ func (a *app) drain(body io.ReadCloser) {
 }
 
 func (a *app) do(method, url string, body []byte) (*http.Response, error) {
-	return a.doAuth(method, url, body, true)
+	ctx := context.Background()
+	if a != nil && a.ctx != nil {
+		ctx = a.ctx
+	}
+	return a.doCtx(ctx, method, url, body)
 }
 
-func (a *app) doAuth(method, url string, body []byte, retry bool) (*http.Response, error) {
+func (a *app) doCtx(ctx context.Context, method, url string, body []byte) (*http.Response, error) {
+	return a.doAuth(ctx, method, url, body, true)
+}
+
+func (a *app) doAuth(ctx context.Context, method, url string, body []byte, retry bool) (*http.Response, error) {
 	authPath := strings.Contains(url, "/auth/challenge") || strings.Contains(url, "/auth/verify")
 	session := ""
 	if !authPath {
@@ -471,9 +479,11 @@ func (a *app) doAuth(method, url string, body []byte, retry bool) (*http.Respons
 	if body != nil {
 		reader = bytes.NewReader(body)
 	}
-	ctx := context.Background()
-	if a != nil && a.ctx != nil {
-		ctx = a.ctx
+	if ctx == nil {
+		ctx = context.Background()
+		if a != nil && a.ctx != nil {
+			ctx = a.ctx
+		}
 	}
 	req, err := http.NewRequestWithContext(ctx, method, url, reader)
 	if err != nil {
@@ -497,7 +507,7 @@ func (a *app) doAuth(method, url string, body []byte, retry bool) (*http.Respons
 		if _, err := a.refreshSession(); err != nil {
 			return nil, err
 		}
-		return a.doAuth(method, url, body, false)
+		return a.doAuth(ctx, method, url, body, false)
 	}
 	return resp, nil
 }

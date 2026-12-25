@@ -42,28 +42,17 @@ func (h *Handlers) MountMailbox(ctx context.Context, mux *http.ServeMux, ttl, ev
 	return shelf.RunExpire(ctx, every), nil
 }
 
-func (h *Handlers) mailboxKey(r *http.Request) (mailbox.RecipientKey, bool) {
-	if r == nil {
-		return mailbox.RecipientKey{}, false
-	}
-	key, err := mailbox.ParseRecipientKey(r.Header.Get(MailboxKeyHeader))
-	if err != nil {
-		return mailbox.RecipientKey{}, false
-	}
-	return key, true
-}
-
 func (h *Handlers) requireMailboxOwner(w http.ResponseWriter, r *http.Request, op string, slot mailbox.Slot) bool {
-	identity, ok := h.requireSession(w, r, op)
+	_, mailboxKey, ok := h.sessionMailbox(r)
 	if !ok {
+		h.reject(w, http.StatusUnauthorized, op, "unauthorized")
 		return false
 	}
-	registered, err := h.store.MailboxKeyOf(r.Context(), identity)
-	if err != nil || registered == "" {
+	if mailboxKey == "" {
 		h.reject(w, http.StatusForbidden, op, "forbidden")
 		return false
 	}
-	owner, err := mailbox.ParseRecipientKey(registered)
+	owner, err := mailbox.ParseRecipientKey(mailboxKey)
 	if err != nil || mailbox.SlotOf(owner) != slot {
 		h.reject(w, http.StatusForbidden, op, "forbidden")
 		return false
@@ -80,7 +69,22 @@ func (h *Handlers) requireMailboxOwner(w http.ResponseWriter, r *http.Request, o
 
 func (h *Handlers) stageDrop(shelf *mailbox.Shelf) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		if _, ok := h.requireSession(w, r, "stage"); !ok {
+		_, mailboxKey, ok := h.sessionMailbox(r)
+		if !ok {
+			h.reject(w, http.StatusUnauthorized, "stage", "unauthorized")
+			return
+		}
+		if mailboxKey == "" {
+			h.reject(w, http.StatusForbidden, "stage", "forbidden")
+			return
+		}
+		sender, err := mailbox.ParseRecipientKey(mailboxKey)
+		if err != nil {
+			h.reject(w, http.StatusForbidden, "stage", "forbidden")
+			return
+		}
+		if header := r.Header.Get(MailboxKeyHeader); header != "" && header != mailboxKey {
+			h.reject(w, http.StatusForbidden, "stage", "forbidden")
 			return
 		}
 		body, ok := h.readBody(w, r, "stage")
@@ -97,13 +101,11 @@ func (h *Handlers) stageDrop(shelf *mailbox.Shelf) http.HandlerFunc {
 			h.reject(w, mailbox.Status(err), "stage", mailbox.Class(err))
 			return
 		}
-		if sender, ok := h.mailboxKey(r); ok {
-			fp, valid := mailbox.BlobFingerprint(blob)
-			want := mailbox.FingerprintOf(sender)
-			if !valid || subtle.ConstantTimeCompare(fp[:], want[:]) != 1 {
-				h.reject(w, http.StatusForbidden, "stage", "forbidden")
-				return
-			}
+		fp, valid := mailbox.BlobFingerprint(blob)
+		want := mailbox.FingerprintOf(sender)
+		if !valid || subtle.ConstantTimeCompare(fp[:], want[:]) != 1 {
+			h.reject(w, http.StatusForbidden, "stage", "forbidden")
+			return
 		}
 		if err := shelf.Stage(r.Context(), id, slot, blob); err != nil {
 			h.reject(w, mailbox.Status(err), "stage", mailbox.Class(err))
