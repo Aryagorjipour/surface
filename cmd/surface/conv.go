@@ -8,7 +8,7 @@ import (
 	"time"
 
 	"github.com/Aryagorjipour/surface/internal/hostport"
-	"github.com/Aryagorjipour/surface/internal/session"
+	"github.com/Aryagorjipour/surface/pkg/session"
 	"github.com/coder/websocket"
 )
 

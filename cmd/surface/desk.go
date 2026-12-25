@@ -7,7 +7,7 @@ import (
 	"os"
 	"strings"
 
-	"github.com/Aryagorjipour/surface/internal/session"
+	"github.com/Aryagorjipour/surface/pkg/session"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/mattn/go-isatty"
 )

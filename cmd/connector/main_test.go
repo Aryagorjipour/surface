@@ -25,7 +25,7 @@ import (
 	"time"
 
 	"github.com/Aryagorjipour/surface/internal/connector"
-	"github.com/Aryagorjipour/surface/internal/session"
+	"github.com/Aryagorjipour/surface/pkg/session"
 	"github.com/redis/go-redis/v9"
 )
 

@@ -22,8 +22,8 @@ import (
 
 	"github.com/Aryagorjipour/surface/internal/hostport"
 	"github.com/Aryagorjipour/surface/internal/mailbox"
-	"github.com/Aryagorjipour/surface/internal/session"
 	"github.com/Aryagorjipour/surface/internal/shared"
+	"github.com/Aryagorjipour/surface/pkg/session"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/coder/websocket"
 	"github.com/mattn/go-isatty"

@@ -15,7 +15,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Aryagorjipour/surface/internal/session"
+	"github.com/Aryagorjipour/surface/pkg/session"
 )
 
 func TestRelayFrames(t *testing.T) {
