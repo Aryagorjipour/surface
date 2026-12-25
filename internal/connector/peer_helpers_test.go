@@ -11,7 +11,7 @@ import (
 	"testing"
 	"unicode/utf8"
 
-	"github.com/Aryagorjipour/surface/internal/session"
+	"github.com/Aryagorjipour/surface/pkg/session"
 )
 
 var (

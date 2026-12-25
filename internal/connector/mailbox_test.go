@@ -21,7 +21,7 @@ import (
 	"time"
 
 	"github.com/Aryagorjipour/surface/internal/mailbox"
-	"github.com/Aryagorjipour/surface/internal/session"
+	"github.com/Aryagorjipour/surface/pkg/session"
 )
 
 func TestMailboxUnset(t *testing.T) {

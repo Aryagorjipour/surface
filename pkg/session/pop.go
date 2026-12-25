@@ -53,7 +53,7 @@ func CheckChallenge(serverPriv *ecdh.PrivateKey, clientPubText, challengeID, non
 
 func challengeMAC(priv *ecdh.PrivateKey, remotePubText, challengeID, nonceText, clientPubText string) ([]byte, error) {
 	if priv == nil || challengeID == "" || nonceText == "" || clientPubText == "" {
-		return nil, errRefused
+		return nil, ErrRefused
 	}
 	remote, err := ParsePublic(remotePubText)
 	if err != nil {
@@ -64,11 +64,11 @@ func challengeMAC(priv *ecdh.PrivateKey, remotePubText, challengeID, nonceText, 
 	}
 	nonce, err := base64.RawURLEncoding.DecodeString(nonceText)
 	if err != nil || len(nonce) == 0 {
-		return nil, errRefused
+		return nil, ErrRefused
 	}
 	shared, err := priv.ECDH(remote)
 	if err != nil {
-		return nil, errRefused
+		return nil, ErrRefused
 	}
 	defer clear(shared)
 	macKey, err := hkdf.Key(sha256.New, shared, nonce, popLabel, sha256.Size)
@@ -114,7 +114,7 @@ func CheckMailboxChallenge(serverPriv *ecdh.PrivateKey, mailboxPub *ecdh.PublicK
 
 func mailboxChallengeMAC(priv *ecdh.PrivateKey, serverPubText, challengeID, nonceText, clientPubText, mailboxKeyText string) ([]byte, error) {
 	if priv == nil {
-		return nil, errRefused
+		return nil, ErrRefused
 	}
 	serverPub, err := ParsePublic(serverPubText)
 	if err != nil {
@@ -129,18 +129,18 @@ func mailboxChallengeMACPub(serverPriv *ecdh.PrivateKey, mailboxPub *ecdh.Public
 
 func mailboxMAC(priv *ecdh.PrivateKey, remote *ecdh.PublicKey, challengeID, nonceText, clientPubText, mailboxKeyText string) ([]byte, error) {
 	if priv == nil || remote == nil || challengeID == "" || nonceText == "" || clientPubText == "" || mailboxKeyText == "" {
-		return nil, errRefused
+		return nil, ErrRefused
 	}
 	if _, err := ParsePublic(clientPubText); err != nil {
 		return nil, err
 	}
 	nonce, err := base64.RawURLEncoding.DecodeString(nonceText)
 	if err != nil || len(nonce) == 0 {
-		return nil, errRefused
+		return nil, ErrRefused
 	}
 	shared, err := priv.ECDH(remote)
 	if err != nil {
-		return nil, errRefused
+		return nil, ErrRefused
 	}
 	defer clear(shared)
 	macKey, err := hkdf.Key(sha256.New, shared, nonce, mailboxPopLabel, sha256.Size)

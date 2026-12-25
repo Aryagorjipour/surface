@@ -34,6 +34,28 @@ func pair(t *testing.T) (dialer, listener *Session, key HandshakeKey) {
 	return dialer, listener, key
 }
 
+func TestExportedSentinelErrors(t *testing.T) {
+	if !errors.Is(ErrRefused, ErrRefused) || ErrRefused.Error() != "refused" {
+		t.Fatal("ErrRefused")
+	}
+	if !errors.Is(ErrFinished, ErrFinished) || ErrFinished.Error() != "finished" {
+		t.Fatal("ErrFinished")
+	}
+	dialer, _, _ := pair(t)
+	if _, err := End(dialer); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Seal(dialer, "after-end", 0); !errors.Is(err, ErrFinished) {
+		t.Fatalf("seal after end: %v", err)
+	}
+	if _, _, err := Open(dialer, []byte{0x03, WireVersion}); !errors.Is(err, ErrFinished) {
+		t.Fatalf("open after end: %v", err)
+	}
+	if _, err := ParsePublic("not-a-key"); !errors.Is(err, ErrRefused) {
+		t.Fatalf("parse: %v", err)
+	}
+}
+
 func TestHandshakeRejectsBadProof(t *testing.T) {
 	raw, err := NewHandshakeKey()
 	if err != nil {
