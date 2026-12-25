@@ -64,6 +64,8 @@ First public release.
 
 ## [Unreleased]
 
+- Session frames carry wire version 2. A bad or unauthenticated frame is dropped and the chat stays open. Replay tracking keeps a frame hash instead of the line.
+
 v0.2.0 is the current tag.
 
 [Unreleased]: https://github.com/Aryagorjipour/surface/compare/v0.2.0...HEAD

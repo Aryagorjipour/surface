@@ -308,7 +308,7 @@ func TestTwoChatsExchangeIndependently(t *testing.T) {
 	}
 }
 
-func TestFailedOpenEndsBothSides(t *testing.T) {
+func TestDroppedFrameKeepsChatLive(t *testing.T) {
 	dialer, listener, client, server := handshakePair(t, "req-open")
 	other, _ := admittedPair(t)
 	foreign, err := session.Seal(other, "not-the-line", 0)
@@ -326,15 +326,25 @@ func TestFailedOpenEndsBothSides(t *testing.T) {
 	if err := client.Write(context.Background(), websocket.MessageBinary, foreign); err != nil {
 		t.Fatal(err)
 	}
-	waitConvEvent(t, left.Events(), EvEnded, "req-open")
-	waitConvEvent(t, right.Events(), EvEnded, "req-open")
-	waitGone(t, left, "req-open")
-	waitGone(t, right, "req-open")
-	if !session.Finished(dialer) || !session.Finished(listener) {
-		t.Fatal("session still resumable")
+	if err := left.Focus("req-open"); err != nil {
+		t.Fatal(err)
 	}
-	if _, err := session.ResumeOffer(dialer); err == nil {
-		t.Fatal("dialer resumed after a failed open")
+	focused, ok := left.Focused()
+	if !ok {
+		t.Fatal("missing focused chat")
+	}
+	if err := focused.SendText("still-live"); err != nil {
+		t.Fatal(err)
+	}
+	ev := waitConvEvent(t, right.Events(), EvPeerLine, "req-open")
+	if ev.Text != "still-live" {
+		t.Fatalf("peer line %q", ev.Text)
+	}
+	if session.Finished(dialer) || session.Finished(listener) {
+		t.Fatal("dropped frame finished the session")
+	}
+	if !left.Has("req-open") || !right.Has("req-open") {
+		t.Fatal("dropped frame closed the chat")
 	}
 }
 
