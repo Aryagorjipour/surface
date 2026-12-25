@@ -245,6 +245,9 @@ func (c *Conversation) readLoop(conn byteConn, gen uint64) {
 		}
 		text, display, openErr := session.Open(sess, data)
 		if openErr != nil {
+			if !session.Finished(sess) {
+				continue
+			}
 			c.tellFinished(conn, sess)
 			select {
 			case c.inbox <- cmdDead{gen: gen}:

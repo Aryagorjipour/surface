@@ -283,12 +283,12 @@ func pushResume(ctx context.Context, conn byteConn, sess *session.Session, now, 
 }
 
 func splitResumeLocal(msg []byte) (string, uint64, uint64, []byte, error) {
-	if len(msg) < 1+2 {
+	if len(msg) < 2+2 || msg[1] != session.WireVersion {
 		return "", 0, 0, nil, fmt.Errorf("refused")
 	}
-	idLen := int(msg[1])<<8 | int(msg[2])
-	if len(msg) < 3+idLen {
+	idLen := int(msg[2])<<8 | int(msg[3])
+	if len(msg) < 4+idLen {
 		return "", 0, 0, nil, fmt.Errorf("refused")
 	}
-	return string(msg[3 : 3+idLen]), 0, 0, nil, nil
+	return string(msg[4 : 4+idLen]), 0, 0, nil, nil
 }

@@ -2,7 +2,6 @@
 package session
 
 import (
-	"bytes"
 	"crypto/aes"
 	"crypto/cipher"
 	"crypto/ecdh"
@@ -31,11 +30,18 @@ const (
 	chainBytes   = 32
 	chainMessage = 0x01
 	chainNext    = 0x02
+
+	chatHeader = 22
 )
+
+// WireVersion is the session codec version carried on handshake, resume, and chat frames.
+const WireVersion byte = 2
 
 var (
 	errRefused  = errors.New("refused")
 	errFinished = errors.New("finished")
+	// ErrVersion is returned when a handshake, resume, or chat frame is not WireVersion.
+	ErrVersion = errors.New("session wire version")
 )
 
 type HandshakeKey [32]byte
@@ -57,7 +63,7 @@ func DeriveHandshakeKey(mine *ecdh.PrivateKey, theirs *ecdh.PublicKey, requestID
 		return HandshakeKey{}, err
 	}
 	defer clear(shared)
-	raw, err := hkdf.Key(sha256.New, shared, []byte(requestID), "surface-admit-v1", len(HandshakeKey{}))
+	raw, err := hkdf.Key(sha256.New, shared, []byte(requestID), "surface-admit-v2", len(HandshakeKey{}))
 	if err != nil {
 		return HandshakeKey{}, err
 	}
@@ -95,16 +101,8 @@ type offerState struct {
 	eph       []byte
 }
 
-type replay struct {
-	frame []byte
-	plain string
-}
-
-func (r replay) match(frame []byte) (string, bool) {
-	if !bytes.Equal(r.frame, frame) {
-		return "", false
-	}
-	return r.plain, true
+func frameHash(frame []byte) [sha256.Size]byte {
+	return sha256.Sum256(frame)
 }
 
 // Session is one admitted direct chat. Its chain keys stay in this process.
@@ -122,7 +120,7 @@ type Session struct {
 	highest  uint64
 	peerAck  uint64
 	sent     map[uint64][]byte
-	opened   map[uint64]replay
+	opened   map[uint64][sha256.Size]byte
 	finished bool
 	notice   []byte
 }
@@ -146,9 +144,12 @@ func Offer(requestID, callerKey, targetKey string, key HandshakeKey) ([]byte, *o
 
 func AcceptOffer(msg []byte, requestID, callerKey, targetKey string, key HandshakeKey, alreadyAdmitted bool) ([]byte, *Session, error) {
 	eph, mac, err := splitOffer(msg)
+	if err != nil {
+		return nil, nil, err
+	}
 	input := macInput(typeOffer, requestID, callerKey, eph, nil)
 	sum := proofMAC(key[:], input)
-	if err != nil || !hmac.Equal(sum, mac) {
+	if !hmac.Equal(sum, mac) {
 		return nil, nil, errRefused
 	}
 	if alreadyAdmitted {
@@ -176,9 +177,12 @@ func FinishOffer(reply []byte, state *offerState) (*Session, error) {
 		return nil, errRefused
 	}
 	mine, mac, err := splitReply(reply)
+	if err != nil {
+		return nil, err
+	}
 	input := macInput(typeReply, state.requestID, state.callerKey, state.eph, mine)
 	sum := proofMAC(state.key[:], input)
-	if err != nil || !hmac.Equal(sum, mac) {
+	if !hmac.Equal(sum, mac) {
 		return nil, errRefused
 	}
 	shared, err := sharedSecret(state.priv, mine)
@@ -214,6 +218,9 @@ func End(sess *Session) ([]byte, error) {
 
 // Open decrypts a chat or end frame.
 // An already displayed sequence returns display false and a nil error.
+// Delivery stays strict in-order. A frame that fails to parse, carries the
+// wrong wire version, fails authentication, or is outside the next sequence
+// is dropped: Open returns an error and the session stays live.
 func Open(sess *Session, frame []byte) (plaintext string, display bool, err error) {
 	if sess == nil {
 		return "", false, errRefused
@@ -228,14 +235,14 @@ func Open(sess *Session, frame []byte) (plaintext string, display bool, err erro
 	}
 	typ, seq, ack, ct, perr := parseChat(frame)
 	if perr != nil {
-		return "", false, sess.failLocked()
+		return "", false, perr
 	}
 	sess.applyAck(ack)
 	if typ != typeChat && typ != typeEnd {
-		return "", false, sess.failLocked()
+		return "", false, errRefused
 	}
 	if seq == 0 || seq > sess.nextRecv {
-		return "", false, sess.failLocked()
+		return "", false, errRefused
 	}
 	if seq < sess.nextRecv {
 		return sess.replayLocked(seq, frame)
@@ -245,19 +252,19 @@ func Open(sess *Session, frame []byte) (plaintext string, display bool, err erro
 	plain, oerr := openGCM(mk, otherDir(sess.sendDir), seq, ct)
 	if oerr != nil {
 		clear(next)
-		return "", false, sess.failLocked()
+		return "", false, errRefused
 	}
 	if typ == typeEnd {
 		if plain != "" {
 			clear(next)
-			return "", false, sess.failLocked()
+			return "", false, errRefused
 		}
 		clear(sess.recv)
 		sess.recv = next
 		sess.finished = true
 		return "", false, nil
 	}
-	sess.opened[seq] = replay{frame: append([]byte(nil), frame...), plain: plain}
+	sess.opened[seq] = frameHash(frame)
 	clear(sess.recv)
 	sess.recv = next
 	sess.nextRecv = seq + 1
@@ -270,13 +277,13 @@ func Open(sess *Session, frame []byte) (plaintext string, display bool, err erro
 func (s *Session) replayLocked(seq uint64, frame []byte) (string, bool, error) {
 	held, ok := s.opened[seq]
 	if !ok {
-		return "", false, s.failLocked()
+		return "", false, errRefused
 	}
-	plain, match := held.match(frame)
-	if !match {
-		return "", false, s.failLocked()
+	sum := frameHash(frame)
+	if !hmac.Equal(held[:], sum[:]) {
+		return "", false, errRefused
 	}
-	return plain, false, nil
+	return "", false, nil
 }
 
 // failLocked seals one empty end frame for the peer, then marks this side finished.
@@ -331,7 +338,10 @@ func AcceptResume(sess *Session, msg []byte, now, deadline time.Time) ([]byte, e
 		return nil, errRefused
 	}
 	id, next, highest, mac, err := splitResume(msg)
-	if err != nil || id != sess.request || len(msg) < 1 {
+	if err != nil {
+		return nil, err
+	}
+	if id != sess.request || len(msg) < 2 {
 		return nil, errRefused
 	}
 	sum := proofMAC(sess.resume, resumeInput(msg[0], id, next, highest))
@@ -379,7 +389,7 @@ func Highest(sess *Session) uint64 {
 	return sess.highest
 }
 
-// Finished reports an end frame, a failed open, or a local End.
+// Finished reports an end frame, a local key loss, or a local End.
 func Finished(sess *Session) bool {
 	if sess == nil {
 		return true
@@ -414,12 +424,13 @@ func (s *Session) sealLocked(typ byte, plaintext string, ack uint64) ([]byte, er
 		clear(next)
 		return nil, err
 	}
-	frame := make([]byte, 21+len(ct))
+	frame := make([]byte, chatHeader+len(ct))
 	frame[0] = typ
-	binary.BigEndian.PutUint64(frame[1:9], seq)
-	binary.BigEndian.PutUint64(frame[9:17], ack)
-	binary.BigEndian.PutUint32(frame[17:21], uint32(len(ct)))
-	copy(frame[21:], ct)
+	frame[1] = WireVersion
+	binary.BigEndian.PutUint64(frame[2:10], seq)
+	binary.BigEndian.PutUint64(frame[10:18], ack)
+	binary.BigEndian.PutUint32(frame[18:22], uint32(len(ct)))
+	copy(frame[chatHeader:], ct)
 	if s.sent == nil {
 		s.sent = make(map[uint64][]byte)
 	}
@@ -449,7 +460,7 @@ func (s *Session) resumeMsg(typ byte) []byte {
 
 func newSession(sendDir byte, requestID, callerKey, targetKey string, shared []byte, key HandshakeKey) (*Session, error) {
 	defer clear(shared)
-	sendLabel, recvLabel := "surface-chain-dialer-v1", "surface-chain-listener-v1"
+	sendLabel, recvLabel := "surface-chain-dialer-v2", "surface-chain-listener-v2"
 	if sendDir == dirListener {
 		sendLabel, recvLabel = recvLabel, sendLabel
 	}
@@ -462,7 +473,7 @@ func newSession(sendDir byte, requestID, callerKey, targetKey string, shared []b
 		clear(send)
 		return nil, err
 	}
-	resume, err := derive(shared, key[:], callerKey, targetKey, "surface-resume-v1")
+	resume, err := derive(shared, key[:], callerKey, targetKey, "surface-resume-v2")
 	if err != nil {
 		clear(send)
 		clear(recv)
@@ -479,7 +490,7 @@ func newSession(sendDir byte, requestID, callerKey, targetKey string, shared []b
 		nextSend: 1,
 		nextRecv: 1,
 		sent:     make(map[uint64][]byte),
-		opened:   make(map[uint64]replay),
+		opened:   make(map[uint64][sha256.Size]byte),
 	}, nil
 }
 
@@ -519,18 +530,18 @@ func sharedSecret(priv *ecdh.PrivateKey, raw []byte) ([]byte, error) {
 func handshake(typ byte, requestID, callerKey string, dialerEph, listenerEph []byte, key HandshakeKey) []byte {
 	var body []byte
 	if typ == typeOffer {
-		body = append([]byte{typ}, u16(requestID)...)
+		body = append([]byte{typ, WireVersion}, u16(requestID)...)
 		body = append(body, u16(callerKey)...)
 		body = append(body, dialerEph...)
 	} else {
-		body = append([]byte{typ}, listenerEph...)
+		body = append([]byte{typ, WireVersion}, listenerEph...)
 	}
 	mac := proofMAC(key[:], macInput(typ, requestID, callerKey, dialerEph, listenerEph))
 	return append(body, mac...)
 }
 
 func macInput(typ byte, requestID, callerKey string, dialerEph, listenerEph []byte) []byte {
-	out := []byte{typ}
+	out := []byte{typ, WireVersion}
 	out = append(out, requestID...)
 	out = append(out, callerKey...)
 	out = append(out, dialerEph...)
@@ -553,30 +564,36 @@ func u16(s string) []byte {
 
 // OfferNames returns the request id and caller key carried in a type 0x01 message.
 func OfferNames(msg []byte) (requestID, callerKey string, err error) {
-	if len(msg) < 1+2 || msg[0] != typeOffer {
+	if err := checkWire(msg); err != nil {
+		return "", "", err
+	}
+	if msg[0] != typeOffer || len(msg) < 2+2 {
 		return "", "", errRefused
 	}
-	idLen := int(binary.BigEndian.Uint16(msg[1:3]))
-	if len(msg) < 3+idLen+2 {
+	idLen := int(binary.BigEndian.Uint16(msg[2:4]))
+	if len(msg) < 4+idLen+2 {
 		return "", "", errRefused
 	}
-	keyLen := int(binary.BigEndian.Uint16(msg[3+idLen : 5+idLen]))
-	if len(msg) < 5+idLen+keyLen {
+	keyLen := int(binary.BigEndian.Uint16(msg[4+idLen : 6+idLen]))
+	if len(msg) < 6+idLen+keyLen {
 		return "", "", errRefused
 	}
-	return string(msg[3 : 3+idLen]), string(msg[5+idLen : 5+idLen+keyLen]), nil
+	return string(msg[4 : 4+idLen]), string(msg[6+idLen : 6+idLen+keyLen]), nil
 }
 
 func splitOffer(msg []byte) (eph, mac []byte, err error) {
-	if len(msg) < 1+2+2+32+32 || msg[0] != typeOffer {
+	if err := checkWire(msg); err != nil {
+		return nil, nil, err
+	}
+	if len(msg) < 2+2+2+32+32 || msg[0] != typeOffer {
 		return nil, nil, errRefused
 	}
-	idLen := int(binary.BigEndian.Uint16(msg[1:3]))
-	if len(msg) < 3+idLen+2 {
+	idLen := int(binary.BigEndian.Uint16(msg[2:4]))
+	if len(msg) < 4+idLen+2 {
 		return nil, nil, errRefused
 	}
-	keyLen := int(binary.BigEndian.Uint16(msg[3+idLen : 5+idLen]))
-	rest := 5 + idLen + keyLen
+	keyLen := int(binary.BigEndian.Uint16(msg[4+idLen : 6+idLen]))
+	rest := 6 + idLen + keyLen
 	if len(msg) != rest+32+32 {
 		return nil, nil, errRefused
 	}
@@ -584,25 +601,41 @@ func splitOffer(msg []byte) (eph, mac []byte, err error) {
 }
 
 func splitReply(msg []byte) (eph, mac []byte, err error) {
-	if len(msg) != 1+32+32 || msg[0] != typeReply {
+	if err := checkWire(msg); err != nil {
+		return nil, nil, err
+	}
+	if len(msg) != 2+32+32 || msg[0] != typeReply {
 		return nil, nil, errRefused
 	}
-	return msg[1:33], msg[33:], nil
+	return msg[2:34], msg[34:], nil
 }
 
 func parseChat(frame []byte) (typ byte, seq, ack uint64, ct []byte, err error) {
-	if len(frame) < 21 {
+	if err := checkWire(frame); err != nil {
+		return 0, 0, 0, nil, err
+	}
+	if len(frame) < chatHeader {
 		return 0, 0, 0, nil, errRefused
 	}
-	n := binary.BigEndian.Uint32(frame[17:21])
-	if uint32(len(frame)-21) != n {
+	n := binary.BigEndian.Uint32(frame[18:22])
+	if uint32(len(frame)-chatHeader) != n {
 		return 0, 0, 0, nil, errRefused
 	}
-	return frame[0], binary.BigEndian.Uint64(frame[1:9]), binary.BigEndian.Uint64(frame[9:17]), frame[21:], nil
+	return frame[0], binary.BigEndian.Uint64(frame[2:10]), binary.BigEndian.Uint64(frame[10:18]), frame[chatHeader:], nil
+}
+
+func checkWire(msg []byte) error {
+	if len(msg) < 2 {
+		return errRefused
+	}
+	if msg[1] != WireVersion {
+		return ErrVersion
+	}
+	return nil
 }
 
 func resumeHead(typ byte, requestID string, next, highest uint64) []byte {
-	body := append([]byte{typ}, u16(requestID)...)
+	body := append([]byte{typ, WireVersion}, u16(requestID)...)
 	tail := make([]byte, 16)
 	binary.BigEndian.PutUint64(tail[:8], next)
 	binary.BigEndian.PutUint64(tail[8:], highest)
@@ -610,7 +643,7 @@ func resumeHead(typ byte, requestID string, next, highest uint64) []byte {
 }
 
 func resumeInput(typ byte, requestID string, next, highest uint64) []byte {
-	out := []byte{typ}
+	out := []byte{typ, WireVersion}
 	out = append(out, requestID...)
 	tail := make([]byte, 16)
 	binary.BigEndian.PutUint64(tail[:8], next)
@@ -619,17 +652,20 @@ func resumeInput(typ byte, requestID string, next, highest uint64) []byte {
 }
 
 func splitResume(msg []byte) (id string, next, highest uint64, mac []byte, err error) {
-	if len(msg) < 1+2+16+32 {
+	if err := checkWire(msg); err != nil {
+		return "", 0, 0, nil, err
+	}
+	if len(msg) < 2+2+16+32 {
 		return "", 0, 0, nil, errRefused
 	}
-	idLen := int(binary.BigEndian.Uint16(msg[1:3]))
-	if len(msg) != 3+idLen+16+32 {
+	idLen := int(binary.BigEndian.Uint16(msg[2:4]))
+	if len(msg) != 4+idLen+16+32 {
 		return "", 0, 0, nil, errRefused
 	}
-	id = string(msg[3 : 3+idLen])
-	next = binary.BigEndian.Uint64(msg[3+idLen : 11+idLen])
-	highest = binary.BigEndian.Uint64(msg[11+idLen : 19+idLen])
-	mac = msg[19+idLen:]
+	id = string(msg[4 : 4+idLen])
+	next = binary.BigEndian.Uint64(msg[4+idLen : 12+idLen])
+	highest = binary.BigEndian.Uint64(msg[12+idLen : 20+idLen])
+	mac = msg[20+idLen:]
 	return id, next, highest, mac, nil
 }
 

@@ -66,6 +66,7 @@ First public release.
 
 ### Fixed
 
+- Session frames carry wire version 2. A bad or unauthenticated frame is dropped and the chat stays open. Replay tracking keeps a frame hash instead of the line.
 - Mailbox drops authenticate the sender by mixing the sender-recipient X25519 shared secret into the sealing key. Format version 2 rejects version 1 blobs.
 
 v0.2.0 is the current tag.
