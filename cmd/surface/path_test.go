@@ -19,28 +19,37 @@ import (
 
 	"github.com/Aryagorjipour/surface/internal/connector"
 	"github.com/Aryagorjipour/surface/internal/hostport"
+	"github.com/Aryagorjipour/surface/internal/transportadapters"
+	"github.com/Aryagorjipour/surface/pkg/conv"
 	"github.com/coder/websocket"
 )
 
-func TestPathHarnesses(t *testing.T) {
-	if loadAttemptBudget() != 20*time.Second {
-		t.Fatalf("budget %s", loadAttemptBudget())
-	}
-	if loadDialTimeout() != 2*time.Second {
-		t.Fatalf("dial timeout %s", loadDialTimeout())
-	}
-	if loadAcceptPoll() != time.Second {
-		t.Fatalf("poll %s", loadAcceptPoll())
-	}
-	prevBudget, prevDial, prevPoll := loadAttemptBudget(), loadDialTimeout(), loadAcceptPoll()
-	setAttemptBudget(2500 * time.Millisecond)
-	setDialTimeout(800 * time.Millisecond)
-	setAcceptPoll(20 * time.Millisecond)
+var (
+	testAttemptBudget time.Duration
+	testDialTimeout   time.Duration
+	testAcceptPoll    time.Duration
+)
+
+func setTestTimings(t *testing.T, budget, dial, poll time.Duration) {
+	t.Helper()
+	prevBudget, prevDial, prevPoll := testAttemptBudget, testDialTimeout, testAcceptPoll
+	testAttemptBudget, testDialTimeout, testAcceptPoll = budget, dial, poll
 	t.Cleanup(func() {
-		setAttemptBudget(prevBudget)
-		setDialTimeout(prevDial)
-		setAcceptPoll(prevPoll)
+		testAttemptBudget, testDialTimeout, testAcceptPoll = prevBudget, prevDial, prevPoll
 	})
+}
+
+func TestPathHarnesses(t *testing.T) {
+	if conv.DefaultAttemptBudget != 20*time.Second {
+		t.Fatalf("budget %s", conv.DefaultAttemptBudget)
+	}
+	if conv.DefaultDialTimeout != 2*time.Second {
+		t.Fatalf("dial timeout %s", conv.DefaultDialTimeout)
+	}
+	if conv.DefaultAcceptPoll != time.Second {
+		t.Fatalf("poll %s", conv.DefaultAcceptPoll)
+	}
+	setTestTimings(t, 2500*time.Millisecond, 800*time.Millisecond, 20*time.Millisecond)
 
 	base, handlers := startPathConnector(t)
 	punchAddr, packets := startPathPunch(t, handlers)
@@ -260,17 +269,7 @@ func TestPathHarnesses(t *testing.T) {
 	})
 
 	t.Run("budget from accept", func(t *testing.T) {
-		prevBudget := loadAttemptBudget()
-		prevDial := loadDialTimeout()
-		prevPoll := loadAcceptPoll()
-		setAttemptBudget(500 * time.Millisecond)
-		setDialTimeout(40 * time.Millisecond)
-		setAcceptPoll(400 * time.Millisecond)
-		t.Cleanup(func() {
-			setAttemptBudget(prevBudget)
-			setDialTimeout(prevDial)
-			setAcceptPoll(prevPoll)
-		})
+		setTestTimings(t, 500*time.Millisecond, 40*time.Millisecond, 400*time.Millisecond)
 		dialer, listener := startPathPair(t, base, token, "bound-alice", "bound-bob", "", "", "", "")
 		rewritePeer(t, listener.app, "127.0.0.1:1")
 		go func() { _ = dialer.app.handleLine("connect " + listener.app.peerKey()) }()
@@ -282,14 +281,14 @@ func TestPathHarnesses(t *testing.T) {
 		}
 		acceptedAt := time.Now()
 		const slack = 80 * time.Millisecond
-		limit := loadAttemptBudget() + slack
+		limit := 500*time.Millisecond + slack
 		dialerAt := waitPathLineAt(t, dialer.buf, phraseNoRelay, 3*time.Second)
 		listenerAt := waitPathLineAt(t, listener.buf, phraseNoRelay, 3*time.Second)
 		if d := dialerAt.Sub(acceptedAt); d > limit {
-			t.Fatalf("dialer outcome %s after accept, budget %s", d, loadAttemptBudget())
+			t.Fatalf("dialer outcome %s after accept, budget %s", d, 500*time.Millisecond)
 		}
 		if d := listenerAt.Sub(acceptedAt); d > limit {
-			t.Fatalf("listener outcome %s after accept, budget %s", d, loadAttemptBudget())
+			t.Fatalf("listener outcome %s after accept, budget %s", d, 500*time.Millisecond)
 		}
 		if exactLine(dialer.buf.String(), connectedPrompt(true)) || exactLine(listener.buf.String(), connectedPrompt(false)) {
 			t.Fatalf("connected dialer %q listener %q", dialer.buf.String(), listener.buf.String())
@@ -439,8 +438,10 @@ func startPathSurface(t *testing.T, base, token, key, punch, relay, bind string)
 		maxChats:     4,
 		pinsRoot:     t.TempDir(),
 	}
+	if testAttemptBudget > 0 || testDialTimeout > 0 || testAcceptPoll > 0 {
+		a.setTimings(testAttemptBudget, testDialTimeout, testAcceptPoll)
+	}
 	a.initRegistry()
-	a.gate.readable = a.requestReadable
 	go a.pumpEvents()
 	go a.serveWS()
 	waitPathListen(t, addr)
@@ -609,7 +610,10 @@ func failurePhraseFor(a *app) string {
 
 func assertPathFailed(t *testing.T, dialer, listener *pathApp) {
 	t.Helper()
-	wait := loadAttemptBudget() + 2*time.Second
+	wait := conv.DefaultAttemptBudget + 2*time.Second
+	if testAttemptBudget > 0 {
+		wait = testAttemptBudget + 2*time.Second
+	}
 	waitPathLine(t, dialer.buf, failurePhraseFor(dialer.app), wait)
 	waitPathLine(t, listener.buf, failurePhraseFor(listener.app), wait)
 	if exactLine(dialer.buf.String(), connectedPrompt(true)) || exactLine(listener.buf.String(), connectedPrompt(false)) {
@@ -693,11 +697,11 @@ func TestDialWebSocketLocalhost(t *testing.T) {
 			addr := mustAddr(t, net.JoinHostPort("localhost", strconv.Itoa(tcp.Port)))
 			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 			defer cancel()
-			conn, err := dialWebSocket(ctx, addr)
+			conn, err := (&transportadapters.Direct{}).Dial(ctx, addr.String())
 			if err != nil {
 				t.Fatal(err)
 			}
-			_ = conn.Close(websocket.StatusNormalClosure, "")
+			_ = conn.Close()
 		})
 	}
 }

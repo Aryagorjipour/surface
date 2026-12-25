@@ -374,11 +374,11 @@ func TestLimitWarning(t *testing.T) {
 	if strings.Contains(view, "approaching chat limit") || strings.Contains(view, "chat limit reached") {
 		t.Fatalf("view %q", view)
 	}
-	open[0].cancel()
+	open[0].Stop()
 	waitGone(t, a.registry, open[0].ID())
 	_ = a.setSessionLimit(4)
 	for a.registry.Len() > 1 {
-		open[a.registry.Len()-1].cancel()
+		open[a.registry.Len()-1].Stop()
 		time.Sleep(20 * time.Millisecond)
 	}
 	if err := a.setSessionLimit(1); err != nil {

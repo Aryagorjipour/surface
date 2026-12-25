@@ -1,15 +1,13 @@
-package main
+package conv
 
 import (
 	"context"
-	"crypto/x509"
 	"errors"
 	"sync"
 	"time"
 
-	"github.com/Aryagorjipour/surface/internal/hostport"
 	"github.com/Aryagorjipour/surface/pkg/session"
-	"github.com/coder/websocket"
+	"github.com/Aryagorjipour/surface/pkg/transport"
 )
 
 type carrierState interface {
@@ -17,7 +15,7 @@ type carrierState interface {
 }
 
 type carrierLive struct {
-	conn byteConn
+	conn transport.Transport
 }
 
 func (carrierLive) carrierState() {}
@@ -33,6 +31,7 @@ type carrierGone struct{}
 
 func (carrierGone) carrierState() {}
 
+// Conversation is one live direct chat.
 type Conversation struct {
 	id     ConvID
 	peer   string
@@ -40,11 +39,10 @@ type Conversation struct {
 	ctx    context.Context
 	cancel context.CancelFunc
 	dialer bool
-	addr   hostport.Addr
+	addr   string
 	window time.Duration
 	reg    *Registry
-	secure bool
-	roots  *x509.CertPool
+	direct DirectDialer
 
 	stateMu   sync.Mutex
 	sess      *session.Session
@@ -58,20 +56,29 @@ type Conversation struct {
 	budget    time.Time
 }
 
+// AttachReq is the input to [Registry.Attach].
 type AttachReq struct {
-	ID     ConvID
-	Peer   string
-	Sess   *session.Session
-	Conn   byteConn
+	// ID is the connect request id.
+	ID ConvID
+	// Peer is the other identity public key.
+	Peer string
+	// Sess is the admitted session.
+	Sess *session.Session
+	// Conn is the live carrier.
+	Conn transport.Transport
+	// Dialer is true when this side opened the connection.
 	Dialer bool
-	Addr   hostport.Addr
-	Secure bool
-	Roots  *x509.CertPool
+	// Addr is the peer listen address used for resume dials.
+	Addr string
 }
 
-func (c *Conversation) ID() ConvID   { return c.id }
+// ID returns the conversation id.
+func (c *Conversation) ID() ConvID { return c.id }
+
+// Peer returns the other identity public key.
 func (c *Conversation) Peer() string { return c.peer }
 
+// SendText seals line and writes it on the live carrier, or queues it during resume.
 func (c *Conversation) SendText(line string) error {
 	done := make(chan error, 1)
 	select {
@@ -87,6 +94,7 @@ func (c *Conversation) SendText(line string) error {
 	}
 }
 
+// Quit ends this conversation and writes an end frame when the carrier is live.
 func (c *Conversation) Quit() {
 	select {
 	case c.inbox <- cmdQuit{}:
@@ -94,16 +102,39 @@ func (c *Conversation) Quit() {
 	}
 }
 
-func (c *Conversation) DeliverResume(conn byteConn, sess *session.Session) {
+// Stop cancels the conversation loop.
+func (c *Conversation) Stop() {
+	if c == nil || c.cancel == nil {
+		return
+	}
+	c.cancel()
+}
+
+// CloseLive closes the current carrier so the conversation enters the resume gap.
+func (c *Conversation) CloseLive() {
+	if c == nil {
+		return
+	}
+	c.stateMu.Lock()
+	live, ok := c.carrier.(carrierLive)
+	c.stateMu.Unlock()
+	if ok && live.conn != nil {
+		_ = live.conn.Close()
+	}
+}
+
+// DeliverResume attaches a resumed carrier.
+func (c *Conversation) DeliverResume(conn transport.Transport, sess *session.Session) {
 	select {
 	case c.inbox <- cmdResume{conn: conn, sess: sess}:
 	case <-c.ctx.Done():
 		if conn != nil {
-			_ = conn.CloseNow()
+			_ = conn.Close()
 		}
 	}
 }
 
+// Lines returns the conversation transcript.
 func (c *Conversation) Lines() []string {
 	c.stateMu.Lock()
 	defer c.stateMu.Unlock()
@@ -220,9 +251,9 @@ func (c *Conversation) startRead() {
 	go c.readLoop(live.conn, gen)
 }
 
-func (c *Conversation) readLoop(conn byteConn, gen uint64) {
+func (c *Conversation) readLoop(conn transport.Transport, gen uint64) {
 	for {
-		_, data, err := conn.Read(c.ctx)
+		data, err := conn.Read(c.ctx)
 		if err != nil {
 			c.stateMu.Lock()
 			stop := c.quitting || c.ended
@@ -284,7 +315,7 @@ func (c *Conversation) doSend(line string) error {
 		if err != nil {
 			return err
 		}
-		if err := conn.Write(c.ctx, websocket.MessageBinary, frame); err != nil {
+		if err := conn.Write(c.ctx, frame); err != nil {
 			return err
 		}
 		c.stateMu.Lock()
@@ -313,7 +344,7 @@ func (c *Conversation) doQuit() {
 	c.quitting = true
 	c.ended = true
 	sess := c.sess
-	var conn byteConn
+	var conn transport.Transport
 	if live, ok := c.carrier.(carrierLive); ok {
 		conn = live.conn
 	}
@@ -321,23 +352,23 @@ func (c *Conversation) doQuit() {
 	c.stateMu.Unlock()
 	if sess != nil && conn != nil {
 		if frame, err := session.End(sess); err == nil {
-			_ = conn.Write(c.ctx, websocket.MessageBinary, frame)
+			_ = conn.Write(c.ctx, frame)
 		}
-		_ = conn.Close(websocket.StatusNormalClosure, "")
+		_ = conn.Close()
 	}
 	c.emit(EvEnded, "quit")
 }
 
-func (c *Conversation) doMigrate(conn byteConn, sess *session.Session) bool {
+func (c *Conversation) doMigrate(conn transport.Transport, sess *session.Session) bool {
 	c.stateMu.Lock()
 	if !c.bootstrap || c.ended || c.quitting || conn == nil || sess == nil {
 		c.stateMu.Unlock()
 		if conn != nil {
-			_ = conn.CloseNow()
+			_ = conn.Close()
 		}
 		return false
 	}
-	var old byteConn
+	var old transport.Transport
 	if live, ok := c.carrier.(carrierLive); ok {
 		old = live.conn
 	}
@@ -347,12 +378,12 @@ func (c *Conversation) doMigrate(conn byteConn, sess *session.Session) bool {
 	c.carrier = carrierLive{conn: conn}
 	c.stateMu.Unlock()
 	if old != nil && old != conn {
-		_ = old.CloseNow()
+		_ = old.Close()
 	}
 	return true
 }
 
-func (c *Conversation) doResume(conn byteConn, sess *session.Session) {
+func (c *Conversation) doResume(conn transport.Transport, sess *session.Session) {
 	c.stateMu.Lock()
 	var queue []string
 	if gap, ok := c.carrier.(carrierResumeGap); ok {
@@ -362,7 +393,7 @@ func (c *Conversation) doResume(conn byteConn, sess *session.Session) {
 	} else if live, ok := c.carrier.(carrierLive); ok && live.conn != nil && live.conn != conn {
 		old := live.conn
 		c.stateMu.Unlock()
-		_ = old.CloseNow()
+		_ = old.Close()
 		c.stateMu.Lock()
 	}
 	if sess != nil {
@@ -380,14 +411,14 @@ func (c *Conversation) doResume(conn byteConn, sess *session.Session) {
 		if err != nil {
 			break
 		}
-		if err := conn.Write(c.ctx, websocket.MessageBinary, frame); err != nil {
+		if err := conn.Write(c.ctx, frame); err != nil {
 			break
 		}
 	}
 	c.emit(EvResumed, "")
 }
 
-func (c *Conversation) doBreak(from byteConn, gen uint64) (time.Time, bool) {
+func (c *Conversation) doBreak(from transport.Transport, gen uint64) (time.Time, bool) {
 	c.stateMu.Lock()
 	if c.quitting || c.ended || gen != c.gen {
 		c.stateMu.Unlock()
@@ -452,7 +483,7 @@ func (c *Conversation) retryDial() {
 		addr := c.addr
 		stop := c.quitting || c.ended
 		c.stateMu.Unlock()
-		if stop || sess == nil || addr.String() == "" {
+		if stop || sess == nil || addr == "" || c.direct == nil {
 			return
 		}
 		if !time.Now().Before(until) {
@@ -485,13 +516,13 @@ func (c *Conversation) retryDial() {
 			}
 			return
 		}
-		conn, err := dialPeer(c.ctx, addr, c.secure, c.roots)
+		conn, err := c.direct.Dial(c.ctx, addr)
 		if err != nil {
 			continue
 		}
-		err = pushResume(c.ctx, conn, sess, time.Now(), until, lines)
+		err = PushResume(c.ctx, conn, sess, time.Now(), until, lines)
 		if err != nil {
-			_ = conn.Close(websocket.StatusPolicyViolation, "")
+			_ = conn.Close()
 			continue
 		}
 		c.stateMu.Lock()
@@ -507,18 +538,18 @@ func (c *Conversation) retryDial() {
 		select {
 		case c.inbox <- cmdResume{conn: conn, sess: sess}:
 		case <-c.ctx.Done():
-			_ = conn.CloseNow()
+			_ = conn.Close()
 		}
 		return
 	}
 }
 
-func (c *Conversation) tellFinished(conn byteConn, sess *session.Session) {
+func (c *Conversation) tellFinished(conn transport.Transport, sess *session.Session) {
 	if frame := session.FailureNotice(sess); len(frame) > 0 && conn != nil {
-		_ = conn.Write(c.ctx, websocket.MessageBinary, frame)
+		_ = conn.Write(c.ctx, frame)
 	}
 	if conn != nil {
-		_ = conn.CloseNow()
+		_ = conn.Close()
 	}
 }
 
@@ -540,7 +571,7 @@ func (c *Conversation) finish() {
 	c.cancel()
 	c.stateMu.Lock()
 	if live, ok := c.carrier.(carrierLive); ok && live.conn != nil {
-		_ = live.conn.CloseNow()
+		_ = live.conn.Close()
 		c.carrier = carrierGone{}
 	}
 	c.stateMu.Unlock()
@@ -563,21 +594,21 @@ type cmdQuit struct{}
 func (cmdQuit) convCmd() {}
 
 type cmdResume struct {
-	conn byteConn
+	conn transport.Transport
 	sess *session.Session
 }
 
 func (cmdResume) convCmd() {}
 
 type cmdMigrate struct {
-	conn byteConn
+	conn transport.Transport
 	sess *session.Session
 }
 
 func (cmdMigrate) convCmd() {}
 
 type cmdBreak struct {
-	from byteConn
+	from transport.Transport
 	gen  uint64
 }
 
@@ -593,19 +624,30 @@ type cmdExpire struct{}
 
 func (cmdExpire) convCmd() {}
 
+// EvKind is a conversation event kind.
 type EvKind uint8
 
 const (
+	// EvPeerLine is a displayed peer line.
 	EvPeerLine EvKind = iota
+	// EvSelfLine is a local line that was sent or queued.
 	EvSelfLine
+	// EvBroke is a carrier drop that armed resume.
 	EvBroke
+	// EvEnded is a finished conversation.
 	EvEnded
+	// EvResumed is a successful resume.
 	EvResumed
 )
 
+// ConvEvent is one conversation event.
 type ConvEvent struct {
-	ID   ConvID
+	// ID is the conversation id.
+	ID ConvID
+	// Peer is the other identity public key.
 	Peer string
+	// Kind is the event kind.
 	Kind EvKind
+	// Text is the line or end reason.
 	Text string
 }

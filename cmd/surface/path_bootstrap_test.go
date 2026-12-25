@@ -8,26 +8,19 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Aryagorjipour/surface/pkg/conv"
 	"github.com/Aryagorjipour/surface/pkg/session"
 	"github.com/coder/websocket"
 )
 
 func TestAttemptBudgetIs20s(t *testing.T) {
-	if loadAttemptBudget() != 20*time.Second {
-		t.Fatalf("budget %s", loadAttemptBudget())
+	if conv.DefaultAttemptBudget != 20*time.Second {
+		t.Fatalf("budget %s", conv.DefaultAttemptBudget)
 	}
 }
 
 func TestRelayCutoverKeepsLines(t *testing.T) {
-	prevBudget, prevDial, prevPoll := loadAttemptBudget(), loadDialTimeout(), loadAcceptPoll()
-	setAttemptBudget(8 * time.Second)
-	setDialTimeout(40 * time.Millisecond)
-	setAcceptPoll(20 * time.Millisecond)
-	t.Cleanup(func() {
-		setAttemptBudget(prevBudget)
-		setDialTimeout(prevDial)
-		setAcceptPoll(prevPoll)
-	})
+	setTestTimings(t, 8*time.Second, 40*time.Millisecond, 20*time.Millisecond)
 
 	base, _ := startPathConnector(t)
 	relayAddr, copied := startSplicer(t)
@@ -75,15 +68,7 @@ func TestRelayCutoverKeepsLines(t *testing.T) {
 }
 
 func TestRelayBudgetRemovesChat(t *testing.T) {
-	prevBudget, prevDial, prevPoll := loadAttemptBudget(), loadDialTimeout(), loadAcceptPoll()
-	setAttemptBudget(2 * time.Second)
-	setDialTimeout(30 * time.Millisecond)
-	setAcceptPoll(20 * time.Millisecond)
-	t.Cleanup(func() {
-		setAttemptBudget(prevBudget)
-		setDialTimeout(prevDial)
-		setAcceptPoll(prevPoll)
-	})
+	setTestTimings(t, 2*time.Second, 30*time.Millisecond, 20*time.Millisecond)
 	base, _ := startPathConnector(t)
 	relayAddr, _ := startSplicer(t)
 	dialer, listener := startPathPair(t, base, "dev", "bud-alice", "bud-bob", "", relayAddr, "", relayAddr)
@@ -103,15 +88,7 @@ func TestRelayBudgetRemovesChat(t *testing.T) {
 }
 
 func TestNoRelayFailsWithoutDial(t *testing.T) {
-	prevBudget, prevDial, prevPoll := loadAttemptBudget(), loadDialTimeout(), loadAcceptPoll()
-	setAttemptBudget(5 * time.Second)
-	setDialTimeout(30 * time.Millisecond)
-	setAcceptPoll(20 * time.Millisecond)
-	t.Cleanup(func() {
-		setAttemptBudget(prevBudget)
-		setDialTimeout(prevDial)
-		setAcceptPoll(prevPoll)
-	})
+	setTestTimings(t, 5*time.Second, 30*time.Millisecond, 20*time.Millisecond)
 	base, _ := startPathConnector(t)
 	relayAddr, accepts := listenRelayCount(t)
 	_ = relayAddr
@@ -127,15 +104,7 @@ func TestNoRelayFailsWithoutDial(t *testing.T) {
 }
 
 func TestDirectResumeSkipsRelay(t *testing.T) {
-	prevBudget, prevDial, prevPoll := loadAttemptBudget(), loadDialTimeout(), loadAcceptPoll()
-	setAttemptBudget(8 * time.Second)
-	setDialTimeout(200 * time.Millisecond)
-	setAcceptPoll(20 * time.Millisecond)
-	t.Cleanup(func() {
-		setAttemptBudget(prevBudget)
-		setDialTimeout(prevDial)
-		setAcceptPoll(prevPoll)
-	})
+	setTestTimings(t, 8*time.Second, 200*time.Millisecond, 20*time.Millisecond)
 	base, _ := startPathConnector(t)
 	relayAddr, accepts := listenRelayCount(t)
 	dialer, listener := startPathPair(t, base, "dev", "res-alice", "res-bob", "", relayAddr, "", relayAddr)
@@ -150,13 +119,7 @@ func TestDirectResumeSkipsRelay(t *testing.T) {
 	if !ok {
 		t.Fatal("no chat")
 	}
-	focused.stateMu.Lock()
-	live, isLive := focused.carrier.(carrierLive)
-	focused.stateMu.Unlock()
-	if !isLive || live.conn == nil {
-		t.Fatal("no carrier")
-	}
-	_ = live.conn.CloseNow()
+	focused.CloseLive()
 	time.Sleep(300 * time.Millisecond)
 	if accepts.Load() != 0 {
 		t.Fatalf("relay dials %d", accepts.Load())
@@ -167,15 +130,7 @@ func TestDirectResumeSkipsRelay(t *testing.T) {
 }
 
 func TestTwoChatsStopOnlyOneRelay(t *testing.T) {
-	prevBudget, prevDial, prevPoll := loadAttemptBudget(), loadDialTimeout(), loadAcceptPoll()
-	setAttemptBudget(6 * time.Second)
-	setDialTimeout(40 * time.Millisecond)
-	setAcceptPoll(20 * time.Millisecond)
-	t.Cleanup(func() {
-		setAttemptBudget(prevBudget)
-		setDialTimeout(prevDial)
-		setAcceptPoll(prevPoll)
-	})
+	setTestTimings(t, 6*time.Second, 40*time.Millisecond, 20*time.Millisecond)
 	base, _ := startPathConnector(t)
 	relayAddr, _ := startSplicer(t)
 	dialer := startPathSurface(t, base, "dev", "two-alice", "", relayAddr, "127.0.0.1:0")
@@ -205,15 +160,7 @@ func TestTwoChatsStopOnlyOneRelay(t *testing.T) {
 }
 
 func TestOneSidedDirectSocketKeepsRelay(t *testing.T) {
-	prevBudget, prevDial, prevPoll := loadAttemptBudget(), loadDialTimeout(), loadAcceptPoll()
-	setAttemptBudget(8 * time.Second)
-	setDialTimeout(40 * time.Millisecond)
-	setAcceptPoll(20 * time.Millisecond)
-	t.Cleanup(func() {
-		setAttemptBudget(prevBudget)
-		setDialTimeout(prevDial)
-		setAcceptPoll(prevPoll)
-	})
+	setTestTimings(t, 8*time.Second, 40*time.Millisecond, 20*time.Millisecond)
 	base, _ := startPathConnector(t)
 	relayAddr, _ := startSplicer(t)
 	dialer, listener := startPathPair(t, base, "dev", "side-alice", "side-bob", "", relayAddr, "", relayAddr)
