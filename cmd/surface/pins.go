@@ -27,6 +27,7 @@ var (
 	errBadLabel    = errors.New("label must be a local name, not a public key")
 	errBadPeerKey  = errors.New("peer key is not a canonical public key")
 	errPinsPersist = errors.New("peer pins were not saved")
+	errPinsFile    = errors.New("peer pins file is invalid")
 	renamePins     = os.Rename
 )
 
@@ -112,24 +113,30 @@ func (a *app) loadPins() error {
 		if readErr == nil {
 			var doc pinDocument
 			if jsonErr := json.Unmarshal(raw, &doc); jsonErr != nil {
-				return jsonErr
+				return errPinsFile
+			}
+			if doc.Version != pinsVersion {
+				return errPinsFile
 			}
 			for _, key := range doc.Keys {
-				if session.ValidPublic(key) {
-					keys[key] = struct{}{}
+				if !session.ValidPublic(key) {
+					return errPinsFile
 				}
+				keys[key] = struct{}{}
 			}
 			for label, key := range doc.Labels {
-				if validLabel(label) && session.ValidPublic(key) {
-					labels[label] = key
-					keys[key] = struct{}{}
+				if !validLabel(label) || !session.ValidPublic(key) {
+					return errPinsFile
 				}
+				labels[label] = key
+				keys[key] = struct{}{}
 			}
 			for from, to := range doc.Redirects {
-				if session.ValidPublic(from) && session.ValidPublic(to) {
-					redirects[from] = to
-					keys[to] = struct{}{}
+				if !session.ValidPublic(from) || !session.ValidPublic(to) {
+					return errPinsFile
 				}
+				redirects[from] = to
+				keys[to] = struct{}{}
 			}
 		} else if !os.IsNotExist(readErr) {
 			return readErr
@@ -223,20 +230,28 @@ func presentedKey(p *peer) string {
 }
 
 func (a *app) checkPeerPin(ref, presented string) error {
-	if a == nil || !session.ValidPublic(presented) {
-		return nil
-	}
-	if err := a.ensurePins(); err != nil {
-		return err
-	}
-	warning, err := a.checkPeerPinLocked(ref, presented)
+	return a.checkPeerPinID(ref, presented, "")
+}
+
+func (a *app) checkPeerPinID(ref, presented, requestID string) error {
+	warning, err := a.observePeerPin(ref, presented, requestID)
 	if warning != "" {
 		a.warnLoud(warning)
 	}
 	return err
 }
 
-func (a *app) checkPeerPinLocked(ref, presented string) (string, error) {
+func (a *app) observePeerPin(ref, presented, requestID string) (string, error) {
+	if a == nil || !session.ValidPublic(presented) {
+		return "", nil
+	}
+	if err := a.ensurePins(); err != nil {
+		return "", err
+	}
+	return a.checkPeerPinLocked(ref, presented, requestID)
+}
+
+func (a *app) checkPeerPinLocked(ref, presented, requestID string) (string, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if a.pinnedKeys == nil {
@@ -263,13 +278,13 @@ func (a *app) checkPeerPinLocked(ref, presented string) (string, error) {
 			if pinned == "" {
 				pinned = ref
 			}
-			return a.stageKeyChangeLocked(ref, pinned, presented)
+			return a.stageKeyChangeLocked(ref, pinned, presented, requestID)
 		}
 	} else if key := a.labels[ref]; key != "" {
 		pinned = key
 	}
 	if pinned != "" && pinned != presented {
-		return a.stageKeyChangeLocked(ref, pinned, presented)
+		return a.stageKeyChangeLocked(ref, pinned, presented, requestID)
 	}
 	return "", a.recordPinLocked(ref, presented)
 }
@@ -299,7 +314,7 @@ func (a *app) recordPinLocked(ref, key string) error {
 	return a.savePinsLocked()
 }
 
-func (a *app) stageKeyChangeLocked(ref, oldKey, newKey string) (string, error) {
+func (a *app) stageKeyChangeLocked(ref, oldKey, newKey, requestID string) (string, error) {
 	oldPrint, err := fingerprintOf(oldKey)
 	if err != nil {
 		oldPrint = oldKey
@@ -312,22 +327,34 @@ func (a *app) stageKeyChangeLocked(ref, oldKey, newKey string) (string, error) {
 		a.pendingPins = map[string]pendingPin{}
 	}
 	a.pendingPins[ref] = pendingPin{ref: ref, oldKey: oldKey, newKey: newKey, oldPrint: oldPrint, newPrint: newPrint}
-	return keyChangeWarning(ref, oldPrint, newPrint), errKeyChanged
+	return keyChangeWarning(ref, oldPrint, newPrint, requestID), errKeyChanged
 }
 
-func keyChangeWarning(ref, oldPrint, newPrint string) string {
-	return strings.Join([]string{
+func keyChangeWarning(ref, oldPrint, newPrint, requestID string) string {
+	lines := []string{
 		"WARNING: peer identity key changed for " + ref,
-		"pinned fingerprint: " + oldPrint,
-		"presented fingerprint: " + newPrint,
+		"pinned fingerprint:",
+		oldPrint,
+		"presented fingerprint:",
+		newPrint,
 		"the pinned key was not updated",
 		"type trust " + ref + " to accept the new key",
-	}, "\n")
+	}
+	if requestID != "" {
+		lines = append(lines, "request id: "+requestID)
+	}
+	return strings.Join(lines, "\n")
 }
 
 func (a *app) warnLoud(text string) {
 	if a != nil && a.deskCh != nil {
-		a.note(note{kind: noteToast, level: toastError, text: text})
+		for _, line := range strings.Split(text, "\n") {
+			line = strings.TrimSpace(line)
+			if line == "" {
+				continue
+			}
+			a.note(note{kind: noteText, text: line})
+		}
 		return
 	}
 	fmt.Println(text)
@@ -338,9 +365,9 @@ func (a *app) acceptPin(ref string) error {
 		return err
 	}
 	a.mu.Lock()
-	defer a.mu.Unlock()
 	pending, ok := a.pendingPins[ref]
 	if !ok {
+		a.mu.Unlock()
 		return errNoPending
 	}
 	if a.pinnedKeys == nil {
@@ -359,7 +386,13 @@ func (a *app) acceptPin(ref string) error {
 		a.pinRedirects[ref] = pending.newKey
 	}
 	delete(a.pendingPins, ref)
-	return a.savePinsLocked()
+	err := a.savePinsLocked()
+	a.mu.Unlock()
+	if err != nil {
+		return err
+	}
+	a.resurfaceHeldInvites()
+	return nil
 }
 
 func (a *app) bindLabel(label, key string) error {

@@ -98,6 +98,9 @@ type app struct {
 	pinnedKeys   map[string]struct{}
 	pinRedirects map[string]string
 	pendingPins  map[string]pendingPin
+	seenInvites  map[string]bool
+	heldInvites  map[string]savedCaller
+	warnedInvite map[string]bool
 }
 
 func main() {
@@ -796,7 +799,6 @@ func (a *app) lookup(ref string) (*peer, error) {
 func (a *app) pollPending() {
 	tick := time.NewTicker(a.pendingPoll)
 	defer tick.Stop()
-	seen := map[string]bool{}
 	for {
 		select {
 		case <-a.ctx.Done():
@@ -833,26 +835,98 @@ func (a *app) pollPending() {
 				id, _ := r["request_id"].(string)
 				from, _ := r["from_key"].(string)
 				ident, _ := r["from_identity"].(string)
-				if id == "" || seen[id] {
-					continue
-				}
-				seen[id] = true
-				a.mu.Lock()
-				a.fromKey[id] = savedCaller{name: from, identity: ident}
-				a.mu.Unlock()
-				if ident == "" {
-					ident = from
-				}
-				if err := a.checkPeerPin(from, ident); err != nil {
-					continue
-				}
-				if a.deskCh != nil {
-					a.note(note{kind: noteInvite, key: from, id: id})
-				} else {
-					fmt.Printf("\n>>> incoming request from %s\n>>> id: %s\n>>> type: accept %s   or   reject %s\n> ", from, id, id, id)
-				}
+				a.considerInvite(id, from, ident)
 			}
 		}
+	}
+}
+
+func (a *app) considerInvite(id, from, ident string) {
+	if a == nil || id == "" {
+		return
+	}
+	a.mu.Lock()
+	if a.seenInvites == nil {
+		a.seenInvites = map[string]bool{}
+	}
+	if a.seenInvites[id] {
+		a.mu.Unlock()
+		return
+	}
+	if a.fromKey == nil {
+		a.fromKey = map[string]savedCaller{}
+	}
+	a.fromKey[id] = savedCaller{name: from, identity: ident}
+	a.mu.Unlock()
+	if ident == "" {
+		ident = from
+	}
+	warning, err := a.observePeerPin(from, ident, id)
+	if err != nil {
+		a.holdInvite(id, from, ident, warning)
+		return
+	}
+	a.showInvite(id, from)
+}
+
+func (a *app) holdInvite(id, from, ident, warning string) {
+	a.mu.Lock()
+	if a.heldInvites == nil {
+		a.heldInvites = map[string]savedCaller{}
+	}
+	if a.warnedInvite == nil {
+		a.warnedInvite = map[string]bool{}
+	}
+	a.heldInvites[id] = savedCaller{name: from, identity: ident}
+	already := a.warnedInvite[id]
+	if warning != "" {
+		a.warnedInvite[id] = true
+	}
+	a.mu.Unlock()
+	if warning != "" && !already {
+		a.warnLoud(warning)
+	}
+}
+
+func (a *app) showInvite(id, from string) {
+	a.mu.Lock()
+	if a.seenInvites == nil {
+		a.seenInvites = map[string]bool{}
+	}
+	if a.seenInvites[id] {
+		a.mu.Unlock()
+		return
+	}
+	a.seenInvites[id] = true
+	delete(a.heldInvites, id)
+	delete(a.warnedInvite, id)
+	a.mu.Unlock()
+	if a.deskCh != nil {
+		a.note(note{kind: noteInvite, key: from, id: id})
+		return
+	}
+	fmt.Printf("\n>>> incoming request from %s\n>>> id: %s\n>>> type: accept %s   or   reject %s\n> ", from, id, id, id)
+}
+
+func (a *app) resurfaceHeldInvites() {
+	if a == nil {
+		return
+	}
+	a.mu.Lock()
+	held := make(map[string]savedCaller, len(a.heldInvites))
+	for id, caller := range a.heldInvites {
+		held[id] = caller
+	}
+	a.mu.Unlock()
+	for id, caller := range held {
+		ident := caller.identity
+		if ident == "" {
+			ident = caller.name
+		}
+		if _, err := a.observePeerPin(caller.name, ident, id); err != nil {
+			continue
+		}
+		a.showInvite(id, caller.name)
 	}
 }
 

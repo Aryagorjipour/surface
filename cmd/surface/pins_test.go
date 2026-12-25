@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"crypto/ecdh"
 	"crypto/rand"
 	"encoding/json"
@@ -10,8 +11,10 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Aryagorjipour/surface/internal/session"
+	tea "github.com/charmbracelet/bubbletea"
 )
 
 func testPublic(t *testing.T) string {
@@ -133,8 +136,10 @@ func TestPeerKeyChangeRequiresExplicitTrust(t *testing.T) {
 	}
 	for _, want := range []string{
 		"WARNING: peer identity key changed for bob",
-		"pinned fingerprint: " + oldPrint,
-		"presented fingerprint: " + newPrint,
+		"pinned fingerprint:",
+		oldPrint,
+		"presented fingerprint:",
+		newPrint,
 		"the pinned key was not updated",
 		"type trust bob to accept the new key",
 		"label error: peer identity key changed",
@@ -225,4 +230,164 @@ func TestLookupRefusesChangedPeerIdentity(t *testing.T) {
 	if got := a.resolvePeer("bob"); got != newKey {
 		t.Fatalf("accepted pin %s", got)
 	}
+}
+
+func TestMalformedPinsFileIsRejected(t *testing.T) {
+	a := testPinApp(t)
+	key := testPublic(t)
+	if err := a.bindLabel("bob", key); err != nil {
+		t.Fatal(err)
+	}
+	path, err := pinsPath(a.pinsRoot, a.myKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(`{"version":1,"keys":["not-a-key"],"labels":{"bob":"`+key+`"}}`+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	reloaded := &app{myKey: "alice", pinsRoot: a.pinsRoot}
+	if err := reloaded.loadPins(); err != errPinsFile {
+		t.Fatalf("load: %v", err)
+	}
+	if got := reloaded.resolvePeer("bob"); got == key {
+		t.Fatal("malformed pins fell back to first use")
+	}
+
+	if err := os.WriteFile(path, []byte(`{"version":1,"keys":["`+key+`"],"labels":{"bob":"nope"}}`+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	again := &app{myKey: "alice", pinsRoot: a.pinsRoot}
+	if err := again.loadPins(); err != errPinsFile {
+		t.Fatalf("label load: %v", err)
+	}
+}
+
+func TestDeskKeyChangeWarningStaysInLog(t *testing.T) {
+	a := testPinApp(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	a.ctx = ctx
+	a.deskCh = make(chan tea.Msg, 16)
+	oldKey := testPublic(t)
+	newKey := testPublic(t)
+	if err := a.bindLabel("bob", oldKey); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.checkPeerPin("bob", newKey); err != errKeyChanged {
+		t.Fatalf("check: %v", err)
+	}
+	s := newScreen(a)
+	deadline := time.Now().Add(time.Second)
+	for time.Now().Before(deadline) {
+		select {
+		case msg := <-a.deskCh:
+			s, _, _ = applyNote(s, msg.(note))
+		default:
+			time.Sleep(5 * time.Millisecond)
+		}
+		joined := strings.Join(s.lines, "\n")
+		oldPrint, _ := fingerprintOf(oldKey)
+		newPrint, _ := fingerprintOf(newKey)
+		if strings.Contains(joined, oldPrint) && strings.Contains(joined, newPrint) && strings.Contains(joined, "type trust bob") {
+			if len(s.toasts) != 0 {
+				t.Fatalf("warning used a toast: %+v", s.toasts)
+			}
+			return
+		}
+	}
+	t.Fatalf("desk log %v toasts %+v", s.lines, s.toasts)
+}
+
+func TestKeyChangedInviteResurfacesAfterTrust(t *testing.T) {
+	oldKey := testPublic(t)
+	newKey := testPublic(t)
+	const reqID = "req-key-change"
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if replyMockAuth(w, r) {
+			return
+		}
+		if r.Method == http.MethodGet && r.URL.Path == "/pending" {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`[{"request_id":"` + reqID + `","from_key":"` + oldKey + `","from_identity":"` + newKey + `"}]`))
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer srv.Close()
+
+	priv, err := ecdh.X25519().GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	a := testPinApp(t)
+	a.base = srv.URL
+	a.token = "dev"
+	a.identity = priv
+	a.pendingPoll = 5 * time.Millisecond
+	a.ctx = ctx
+	a.deskCh = make(chan tea.Msg, 32)
+	if err := a.checkPeerPin(oldKey, oldKey); err != nil {
+		t.Fatal(err)
+	}
+
+	go a.pollPending()
+	notes := waitDeskNotes(t, a.deskCh, time.Second, func(got []note) bool {
+		return deskHasText(got, "request id: "+reqID)
+	})
+	if !deskHasText(notes, "WARNING: peer identity key changed for "+oldKey) {
+		t.Fatalf("warning %+v", notes)
+	}
+	if deskHasInvite(notes, reqID) {
+		t.Fatalf("invite shown before trust: %+v", notes)
+	}
+
+	if err := a.acceptPin(oldKey); err != nil {
+		t.Fatal(err)
+	}
+	notes = append(notes, waitDeskNotes(t, a.deskCh, time.Second, func(got []note) bool {
+		return deskHasInvite(got, reqID)
+	})...)
+	if !deskHasInvite(notes, reqID) {
+		t.Fatalf("invite did not resurface: %+v", notes)
+	}
+}
+
+func waitDeskNotes(t *testing.T, ch <-chan tea.Msg, wait time.Duration, ready func([]note) bool) []note {
+	t.Helper()
+	var got []note
+	deadline := time.Now().Add(wait)
+	for time.Now().Before(deadline) {
+		select {
+		case msg := <-ch:
+			if n, ok := msg.(note); ok {
+				got = append(got, n)
+			}
+		case <-time.After(5 * time.Millisecond):
+		}
+		if ready(got) {
+			return got
+		}
+	}
+	t.Fatalf("desk notes %+v", got)
+	return got
+}
+
+func deskHasText(notes []note, want string) bool {
+	for _, n := range notes {
+		if n.kind == noteText && strings.Contains(n.text, want) {
+			return true
+		}
+	}
+	return false
+}
+
+func deskHasInvite(notes []note, id string) bool {
+	for _, n := range notes {
+		if n.kind == noteInvite && n.id == id {
+			return true
+		}
+	}
+	return false
 }
