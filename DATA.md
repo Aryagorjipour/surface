@@ -6,7 +6,7 @@ This page lists stored data for v0.2.0. Run steps are in [deployments/README.md]
 
 The connector stores peers in the SQLite table `peers`.
 
-`key`, `state`, `last_seen`, and `identity` are plaintext. `identity` is the base64 text of the peer X25519 public key. `address` is AES-GCM ciphertext in `address_enc`, with the nonce in `address_nonce`. The key is Vault `encryption_key`.
+`key`, `state`, `last_seen`, and `identity` are plaintext. `identity` is the base64 text of the peer X25519 public key. `address` is AES-GCM ciphertext in `address_enc`, with the nonce in `address_nonce`. The key is `SURFACE_ENCRYPTION_KEY`.
 
 Prune deletes a row whose `last_seen` is strictly older than now minus the silence window. The silence window is three times the heartbeat. The default heartbeat is 30 seconds, so the window is 90 seconds.
 
@@ -86,9 +86,11 @@ If the variable is unset or blank, `surface` uses `surface-identity/<my-key>`. A
 
 ## Connector token
 
-The connector reads Vault at `secret/data/surface/connector`.
+The connector reads secrets from the environment at startup.
 
-The required keys are `turso_url`, `turso_token`, `encryption_key`, and `connector_token`. `encryption_key` is base64 of 32 bytes. The optional keys are `redis_addr` and `redis_password`.
+The required variables are `SURFACE_TURSO_URL`, `SURFACE_TURSO_TOKEN`, `SURFACE_ENCRYPTION_KEY`, and `SURFACE_CONNECTOR_TOKEN`. `SURFACE_ENCRYPTION_KEY` is base64 of 32 bytes. `SURFACE_TURSO_TOKEN` is required even when `SURFACE_TURSO_URL` is a `file:` database. The optional variables are `SURFACE_REDIS_ADDR` and `SURFACE_REDIS_PASSWORD`. Each of these names also accepts a `_FILE` variant whose value is a path; the file contents are trimmed.
+
+A missing required secret fails startup. The error names the variable and does not print the value.
 
 `surface` requires `SURFACE_CONNECTOR_TOKEN`. It sends that value as `Authorization: Bearer`. Every route except `GET /health` requires a match. `GET /health` returns a body that starts with `ok` and does not check the token.
 
@@ -98,7 +100,7 @@ The token is shared. It is not a separate account per person. Anyone with the to
 
 The dev compose file writes these values for the local stack only.
 
-`connector_token` is `dev`. `turso_token` is `dev`. `turso_url` is `file:/app/data/surface.db`. `redis_addr` is `cache:6379`. `redis_password` is `dev-redis`. `encryption_key` is `ZGV2LXN1cmZhY2Uta2V5LWRldi1zdXJmYWNlLWtleSE=`, which decodes to 32 bytes. The Vault root token in that stack is `root`.
+`SURFACE_CONNECTOR_TOKEN` is `dev`. `SURFACE_TURSO_TOKEN` is `dev`. `SURFACE_TURSO_URL` is `file:/app/data/surface.db`. `SURFACE_REDIS_ADDR` is `cache:6379`. `SURFACE_REDIS_PASSWORD` is `dev-redis`. `SURFACE_ENCRYPTION_KEY` is `ZGV2LXN1cmZhY2Uta2V5LWRldi1zdXJmYWNlLWtleSE=`, which decodes to 32 bytes.
 
 Do not use the dev token on a reachable connector.
 
