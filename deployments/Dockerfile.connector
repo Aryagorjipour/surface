@@ -15,4 +15,5 @@ COPY --from=build /connector /app/connector
 RUN mkdir -p /app/data && chown -R 65534:65534 /app
 USER 65534:65534
 EXPOSE 8080
+EXPOSE 8081/udp
 ENTRYPOINT ["/app/connector"]

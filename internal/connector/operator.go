@@ -31,6 +31,7 @@ type Operator struct {
 	Mailbox         time.Duration
 	Census          bool
 	Ready           bool
+	Insecure        bool
 	TLS             shared.CertPair
 }
 
@@ -70,6 +71,8 @@ func ConnectorHelp() string {
         tls certificate (default unset)
   --tls-key path
         tls private key (default unset)
+  --insecure
+        allow a non-loopback listen without TLS (default off)
   --ready
         probe http://127.0.0.1:8080/health and exit
   --config path
@@ -98,6 +101,7 @@ var connectorFileKeys = map[string]struct{}{
 	"SURFACE_CONFIG":               {},
 	"SURFACE_TLS_CERT":             {},
 	"SURFACE_TLS_KEY":              {},
+	"SURFACE_INSECURE":             {},
 }
 
 var secretFileNames = map[string]struct{}{
@@ -152,6 +156,7 @@ func ParseOperator(args []string, lookup func(string) (string, bool)) (Operator,
 	censusFlag := fs.Bool("census", false, "operator census")
 	tlsCert := fs.String("tls-cert", "", "tls certificate")
 	tlsKey := fs.String("tls-key", "", "tls private key")
+	insecureFlag := fs.Bool("insecure", false, "allow cleartext on a non-loopback listen")
 	ready := fs.Bool("ready", false, "probe health")
 	configPath := fs.String("config", "", "config file")
 	if err := fs.Parse(args); err != nil {
@@ -231,6 +236,10 @@ func ParseOperator(args []string, lookup func(string) (string, bool)) (Operator,
 	if err != nil {
 		return Operator{}, err
 	}
+	insecure, err := resolveInsecure(set["insecure"], *insecureFlag, lookup, file)
+	if err != nil {
+		return Operator{}, err
+	}
 
 	return Operator{
 		Listen:          listenAddr,
@@ -247,8 +256,22 @@ func ParseOperator(args []string, lookup func(string) (string, bool)) (Operator,
 		Mailbox:         mailboxTTL,
 		Census:          census,
 		Ready:           *ready,
+		Insecure:        insecure,
 		TLS:             pair,
 	}, nil
+}
+
+func resolveInsecure(flagSet, flagVal bool, lookup func(string) (string, bool), file map[string]string) (bool, error) {
+	if flagSet {
+		return flagVal, nil
+	}
+	if raw, ok := lookup("SURFACE_INSECURE"); ok {
+		return shared.ParseBoolSetting("SURFACE_INSECURE", raw)
+	}
+	if raw, ok := file["SURFACE_INSECURE"]; ok {
+		return shared.ParseBoolSetting("SURFACE_INSECURE", raw)
+	}
+	return false, nil
 }
 
 func resolveCensus(flagSet, flagVal bool, lookup func(string) (string, bool), file map[string]string) (bool, error) {

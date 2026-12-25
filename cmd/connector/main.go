@@ -55,6 +55,9 @@ func run(args []string, lookup func(string) (string, bool), logger *slog.Logger,
 	if op.Ready {
 		return probeReady(op.TLS.Cert)
 	}
+	if err := checkListen(op); err != nil {
+		return err
+	}
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -175,6 +178,10 @@ func run(args []string, lookup func(string) (string, bool), logger *slog.Logger,
 	}
 	logger.Info("connector stopped")
 	return nil
+}
+
+func checkListen(op connector.Operator) error {
+	return shared.RequireListenTLS(op.Listen, op.TLS, op.Insecure)
 }
 
 func probeReady(certFile string) error {

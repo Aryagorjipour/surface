@@ -333,3 +333,47 @@ func TestPunchFlag(t *testing.T) {
 		t.Fatalf("file empty %+v %v", fileEmpty.Punch, err)
 	}
 }
+
+func TestInsecureFlag(t *testing.T) {
+	def, err := ParseOperator(nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if def.Insecure {
+		t.Fatal("default insecure")
+	}
+	if !strings.Contains(ConnectorHelp(), "--insecure") {
+		t.Fatal(ConnectorHelp())
+	}
+	fromFlag, err := ParseOperator([]string{"--insecure"}, nil)
+	if err != nil || !fromFlag.Insecure {
+		t.Fatalf("flag %+v %v", fromFlag.Insecure, err)
+	}
+	fromEnv, err := ParseOperator(nil, func(k string) (string, bool) {
+		if k == "SURFACE_INSECURE" {
+			return "1", true
+		}
+		return "", false
+	})
+	if err != nil || !fromEnv.Insecure {
+		t.Fatalf("env %+v %v", fromEnv.Insecure, err)
+	}
+	flagOff, err := ParseOperator([]string{"--insecure=false"}, func(k string) (string, bool) {
+		if k == "SURFACE_INSECURE" {
+			return "true", true
+		}
+		return "", false
+	})
+	if err != nil || flagOff.Insecure {
+		t.Fatalf("flag off %+v %v", flagOff.Insecure, err)
+	}
+	_, err = ParseOperator(nil, func(k string) (string, bool) {
+		if k == "SURFACE_INSECURE" {
+			return "maybe", true
+		}
+		return "", false
+	})
+	if err == nil || !strings.Contains(err.Error(), "SURFACE_INSECURE") || strings.Contains(err.Error(), "maybe") {
+		t.Fatalf("invalid: %v", err)
+	}
+}

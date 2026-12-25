@@ -118,6 +118,70 @@ func TestRefusedExpirySkipsListen(t *testing.T) {
 	}
 }
 
+func TestConnectorListenTLS(t *testing.T) {
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	called := false
+	listen := func(*http.Server) error {
+		called = true
+		return nil
+	}
+	lookup := func(string) (string, bool) { return "", false }
+
+	err := run([]string{"--listen", "0.0.0.0:8080"}, lookup, logger, listen)
+	if err == nil || !strings.Contains(err.Error(), "0.0.0.0:8080") || !strings.Contains(err.Error(), "--insecure") {
+		t.Fatalf("public cleartext: %v", err)
+	}
+	if called {
+		t.Fatal("listen was called")
+	}
+
+	err = run([]string{"--listen", ":8080"}, lookup, logger, listen)
+	if err == nil || !strings.Contains(err.Error(), "--insecure") {
+		t.Fatalf("default-style listen: %v", err)
+	}
+
+	op, err := connector.ParseOperator([]string{"--listen", "0.0.0.0:8080", "--insecure"}, lookup)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := checkListen(op); err != nil {
+		t.Fatal(err)
+	}
+	op, err = connector.ParseOperator([]string{"--listen", "0.0.0.0:8080"}, func(k string) (string, bool) {
+		if k == "SURFACE_INSECURE" {
+			return "true", true
+		}
+		return "", false
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := checkListen(op); err != nil {
+		t.Fatal(err)
+	}
+	op, err = connector.ParseOperator([]string{"--listen", "127.0.0.1:8080"}, lookup)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := checkListen(op); err != nil {
+		t.Fatal(err)
+	}
+	op, err = connector.ParseOperator([]string{"--listen", "[::1]:8080"}, lookup)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := checkListen(op); err != nil {
+		t.Fatal(err)
+	}
+	op, err = connector.ParseOperator([]string{"--listen", "localhost:8080"}, lookup)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := checkListen(op); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestConnectorHelp(t *testing.T) {
 	text := connector.ConnectorHelp()
 	for _, want := range []string{
@@ -133,6 +197,7 @@ func TestConnectorHelp(t *testing.T) {
 		"--max-body-bytes", "8192",
 		"--cache-addr",
 		"--trace-endpoint",
+		"--insecure",
 		"--config",
 	} {
 		if !strings.Contains(text, want) {

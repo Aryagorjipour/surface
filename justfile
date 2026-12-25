@@ -32,10 +32,11 @@ help:
     @echo '    recipe exits before a container starts and names the variable.'
     @echo '    It does not print the value.'
     @echo '    Starts: the Connector image from deployments/Dockerfile.connector.'
-    @echo '    Publishes TCP 8080 and TCP 8081. Punch listens on UDP :8081.'
-    @echo '    This recipe does not publish that UDP port.'
-    @echo '    Does not use the local-stack token or encryption key. Does not'
-    @echo '    create a git branch.'
+    @echo '    Publishes TCP 8080 and UDP 8081. Punch listens on UDP :8081.'
+    @echo '    Refuses the local-stack token, Turso token, Redis password,'
+    @echo '    and encryption key before a container starts.'
+    @echo '    The connector refuses a non-loopback listen without TLS unless'
+    @echo '    SURFACE_INSECURE is set. Does not create a git branch.'
     @echo '    If server-dev already holds 8080 or 8081, this start fails and'
     @echo '    leaves that stack running.'
     @echo ''
@@ -112,13 +113,43 @@ server-image env:
     require_secret SURFACE_TURSO_TOKEN
     require_secret SURFACE_ENCRYPTION_KEY
     require_secret SURFACE_CONNECTOR_TOKEN
+    resolved_secret() {
+        local var="$1"
+        local file_var="${var}_FILE"
+        local value file raw
+        value="$(trim "${!var-}")"
+        if [ -n "$value" ]; then
+            printf '%s' "$value"
+            return
+        fi
+        file="$(trim "${!file_var-}")"
+        if [ -z "$file" ] || [ ! -r "$file" ]; then
+            return
+        fi
+        raw="$(cat "$file")"
+        printf '%s' "$(trim "$raw")"
+    }
+    refuse_dev_secret() {
+        local var="$1"
+        local banned="$2"
+        local value
+        value="$(resolved_secret "$var")"
+        if [ -n "$value" ] && [ "$value" = "$banned" ]; then
+            printf '%s: %s is a local-stack value\n' "$name" "$var" >&2
+            missing=1
+        fi
+    }
+    refuse_dev_secret SURFACE_CONNECTOR_TOKEN dev
+    refuse_dev_secret SURFACE_TURSO_TOKEN dev
+    refuse_dev_secret SURFACE_REDIS_PASSWORD dev-redis
+    refuse_dev_secret SURFACE_ENCRYPTION_KEY ZGV2LXN1cmZhY2Uta2V5LWRldi1zdXJmYWNlLWtleSE=
     if [ "$missing" -ne 0 ]; then
         exit 1
     fi
     root="{{justfile_directory()}}"
     docker build -f "$root/deployments/Dockerfile.connector" -t "surface-connector:$name" "$root"
     docker run --rm --name "surface-connector-$name" \
-        -p 8080:8080 -p 8081:8081 \
+        -p 8080:8080 -p 8081:8081/udp \
         -e SURFACE_TURSO_URL \
         -e SURFACE_TURSO_URL_FILE \
         -e SURFACE_TURSO_TOKEN \
@@ -131,5 +162,8 @@ server-image env:
         -e SURFACE_REDIS_ADDR_FILE \
         -e SURFACE_REDIS_PASSWORD \
         -e SURFACE_REDIS_PASSWORD_FILE \
+        -e SURFACE_INSECURE \
+        -e SURFACE_TLS_CERT \
+        -e SURFACE_TLS_KEY \
         -e SURFACE_PUNCH_ADDR=:8081 \
         "surface-connector:$name"
