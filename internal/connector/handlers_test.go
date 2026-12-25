@@ -41,7 +41,7 @@ func testStore(t *testing.T) *Store {
 
 func TestUpsertAndGetPeer(t *testing.T) {
 	store := testStore(t)
-	h := &Handlers{store: store}
+	h := &Handlers{presence: store}
 	h.SetBearer(testBearer)
 	mux := http.NewServeMux()
 	registerTestHandlers(h, mux)
@@ -71,7 +71,7 @@ func TestUpsertAndGetPeer(t *testing.T) {
 
 func TestGetPeerNotFound(t *testing.T) {
 	store := testStore(t)
-	h := &Handlers{store: store}
+	h := &Handlers{presence: store}
 	h.SetBearer(testBearer)
 	mux := http.NewServeMux()
 	registerTestHandlers(h, mux)
@@ -338,10 +338,10 @@ func TestKeyAllowanceHTTP(t *testing.T) {
 	requirePhrase(t, rec, http.StatusNotFound, "not found")
 	rec = getReq(mux, "/peers/solo", "")
 	requirePhrase(t, rec, http.StatusNotFound, "not found")
-	saved := h.store
-	h.store = nil
+	saved := h.presence
+	h.presence = nil
 	rec = getReq(mux, "/peers/solo", "")
-	h.store = saved
+	h.presence = saved
 	requirePhrase(t, rec, http.StatusTooManyRequests, "too many requests")
 
 	rec = getReq(mux, "/peers/other-key", "")
@@ -910,8 +910,15 @@ func getReq(mux *http.ServeMux, target, addr string) *httptest.ResponseRecorder 
 
 const testBearer = "surface-test-bearer"
 
+func requestLogOf(cache *RedisCache) RequestLog {
+	if cache == nil {
+		return nil
+	}
+	return cache
+}
+
 func newTestHandlers(store *Store, cache *RedisCache, logger *slog.Logger) *Handlers {
-	h := NewHandlers(store, cache, logger)
+	h := NewHandlers(store, requestLogOf(cache), logger, otel.GetTracerProvider())
 	h.SetBearer(testBearer)
 	return h
 }
@@ -1327,7 +1334,7 @@ func TestRestoreLogsBare(t *testing.T) {
 	assertBare(t, restoredLog.all(), callerAddr, callerKey, targetKey, requestID, secret)
 
 	skipLog := &slogCapture{}
-	h2 := NewHandlers(store, nil, slog.New(skipLog))
+	h2 := NewHandlers(store, nil, slog.New(skipLog), otel.GetTracerProvider())
 	h2.SetNow(func() time.Time { return now })
 	h2.SetLifetime(life)
 	h2.applyStored([]storedRequest{skipped})
@@ -1343,7 +1350,7 @@ func TestRestoreLogsBare(t *testing.T) {
 	assertBare(t, skipLog.all(), callerAddr, callerKey, targetKey, requestID, secret)
 
 	emptyLog := &slogCapture{}
-	h3 := NewHandlers(store, nil, slog.New(emptyLog))
+	h3 := NewHandlers(store, nil, slog.New(emptyLog), otel.GetTracerProvider())
 	h3.SetNow(func() time.Time { return now })
 	h3.applyStored(nil)
 	if sawLog(emptyLog.all(), "restored requests", false) {
@@ -1351,7 +1358,7 @@ func TestRestoreLogsBare(t *testing.T) {
 	}
 
 	failLog := &slogCapture{}
-	h4 := NewHandlers(store, NewRedis("127.0.0.1:1", secret, bytes.Repeat([]byte{9}, 32)), slog.New(failLog))
+	h4 := NewHandlers(store, NewRedis("127.0.0.1:1", secret, bytes.Repeat([]byte{9}, 32)), slog.New(failLog), otel.GetTracerProvider())
 	h4.mu.Lock()
 	h4.byID = map[string]*ConnectRequest{"seed": {ID: requestID, FromKey: callerKey, FromAddress: callerAddr, ToKey: targetKey}}
 	h4.byToKey = map[string][]string{targetKey: {requestID}}
@@ -1448,6 +1455,22 @@ type failRequestLog struct{}
 func (failRequestLog) SetRequest(context.Context, *ConnectRequest, time.Duration) error {
 	return errors.New("store down")
 }
+
+func (failRequestLog) DelRequest(context.Context, string, string) error { return nil }
+
+func (failRequestLog) PendingIDs(context.Context, string) ([]string, error) { return nil, nil }
+
+func (failRequestLog) Load(context.Context) ([]storedRequest, int, error) { return nil, 0, nil }
+
+func (failRequestLog) GetPeer(context.Context, string) (*cachedPeer, error) {
+	return nil, errors.New("cache miss")
+}
+
+func (failRequestLog) SetPeer(context.Context, string, peerResponse, int64, time.Duration) error {
+	return nil
+}
+
+func (failRequestLog) DelPeer(context.Context, string) error { return nil }
 
 func TestRedisWriteFailure(t *testing.T) {
 	store := testStore(t)
@@ -1607,7 +1630,7 @@ func TestConnectReplayReturnsSameID(t *testing.T) {
 func TestBearerOrder(t *testing.T) {
 	store := testStore(t)
 	capture := &slogCapture{}
-	h := NewHandlers(store, nil, slog.New(capture))
+	h := NewHandlers(store, nil, slog.New(capture), otel.GetTracerProvider())
 	h.SetBearer(testBearer)
 	cfg := DefaultConfig()
 	cfg.SourceAllowance = 2

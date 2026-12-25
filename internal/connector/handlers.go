@@ -14,9 +14,12 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/trace"
+	"go.opentelemetry.io/otel/trace/noop"
 )
+
+const tracerName = "github.com/Aryagorjipour/surface/connector"
 
 type ConnectRequest struct {
 	ID           string    `json:"request_id"`
@@ -56,44 +59,42 @@ type statusBody struct {
 	Status string `json:"status"`
 }
 
-type requestLog interface {
-	SetRequest(ctx context.Context, cr *ConnectRequest, ttl time.Duration) error
-}
-
 type Handlers struct {
-	store         *Store
-	logger        *slog.Logger
-	mu            sync.RWMutex
-	byID          map[string]*ConnectRequest
-	byToKey       map[string][]string
-	cache         *RedisCache
-	requests      requestLog
-	limits        *Limits
-	limitsOnce    sync.Once
-	now           func() time.Time
-	lifetime      time.Duration
-	silence       time.Duration
-	bearer        string
-	census        bool
-	punchMu       sync.Mutex
-	punch         *punchBook
-	authOnce      sync.Once
-	challenges    *challengeBook
-	sessionSecret []byte
+	presence       Presence
+	logger         *slog.Logger
+	mu             sync.RWMutex
+	byID           map[string]*ConnectRequest
+	byToKey        map[string][]string
+	requests       RequestLog
+	tracerProvider trace.TracerProvider
+	limits         *Limits
+	limitsOnce     sync.Once
+	now            func() time.Time
+	lifetime       time.Duration
+	silence        time.Duration
+	bearer         string
+	census         bool
+	punchMu        sync.Mutex
+	punch          *punchBook
+	authOnce       sync.Once
+	challenges     *challengeBook
+	sessionSecret  []byte
 }
 
-func NewHandlers(store *Store, cache *RedisCache, logger *slog.Logger) *Handlers {
-	h := &Handlers{
-		store:   store,
-		cache:   cache,
-		logger:  logger,
-		byID:    make(map[string]*ConnectRequest),
-		byToKey: make(map[string][]string),
+// NewHandlers returns handlers backed by presence and an optional request log.
+// A nil TracerProvider uses a no-op provider. A nil RequestLog disables Redis.
+func NewHandlers(presence Presence, requests RequestLog, logger *slog.Logger, tp trace.TracerProvider) *Handlers {
+	if tp == nil {
+		tp = noop.NewTracerProvider()
 	}
-	if cache != nil {
-		h.requests = cache
+	return &Handlers{
+		presence:       livePresence(presence),
+		requests:       liveRequests(requests),
+		logger:         logger,
+		tracerProvider: tp,
+		byID:           make(map[string]*ConnectRequest),
+		byToKey:        make(map[string][]string),
 	}
-	return h
 }
 
 func (h *Handlers) SetLimits(l *Limits) {
@@ -106,8 +107,8 @@ func (h *Handlers) SetNow(now func() time.Time) {
 		now = time.Now
 	}
 	h.now = now
-	if h.store != nil {
-		h.store.SetNow(now)
+	if h.presence != nil {
+		h.presence.SetNow(now)
 	}
 	h.ensureAuth()
 	if h.challenges != nil {
@@ -141,8 +142,8 @@ func (h *Handlers) SetCensus(on bool) {
 // Open does not choose the window. Zero keeps the 90-second default.
 func (h *Handlers) SetSilenceWindow(d time.Duration) {
 	h.silence = d
-	if h.store != nil {
-		h.store.SetSilenceWindow(d)
+	if h.presence != nil {
+		h.presence.SetSilenceWindow(d)
 	}
 }
 
@@ -230,7 +231,7 @@ func (h *Handlers) route(mux *http.ServeMux, pattern, op string, operator bool, 
 // withSpan records one span named with the route template. The only attributes
 // are endpoint and the HTTP status written to the client.
 func (h *Handlers) withSpan(pattern string, w http.ResponseWriter, r *http.Request, fn func(http.ResponseWriter, *http.Request)) {
-	ctx, span := otel.Tracer("github.com/Aryagorjipour/surface/connector").Start(r.Context(), pattern)
+	ctx, span := h.tracer().Start(r.Context(), pattern)
 	sw := &statusWriter{ResponseWriter: w, status: http.StatusOK}
 	defer func() {
 		span.SetAttributes(
@@ -240,6 +241,14 @@ func (h *Handlers) withSpan(pattern string, w http.ResponseWriter, r *http.Reque
 		span.End()
 	}()
 	fn(sw, r.WithContext(ctx))
+}
+
+func (h *Handlers) tracer() trace.Tracer {
+	var tp trace.TracerProvider = noop.NewTracerProvider()
+	if h != nil && h.tracerProvider != nil {
+		tp = h.tracerProvider
+	}
+	return tp.Tracer(tracerName)
 }
 
 type statusWriter struct {
@@ -386,12 +395,16 @@ func (h *Handlers) handleUpsertPeer(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if err := h.store.UpsertPeerMailbox(r.Context(), req.Key, req.Address, req.State, req.Identity, sessionMailbox); err != nil {
+	if h.presence == nil {
+		http.Error(w, "store error", http.StatusInternalServerError)
+		return
+	}
+	if err := h.presence.UpsertPeerMailbox(r.Context(), req.Key, req.Address, req.State, req.Identity, sessionMailbox); err != nil {
 		h.logger.Error("upsert failed", "err", err)
 		http.Error(w, "store error", http.StatusInternalServerError)
 		return
 	}
-	_ = h.cache.DelPeer(r.Context(), req.Key)
+	h.dropCachedPeer(r.Context(), req.Key)
 
 	h.writeJSON(w, 0, map[string]bool{"ok": true})
 }
@@ -414,10 +427,10 @@ func (h *Handlers) handleGetPeer(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if h.cache != nil {
-		if p, err := h.cache.GetPeer(r.Context(), key); err == nil && p != nil {
+	if h.requests != nil {
+		if p, err := h.requests.GetPeer(r.Context(), key); err == nil && p != nil {
 			if p.LastSeen == 0 || PeerStale(p.LastSeen, h.clock(), h.silenceWindow()) {
-				_ = h.cache.DelPeer(r.Context(), key)
+				h.dropCachedPeer(r.Context(), key)
 			} else {
 				h.writeJSON(w, 0, peerResponse{Key: p.Key, Address: p.Address, State: p.State, Identity: p.Identity})
 				return
@@ -425,7 +438,11 @@ func (h *Handlers) handleGetPeer(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	addr, state, identity, seen, err := h.store.GetPeer(r.Context(), key)
+	if h.presence == nil {
+		http.Error(w, "store error", http.StatusInternalServerError)
+		return
+	}
+	addr, state, identity, seen, err := h.presence.GetPeer(r.Context(), key)
 	if err != nil {
 		if err.Error() == "peer not found" {
 			http.Error(w, "not found", http.StatusNotFound)
@@ -436,7 +453,7 @@ func (h *Handlers) handleGetPeer(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	_ = h.cache.SetPeer(r.Context(), key, peerResponse{Key: key, Address: addr, State: state, Identity: identity}, seen.Unix(), h.silenceWindow())
+	h.rememberPeer(r.Context(), key, peerResponse{Key: key, Address: addr, State: state, Identity: identity}, seen.Unix())
 
 	h.writeJSON(w, 0, peerResponse{Key: key, Address: addr, State: state, Identity: identity})
 }
@@ -471,10 +488,14 @@ func (h *Handlers) handleConnect(w http.ResponseWriter, r *http.Request) {
 	}
 	h.mu.Unlock()
 
-	_, _, fromIdentity, _, err := h.store.GetPeer(r.Context(), req.FromKey)
+	if h.presence == nil {
+		http.Error(w, "store error", http.StatusInternalServerError)
+		return
+	}
+	_, _, fromIdentity, _, err := h.presence.GetPeer(r.Context(), req.FromKey)
 	if err != nil {
 		if err.Error() == "peer not found" {
-			_ = h.cache.DelPeer(r.Context(), req.FromKey)
+			h.dropCachedPeer(r.Context(), req.FromKey)
 			http.Error(w, "caller not found", http.StatusNotFound)
 			return
 		}
@@ -484,10 +505,10 @@ func (h *Handlers) handleConnect(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "store error", http.StatusInternalServerError)
 		return
 	}
-	_, state, toIdentity, _, err := h.store.GetPeer(r.Context(), req.ToKey)
+	_, state, toIdentity, _, err := h.presence.GetPeer(r.Context(), req.ToKey)
 	if err != nil {
 		if err.Error() == "peer not found" {
-			_ = h.cache.DelPeer(r.Context(), req.ToKey)
+			h.dropCachedPeer(r.Context(), req.ToKey)
 			http.Error(w, "target not found", http.StatusNotFound)
 			return
 		}
@@ -581,7 +602,10 @@ type countResponse struct {
 
 func (h *Handlers) handleCensusPeers(w http.ResponseWriter, r *http.Request) {
 	h.serveCount(w, r, "count peers", func() (int, error) {
-		return h.store.CountLivePeers(r.Context(), h.clock(), h.silenceWindow())
+		if h.presence == nil {
+			return 0, errors.New("no store")
+		}
+		return h.presence.CountLivePeers(r.Context(), h.clock(), h.silenceWindow())
 	})
 }
 
@@ -703,11 +727,11 @@ func (h *Handlers) commitDecision(w http.ResponseWriter, r *http.Request, action
 		h.reject(w, http.StatusForbidden, action, "forbidden")
 		return
 	}
-	next, code, write := StepFrom(cr.Status, action)
-	if !write {
+	next, err := StepFrom(cr.Status, action)
+	if err != nil {
 		body := statusBody{Status: cr.Status}
 		h.mu.Unlock()
-		h.writeJSON(w, code, body)
+		h.writeJSON(w, decisionHTTPStatus(err), body)
 		return
 	}
 	now := h.clock()
@@ -729,7 +753,18 @@ func (h *Handlers) commitDecision(w http.ResponseWriter, r *http.Request, action
 	if action == "reject" && h.logger != nil {
 		h.logger.Info("request rejected")
 	}
-	h.writeJSON(w, code, statusBody{Status: next})
+	h.writeJSON(w, http.StatusOK, statusBody{Status: next})
+}
+
+func decisionHTTPStatus(err error) int {
+	switch {
+	case err == nil:
+		return http.StatusOK
+	case errors.Is(err, ErrAlreadyResolved), errors.Is(err, ErrInvalidTransition):
+		return http.StatusConflict
+	default:
+		return http.StatusInternalServerError
+	}
 }
 
 func (h *Handlers) handleRequestStatus(w http.ResponseWriter, r *http.Request) {
@@ -811,12 +846,26 @@ func (h *Handlers) removeLocked(id string) (droppedRequest, bool) {
 }
 
 func (h *Handlers) forgetRequests(ctx context.Context, dropped []droppedRequest) {
-	if h.cache == nil || len(dropped) == 0 {
+	if h.requests == nil || len(dropped) == 0 {
 		return
 	}
 	for _, item := range dropped {
-		_ = h.cache.DelRequest(ctx, item.id, item.toKey)
+		_ = h.requests.DelRequest(ctx, item.id, item.toKey)
 	}
+}
+
+func (h *Handlers) dropCachedPeer(ctx context.Context, key string) {
+	if h.requests == nil {
+		return
+	}
+	_ = h.requests.DelPeer(ctx, key)
+}
+
+func (h *Handlers) rememberPeer(ctx context.Context, key string, p peerResponse, lastSeen int64) {
+	if h.requests == nil {
+		return
+	}
+	_ = h.requests.SetPeer(ctx, key, p, lastSeen, h.silenceWindow())
 }
 
 // applyStored copies still-readable stored requests into the maps.
@@ -897,13 +946,13 @@ func classifyStored(rec *storedRequest, now time.Time, life time.Duration) (dead
 // LoadRequests fills byID and byToKey from the shared pending store.
 // A nil cache does not scan. A failed scan leaves both maps empty.
 func (h *Handlers) LoadRequests(ctx context.Context) error {
-	if h == nil || h.cache == nil || h.cache.client == nil {
+	if h == nil || h.requests == nil {
 		return nil
 	}
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	records, skipped, err := h.cache.fetchStored(ctx)
+	records, skipped, err := h.requests.Load(ctx)
 	if err != nil {
 		h.mu.Lock()
 		h.byID = make(map[string]*ConnectRequest)
@@ -954,8 +1003,8 @@ func (h *Handlers) pruneOnce(ctx context.Context) {
 	}
 
 	var peerRemoved int
-	if h.store != nil {
-		keys, err := h.store.Prune(ctx, now, h.silenceWindow())
+	if h.presence != nil {
+		keys, err := h.presence.Prune(ctx, now, h.silenceWindow())
 		if err != nil {
 			if h.logger != nil {
 				h.logger.Error("prune failed", "err", err)
@@ -963,16 +1012,16 @@ func (h *Handlers) pruneOnce(ctx context.Context) {
 		} else {
 			peerRemoved = len(keys)
 			for _, key := range keys {
-				_ = h.cache.DelPeer(ctx, key)
+				h.dropCachedPeer(ctx, key)
 			}
 		}
 	}
 	if peerRemoved > 0 && h.logger != nil {
 		h.logger.Info("pruned peers", "count", peerRemoved)
 	}
-	if h.cache != nil {
+	if h.requests != nil {
 		for _, key := range targets {
-			_, _ = h.cache.PendingIDs(ctx, key)
+			_, _ = h.requests.PendingIDs(ctx, key)
 		}
 	}
 }

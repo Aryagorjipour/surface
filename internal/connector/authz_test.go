@@ -95,7 +95,7 @@ func TestConnectCallerMustMatchSession(t *testing.T) {
 
 func TestJoinTokenOptionalAndRequired(t *testing.T) {
 	store := testStore(t)
-	h := NewHandlers(store, nil, slog.New(slog.DiscardHandler))
+	h := NewHandlers(store, nil, slog.New(slog.DiscardHandler), nil)
 	h.SetBearer(testBearer)
 	mux := http.NewServeMux()
 	registerTestHandlers(h, mux)
@@ -109,7 +109,7 @@ func TestJoinTokenOptionalAndRequired(t *testing.T) {
 		t.Fatalf("join challenge %d %s", ok.Code, ok.Body.String())
 	}
 
-	open := NewHandlers(testStore(t), nil, slog.New(slog.DiscardHandler))
+	open := NewHandlers(testStore(t), nil, slog.New(slog.DiscardHandler), nil)
 	openMux := http.NewServeMux()
 	registerTestHandlers(open, openMux)
 	chal := callMuxToken(openMux, http.MethodPost, "/auth/challenge", `{"public_key":"`+testPeerKey("open-a")+`"}`, "", "")

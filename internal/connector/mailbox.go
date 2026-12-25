@@ -15,11 +15,11 @@ import (
 // A non-positive ttl drops the mailbox table and mounts nothing.
 // The returned function waits until expiry has stopped. It is nil when ttl is not positive.
 func (h *Handlers) MountMailbox(ctx context.Context, mux *http.ServeMux, ttl, every time.Duration) (func(), error) {
-	if h == nil || h.store == nil || mux == nil {
+	if h == nil || mux == nil {
 		return nil, mailboxclient.ErrInvalid
 	}
-	s := h.store
-	if s.db == nil {
+	s, _ := h.presence.(*Store)
+	if s == nil || s.db == nil {
 		return nil, mailboxclient.ErrInvalid
 	}
 	if ctx == nil {

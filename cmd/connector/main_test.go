@@ -55,7 +55,7 @@ func TestOTELInitFailureContinues(t *testing.T) {
 			t.Error(err)
 		}
 	})
-	h := connector.NewHandlers(store, nil, slog.New(slog.DiscardHandler))
+	h := connector.NewHandlers(store, nil, slog.New(slog.DiscardHandler), nil)
 	h.SetBearer("canary-token")
 	mux := http.NewServeMux()
 	h.Register(mux)
