@@ -501,7 +501,18 @@ func (a *app) relayPath(ctx context.Context, id, caller, target string, proof se
 			_ = link.CloseNow()
 		}
 	}()
-	if err := writeRelayHeader(conn, id); err != nil {
+	if err := a.ensureIdentity(); err != nil {
+		return
+	}
+	peerKey := target
+	if !dialer {
+		peerKey = caller
+	}
+	token, err := deriveRelayToken(a.identity, peerKey, id, caller, target)
+	if err != nil {
+		return
+	}
+	if err := writeRelayHeader(conn, token); err != nil {
 		return
 	}
 	if dialer {

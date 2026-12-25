@@ -4,6 +4,8 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/ecdh"
+	"crypto/rand"
 	"errors"
 	"io"
 	"net"
@@ -19,14 +21,19 @@ import (
 func TestRelayFrames(t *testing.T) {
 	var header bytes.Buffer
 	const id = "11111111-1111-1111-1111-111111111111"
-	if err := writeRelayHeader(&header, id); err != nil {
+	caller, target, callerKey, targetKey := relayTestKeys(t)
+	token, err := deriveRelayToken(caller, targetKey, id, callerKey, targetKey)
+	if err != nil {
 		t.Fatal(err)
 	}
-	gotID, err := readRelayHeader(bufio.NewReader(bytes.NewReader(header.Bytes())))
-	if err != nil || gotID != id {
-		t.Fatalf("header %q %v", gotID, err)
+	if err := writeRelayHeader(&header, token); err != nil {
+		t.Fatal(err)
 	}
-	if !strings.HasPrefix(header.String(), "surface-relay-v1\n") {
+	gotToken, err := readRelayHeader(bufio.NewReader(bytes.NewReader(header.Bytes())))
+	if err != nil || gotToken != token {
+		t.Fatalf("header %q %v", gotToken, err)
+	}
+	if !strings.HasPrefix(header.String(), "surface-relay-v2\n") {
 		t.Fatal(header.String())
 	}
 
@@ -85,10 +92,21 @@ func TestRelayFrames(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = right.Close() })
-	if err := writeRelayHeader(left, id); err != nil {
+	leftToken, err := deriveRelayToken(caller, targetKey, id, callerKey, targetKey)
+	if err != nil {
 		t.Fatal(err)
 	}
-	if err := writeRelayHeader(right, id); err != nil {
+	rightToken, err := deriveRelayToken(target, callerKey, id, callerKey, targetKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if leftToken != rightToken {
+		t.Fatalf("tokens %q %q", leftToken, rightToken)
+	}
+	if err := writeRelayHeader(left, leftToken); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeRelayHeader(right, rightToken); err != nil {
 		t.Fatal(err)
 	}
 	if err := writePrefix(left, frame); err != nil {
@@ -162,6 +180,113 @@ func TestRelayFrames(t *testing.T) {
 	}); !refused || reused {
 		t.Fatalf("different offer reused %v refused %v", reused, refused)
 	}
+}
+
+func TestRelayHeaderHidesRequestID(t *testing.T) {
+	const id = "11111111-1111-1111-1111-111111111111"
+	caller, target, callerKey, targetKey := relayTestKeys(t)
+	leftToken, err := deriveRelayToken(caller, targetKey, id, callerKey, targetKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rightToken, err := deriveRelayToken(target, callerKey, id, callerKey, targetKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if leftToken != rightToken {
+		t.Fatalf("peers derived different tokens %q %q", leftToken, rightToken)
+	}
+	if !validRelayToken(leftToken) {
+		t.Fatalf("token %q", leftToken)
+	}
+
+	var leftHeader, rightHeader bytes.Buffer
+	if err := writeRelayHeader(&leftHeader, leftToken); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeRelayHeader(&rightHeader, rightToken); err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Contains(leftHeader.Bytes(), []byte(id)) || bytes.Contains(rightHeader.Bytes(), []byte(id)) {
+		t.Fatalf("header contains request id: %q %q", leftHeader.String(), rightHeader.String())
+	}
+	if leftHeader.String() != rightHeader.String() {
+		t.Fatalf("headers %q %q", leftHeader.String(), rightHeader.String())
+	}
+	want := "surface-relay-v2\n" + leftToken + "\n"
+	if leftHeader.String() != want {
+		t.Fatalf("header %q", leftHeader.String())
+	}
+
+	addr, copied := startSplicer(t)
+	left, err := net.Dial("tcp", addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = left.Close() })
+	right, err := net.Dial("tcp", addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = right.Close() })
+	if err := writeRelayHeader(left, leftToken); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeRelayHeader(right, rightToken); err != nil {
+		t.Fatal(err)
+	}
+	if err := writePrefix(left, []byte("paired")); err != nil {
+		t.Fatal(err)
+	}
+	_ = right.SetReadDeadline(time.Now().Add(2 * time.Second))
+	got, err := readPrefix(bufio.NewReader(right))
+	if err != nil || string(got) != "paired" {
+		t.Fatalf("pair %q %v", got, err)
+	}
+	if bytes.Contains(copied.Bytes(), []byte(id)) {
+		t.Fatal("spliced bytes contain the request id")
+	}
+}
+
+func TestRelayHeaderRejectsV1AndMalformed(t *testing.T) {
+	const id = "11111111-1111-1111-1111-111111111111"
+	caller, _, callerKey, targetKey := relayTestKeys(t)
+	token, err := deriveRelayToken(caller, targetKey, id, callerKey, targetKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	cases := []string{
+		"surface-relay-v1\n" + id + "\n",
+		"surface-relay-v1\n" + token + "\n",
+		"surface-relay-v2\n" + id + "\n",
+		"surface-relay-v2\n\n",
+		"surface-relay-v2\nnot-a-token\n",
+		"surface-relay-v2\n" + token + "=\n",
+		"surface-relay-v2\n" + token[:len(token)-1] + "\n",
+		"surface-relay-v3\n" + token + "\n",
+	}
+	for _, header := range cases {
+		if _, err := readRelayHeader(bufio.NewReader(strings.NewReader(header))); err == nil {
+			t.Fatalf("accepted %q", header)
+		}
+	}
+	if err := writeRelayHeader(io.Discard, id); err == nil {
+		t.Fatal("wrote request id as token")
+	}
+}
+
+func relayTestKeys(t *testing.T) (*ecdh.PrivateKey, *ecdh.PrivateKey, string, string) {
+	t.Helper()
+	caller, err := ecdh.X25519().GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	target, err := ecdh.X25519().GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return caller, target, session.PublicText(caller.PublicKey()), session.PublicText(target.PublicKey())
 }
 
 func TestRelayReadStopsOnCancel(t *testing.T) {
