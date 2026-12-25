@@ -53,6 +53,8 @@ func TestE2E(t *testing.T) {
 
 	var listenKey session.HandshakeKey
 	var requestID string
+	callerPriv, callerPub := testIdentity(t)
+	calleePriv, calleePub := testIdentity(t)
 	wsMux := http.NewServeMux()
 	wsMux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		c, err := websocket.Accept(w, r, nil)
@@ -60,7 +62,7 @@ func TestE2E(t *testing.T) {
 			sendErr(wsErr, err)
 			return
 		}
-		text, bad := readAdmitted(ctx, c, requestID, e2eCallerKey, e2eCalleeKey, listenKey)
+		text, bad := readAdmitted(ctx, c, requestID, e2eCallerKey, e2eCalleeKey, callerPub, calleePub, listenKey)
 		if bad != nil {
 			sendErr(wsErr, bad)
 			_ = c.Close(websocket.StatusPolicyViolation, "")
@@ -110,9 +112,6 @@ func TestE2E(t *testing.T) {
 	}
 
 	step("start", nil)
-
-	callerPriv, callerPub := testIdentity(t)
-	calleePriv, calleePub := testIdentity(t)
 
 	var registered struct {
 		OK bool `json:"ok"`
@@ -199,7 +198,7 @@ func TestE2E(t *testing.T) {
 
 	conn, _, err := websocket.Dial(ctx, "ws://"+looked.Address, nil)
 	step("exchange", err)
-	step("exchange", writeSealed(ctx, conn, requestID, e2eCallerKey, e2eCalleeKey, dialKey, e2ePayload))
+	step("exchange", writeSealed(ctx, conn, requestID, e2eCallerKey, e2eCalleeKey, callerPub, calleePub, dialKey, e2ePayload))
 
 	var got []byte
 	select {
@@ -252,6 +251,8 @@ func TestOpenChatSurvivesExpiry(t *testing.T) {
 	wsErr := make(chan error, 1)
 	var listenKey session.HandshakeKey
 	var requestID string
+	callerPriv, callerPub := testIdentity(t)
+	calleePriv, calleePub := testIdentity(t)
 	wsMux := http.NewServeMux()
 	wsMux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		c, err := websocket.Accept(w, r, nil)
@@ -259,7 +260,7 @@ func TestOpenChatSurvivesExpiry(t *testing.T) {
 			sendErr(wsErr, err)
 			return
 		}
-		text, bad := readAdmitted(ctx, c, requestID, "e2e-caller-open", "e2e-callee-open", listenKey)
+		text, bad := readAdmitted(ctx, c, requestID, "e2e-caller-open", "e2e-callee-open", callerPub, calleePub, listenKey)
 		if bad != nil {
 			sendErr(wsErr, bad)
 			_ = c.Close(websocket.StatusPolicyViolation, "")
@@ -300,8 +301,6 @@ func TestOpenChatSurvivesExpiry(t *testing.T) {
 	var registered struct {
 		OK bool `json:"ok"`
 	}
-	callerPriv, callerPub := testIdentity(t)
-	calleePriv, calleePub := testIdentity(t)
 	step("register", postJSON(ctx, base+"/peers", map[string]string{
 		"key": "e2e-callee-open", "address": calleeAddr, "state": "available", "identity": calleePub,
 	}, http.StatusOK, &registered))
@@ -349,7 +348,7 @@ func TestOpenChatSurvivesExpiry(t *testing.T) {
 	conn, _, err := websocket.Dial(ctx, "ws://"+looked.Address, nil)
 	step("exchange", err)
 	h.SetNow(func() time.Time { return time.Now().Add(25 * time.Hour) })
-	step("exchange", writeSealed(ctx, conn, requestID, "e2e-caller-open", "e2e-callee-open", dialKey, payload))
+	step("exchange", writeSealed(ctx, conn, requestID, "e2e-caller-open", "e2e-callee-open", callerPub, calleePub, dialKey, payload))
 
 	var got []byte
 	select {
@@ -368,7 +367,7 @@ func TestOpenChatSurvivesExpiry(t *testing.T) {
 	}
 }
 
-func readAdmitted(ctx context.Context, c *websocket.Conn, requestID, callerKey, targetKey string, key session.HandshakeKey) (string, error) {
+func readAdmitted(ctx context.Context, c *websocket.Conn, requestID, callerKey, targetKey, callerID, targetID string, key session.HandshakeKey) (string, error) {
 	typ, data, err := c.Read(ctx)
 	if err != nil {
 		return "", err
@@ -376,7 +375,7 @@ func readAdmitted(ctx context.Context, c *websocket.Conn, requestID, callerKey, 
 	if typ != websocket.MessageBinary {
 		return "", errors.New("frame type")
 	}
-	reply, sess, err := session.AcceptOffer(data, requestID, callerKey, targetKey, key, false)
+	reply, sess, err := session.AcceptOffer(data, requestID, callerKey, targetKey, callerID, targetID, key, false)
 	if err != nil {
 		return "", err
 	}
@@ -412,8 +411,8 @@ func readAdmitted(ctx context.Context, c *websocket.Conn, requestID, callerKey, 
 	return text, nil
 }
 
-func writeSealed(ctx context.Context, conn *websocket.Conn, requestID, callerKey, targetKey string, key session.HandshakeKey, plaintext string) error {
-	offer, st, err := session.Offer(requestID, callerKey, targetKey, key)
+func writeSealed(ctx context.Context, conn *websocket.Conn, requestID, callerKey, targetKey, callerID, targetID string, key session.HandshakeKey, plaintext string) error {
+	offer, st, err := session.Offer(requestID, callerKey, targetKey, callerID, targetID, key)
 	if err != nil {
 		return err
 	}
@@ -442,11 +441,11 @@ func writeSealed(ctx context.Context, conn *websocket.Conn, requestID, callerKey
 	if err != nil {
 		return err
 	}
-	otherOffer, otherState, err := session.Offer("other-request", "other-caller", "other-target", otherRaw)
+	otherOffer, otherState, err := session.Offer("other-request", "other-caller", "other-target", "other-caller-id", "other-target-id", otherRaw)
 	if err != nil {
 		return err
 	}
-	otherReply, _, err := session.AcceptOffer(otherOffer, "other-request", "other-caller", "other-target", otherRaw, false)
+	otherReply, _, err := session.AcceptOffer(otherOffer, "other-request", "other-caller", "other-target", "other-caller-id", "other-target-id", otherRaw, false)
 	if err != nil {
 		return err
 	}

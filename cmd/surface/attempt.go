@@ -264,7 +264,8 @@ func (a *app) dialDirect(ctx context.Context, raw, id, caller, target string, pr
 	if err != nil {
 		return false
 	}
-	sess, err := a.gate.dialAdmitted(ctx, c, id, caller, target, proof)
+	callerID, targetID := a.handshakeIDs(id)
+	sess, err := a.gate.dialAdmitted(ctx, c, id, caller, target, callerID, targetID, proof)
 	if err != nil {
 		_ = c.Close(websocket.StatusPolicyViolation, "")
 		return false
@@ -399,7 +400,8 @@ func (a *app) datagramCtx(ctx context.Context) (context.Context, context.CancelF
 }
 
 func (a *app) udpDial(ctx context.Context, conn *net.UDPConn, remote *net.UDPAddr, id, caller, target string, proof session.HandshakeKey) bool {
-	msg, st, err := session.Offer(id, caller, target, proof)
+	callerID, targetID := a.handshakeIDs(id)
+	msg, st, err := session.Offer(id, caller, target, callerID, targetID, proof)
 	if err != nil {
 		return false
 	}
@@ -484,7 +486,8 @@ func (a *app) takeUDPOffer(cache *offerCache, msg []byte, id, caller, target str
 }
 
 func (a *app) acceptDirect(msg []byte, id, caller, target string, proof session.HandshakeKey) ([]byte, *session.Session, error) {
-	reply, sess, err := session.AcceptOffer(msg, id, caller, target, proof, a.gate.alreadyAdmitted(id))
+	callerID, targetID := a.handshakeIDs(id)
+	reply, sess, err := session.AcceptOffer(msg, id, caller, target, callerID, targetID, proof, a.gate.alreadyAdmitted(id))
 	if err != nil {
 		return nil, nil, err
 	}
@@ -514,7 +517,8 @@ func (a *app) relayPath(ctx context.Context, id, caller, target string, proof se
 		return
 	}
 	if dialer {
-		msg, st, err := session.Offer(id, caller, target, proof)
+		callerID, targetID := a.handshakeIDs(id)
+		msg, st, err := session.Offer(id, caller, target, callerID, targetID, proof)
 		if err != nil {
 			return
 		}

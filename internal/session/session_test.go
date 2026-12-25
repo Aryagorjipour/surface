@@ -19,11 +19,11 @@ func pair(t *testing.T) (dialer, listener *Session, key HandshakeKey) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	offer, st, err := Offer("req-1", "caller", "target", key)
+	offer, st, err := Offer("req-1", "caller", "target", "caller-id", "target-id", key)
 	if err != nil {
 		t.Fatal(err)
 	}
-	reply, listener, err := AcceptOffer(offer, "req-1", "caller", "target", key, false)
+	reply, listener, err := AcceptOffer(offer, "req-1", "caller", "target", "caller-id", "target-id", key, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -40,14 +40,14 @@ func TestHandshakeRejectsBadProof(t *testing.T) {
 		t.Fatal(err)
 	}
 	text := base64.StdEncoding.EncodeToString(raw[:])
-	offer, st, err := Offer("req-1", "caller", "target", raw)
+	offer, st, err := Offer("req-1", "caller", "target", "caller-id", "target-id", raw)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if bytes.Contains(offer, raw[:]) || bytes.Contains(offer, []byte(text)) {
 		t.Fatal("offer carries the key")
 	}
-	reply, sess, err := AcceptOffer(offer, "req-1", "caller", "target", raw, false)
+	reply, sess, err := AcceptOffer(offer, "req-1", "caller", "target", "caller-id", "target-id", raw, false)
 	if err != nil || sess == nil {
 		t.Fatal(err)
 	}
@@ -70,16 +70,16 @@ func TestHandshakeRejectsBadProof(t *testing.T) {
 		{name: "spent", proof: raw, id: "req-1", key: "caller", spent: true},
 	}
 	for _, tc := range cases {
-		sum := proofMAC(tc.proof[:], macInput(typeOffer, tc.id, tc.key, offerEph(t, offer), nil))
+		sum := proofMAC(tc.proof[:], macInput(typeOffer, tc.id, tc.key, "target", "caller-id", "target-id", offerEph(t, offer), nil))
 		if len(sum) != sha256.Size {
 			t.Fatalf("%s mac %d", tc.name, len(sum))
 		}
 		manual := hmac.New(sha256.New, tc.proof[:])
-		_, _ = manual.Write(macInput(typeOffer, tc.id, tc.key, offerEph(t, offer), nil))
+		_, _ = manual.Write(macInput(typeOffer, tc.id, tc.key, "target", "caller-id", "target-id", offerEph(t, offer), nil))
 		if !hmac.Equal(sum, manual.Sum(nil)) {
 			t.Fatalf("%s mac ignored part of the proof", tc.name)
 		}
-		gotReply, gotSess, err := AcceptOffer(offer, tc.id, tc.key, "target", tc.proof, tc.spent)
+		gotReply, gotSess, err := AcceptOffer(offer, tc.id, tc.key, "target", "caller-id", "target-id", tc.proof, tc.spent)
 		if err == nil || gotSess != nil || gotReply != nil {
 			t.Fatalf("%s accepted", tc.name)
 		}
@@ -107,11 +107,11 @@ func TestRawFrameDoesNotContainPlaintext(t *testing.T) {
 	if ab != ba {
 		t.Fatal("role order changed the handshake key")
 	}
-	offer, st, err := Offer(id, "alice", "bob", ab)
+	offer, st, err := Offer(id, "alice", "bob", PublicText(alice.PublicKey()), PublicText(bob.PublicKey()), ab)
 	if err != nil {
 		t.Fatal(err)
 	}
-	reply, listener, err := AcceptOffer(offer, id, "alice", "bob", ba, false)
+	reply, listener, err := AcceptOffer(offer, id, "alice", "bob", PublicText(alice.PublicKey()), PublicText(bob.PublicKey()), ba, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -422,7 +422,7 @@ func keyOpens(t *testing.T, key []byte, dir byte, frames [][]byte) bool {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := openGCM(stolen, dir, seq, ct); err == nil {
+		if _, err := openGCM(stolen, dir, seq, ct, frame[:chatHeader]); err == nil {
 			return true
 		}
 	}
@@ -570,7 +570,7 @@ func TestMismatchedWireVersionRejected(t *testing.T) {
 		t.Fatalf("current version after mismatch %q %v %v", got, display, err)
 	}
 
-	offer, st, err := Offer("req-ver", "caller", "target", key)
+	offer, st, err := Offer("req-ver", "caller", "target", "caller-id", "target-id", key)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -579,10 +579,10 @@ func TestMismatchedWireVersionRejected(t *testing.T) {
 	}
 	stale := append([]byte(nil), offer...)
 	stale[1] = 1
-	if _, _, err = AcceptOffer(stale, "req-ver", "caller", "target", key, false); !errors.Is(err, ErrVersion) {
+	if _, _, err = AcceptOffer(stale, "req-ver", "caller", "target", "caller-id", "target-id", key, false); !errors.Is(err, ErrVersion) {
 		t.Fatalf("old offer err %v", err)
 	}
-	reply, _, err := AcceptOffer(offer, "req-ver", "caller", "target", key, false)
+	reply, _, err := AcceptOffer(offer, "req-ver", "caller", "target", "caller-id", "target-id", key, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -590,5 +590,120 @@ func TestMismatchedWireVersionRejected(t *testing.T) {
 	staleReply[1] = 1
 	if _, err = FinishOffer(staleReply, st); !errors.Is(err, ErrVersion) {
 		t.Fatalf("old reply err %v", err)
+	}
+}
+
+func TestHeaderFlipLeavesSessionUnchanged(t *testing.T) {
+	dialer, listener, _ := pair(t)
+	first, err := Seal(dialer, "one", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, display, err := Open(listener, first); err != nil || !display {
+		t.Fatal(err)
+	}
+	hello, err := Seal(listener, "hello", Highest(dialer))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, display, err := Open(dialer, hello); err != nil || !display {
+		t.Fatal(err)
+	}
+	frame, err := Seal(dialer, "bound-header", Highest(listener))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if binary.BigEndian.Uint64(frame[10:18]) == 0 {
+		t.Fatal("expected a non-zero ack on the sealed frame")
+	}
+
+	listener.mu.Lock()
+	beforeRecv := listener.nextRecv
+	beforeAck := listener.peerAck
+	listener.mu.Unlock()
+
+	flips := []struct {
+		name string
+		at   int
+	}{
+		{name: "type", at: 0},
+		{name: "seq", at: 2},
+		{name: "ack", at: 10},
+	}
+	for _, flip := range flips {
+		bad := append([]byte(nil), frame...)
+		bad[flip.at] ^= 0x01
+		if _, _, err = Open(listener, bad); err == nil {
+			t.Fatalf("%s flip opened", flip.name)
+		}
+		listener.mu.Lock()
+		gotRecv, gotAck := listener.nextRecv, listener.peerAck
+		listener.mu.Unlock()
+		if gotRecv != beforeRecv || gotAck != beforeAck {
+			t.Fatalf("%s flip changed nextRecv %d ack %d", flip.name, gotRecv, gotAck)
+		}
+		if Finished(listener) {
+			t.Fatalf("%s flip finished the session", flip.name)
+		}
+	}
+
+	got, display, err := Open(listener, frame)
+	if err != nil || !display || got != "bound-header" {
+		t.Fatalf("valid after header flip %q %v %v", got, display, err)
+	}
+}
+
+func TestHandshakeRejectsSwappedTargetOrIdentity(t *testing.T) {
+	raw, err := NewHandshakeKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	offer, st, err := Offer("req-1", "caller", "target", "caller-id", "target-id", raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err = AcceptOffer(offer, "req-1", "caller", "other-target", "caller-id", "target-id", raw, false); err == nil {
+		t.Fatal("swapped target name accepted")
+	}
+	if _, _, err = AcceptOffer(offer, "req-1", "caller", "target", "caller-id", "other-id", raw, false); err == nil {
+		t.Fatal("swapped target identity accepted")
+	}
+	if _, _, err = AcceptOffer(offer, "req-1", "caller", "target", "other-id", "target-id", raw, false); err == nil {
+		t.Fatal("swapped caller identity accepted")
+	}
+
+	reply, _, err := AcceptOffer(offer, "req-1", "caller", "target", "caller-id", "target-id", raw, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st.targetKey = "other-target"
+	if _, err = FinishOffer(reply, st); err == nil {
+		t.Fatal("swapped target name finished")
+	}
+	st.targetKey = "target"
+	st.targetID = "other-id"
+	if _, err = FinishOffer(reply, st); err == nil {
+		t.Fatal("swapped target identity finished")
+	}
+}
+
+func TestHKDFInfoSeparatesCallerTargetBoundaries(t *testing.T) {
+	left := deriveInfo("surface-chain-dialer-v2", "ab", "c")
+	right := deriveInfo("surface-chain-dialer-v2", "a", "bc")
+	if bytes.Equal(left, right) {
+		t.Fatal("HKDF info collided across caller/target boundary")
+	}
+	shared := bytes.Repeat([]byte{0x11}, 32)
+	proof := bytes.Repeat([]byte{0x22}, 32)
+	leftKey, err := derive(shared, proof, "ab", "c", "surface-chain-dialer-v2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	rightKey, err := derive(shared, proof, "a", "bc", "surface-chain-dialer-v2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Equal(leftKey, rightKey) {
+		t.Fatal("HKDF key collided across caller/target boundary")
 	}
 }

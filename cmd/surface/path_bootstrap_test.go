@@ -292,7 +292,7 @@ func offerAgain(t *testing.T, dialer, listener *app, id string) error {
 	if err != nil {
 		t.Fatal(err)
 	}
-	msg, _, err := session.Offer(id, dialer.myKey, listener.myKey, key)
+	msg, _, err := session.Offer(id, dialer.myKey, listener.myKey, session.PublicText(dialer.identity.PublicKey()), body.Identity, key)
 	if err != nil {
 		t.Fatal(err)
 	}

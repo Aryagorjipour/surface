@@ -54,11 +54,11 @@ func TestRelayFrames(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	offer, st, err := session.Offer(id, "alice", "bob", proofRaw)
+	offer, st, err := session.Offer(id, "alice", "bob", "alice-id", "bob-id", proofRaw)
 	if err != nil {
 		t.Fatal(err)
 	}
-	reply, listener, err := session.AcceptOffer(offer, id, "alice", "bob", proofRaw, false)
+	reply, listener, err := session.AcceptOffer(offer, id, "alice", "bob", "alice-id", "bob-id", proofRaw, false)
 	if err != nil {
 		t.Fatal(err)
 	}

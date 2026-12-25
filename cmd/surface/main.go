@@ -45,6 +45,11 @@ type savedCaller struct {
 	identity string
 }
 
+type handshakeBind struct {
+	callerID string
+	targetID string
+}
+
 type app struct {
 	base         string
 	myKey        string
@@ -64,6 +69,7 @@ type app struct {
 	mu           sync.Mutex
 	presence     string
 	fromKey      map[string]savedCaller
+	handIDs      map[string]handshakeBind
 	gate         Gate
 	registry     *Registry
 	maxChats     int
@@ -786,6 +792,7 @@ func (a *app) doConnect(target string) error {
 			if err != nil {
 				return err
 			}
+			a.saveHandshakeIDs(cr.RequestID, session.PublicText(a.identity.PublicKey()), status.ToIdentity)
 			a.say("accepted — dialing", p.Address)
 			return a.attempt(true, p.Address, cr.RequestID, a.myKey, target, key)
 		}
@@ -854,6 +861,22 @@ func (a *app) say(args ...any) {
 		return
 	}
 	_, _ = fmt.Fprintln(a.out, args...)
+}
+
+func (a *app) saveHandshakeIDs(id, callerID, targetID string) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.handIDs == nil {
+		a.handIDs = make(map[string]handshakeBind)
+	}
+	a.handIDs[id] = handshakeBind{callerID: callerID, targetID: targetID}
+}
+
+func (a *app) handshakeIDs(id string) (callerID, targetID string) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	saved := a.handIDs[id]
+	return saved.callerID, saved.targetID
 }
 
 func (a *app) callerFor(id string) string {

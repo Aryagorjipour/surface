@@ -31,18 +31,20 @@ type Gate struct {
 }
 
 type invite struct {
-	caller string
-	target string
-	key    session.HandshakeKey
+	caller   string
+	target   string
+	callerID string
+	targetID string
+	key      session.HandshakeKey
 }
 
-func (g *Gate) remember(requestID, callerKey, targetKey string, key session.HandshakeKey) {
+func (g *Gate) remember(requestID, callerKey, targetKey, callerID, targetID string, key session.HandshakeKey) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	if g.invites == nil {
 		g.invites = make(map[string]invite)
 	}
-	g.invites[requestID] = invite{caller: callerKey, target: targetKey, key: key}
+	g.invites[requestID] = invite{caller: callerKey, target: targetKey, callerID: callerID, targetID: targetID, key: key}
 }
 
 func (g *Gate) session(requestID string) *session.Session {
@@ -62,8 +64,8 @@ func (g *Gate) idOf(sess *session.Session) string {
 	return ""
 }
 
-func (g *Gate) dialAdmitted(ctx context.Context, conn byteConn, requestID, callerKey, targetKey string, key session.HandshakeKey) (*session.Session, error) {
-	msg, st, err := session.Offer(requestID, callerKey, targetKey, key)
+func (g *Gate) dialAdmitted(ctx context.Context, conn byteConn, requestID, callerKey, targetKey, callerID, targetID string, key session.HandshakeKey) (*session.Session, error) {
+	msg, st, err := session.Offer(requestID, callerKey, targetKey, callerID, targetID, key)
 	if err != nil {
 		return nil, err
 	}
@@ -77,12 +79,12 @@ func (g *Gate) dialAdmitted(ctx context.Context, conn byteConn, requestID, calle
 	return session.FinishOffer(reply, st)
 }
 
-func (g *Gate) acceptAdmitted(ctx context.Context, conn byteConn, requestID, callerKey, targetKey string, key session.HandshakeKey, ready func(*session.Session)) error {
+func (g *Gate) acceptAdmitted(ctx context.Context, conn byteConn, requestID, callerKey, targetKey, callerID, targetID string, key session.HandshakeKey, ready func(*session.Session)) error {
 	_, msg, err := conn.Read(ctx)
 	if err != nil {
 		return err
 	}
-	return g.finishAdmit(ctx, conn, msg, requestID, callerKey, targetKey, key, ready)
+	return g.finishAdmit(ctx, conn, msg, requestID, callerKey, targetKey, callerID, targetID, key, ready)
 }
 
 func (g *Gate) alreadyAdmitted(id string) bool {
@@ -126,7 +128,7 @@ func (g *Gate) admit(id string, sess *session.Session) error {
 	return nil
 }
 
-func (g *Gate) finishAdmit(ctx context.Context, conn byteConn, msg []byte, requestID, callerKey, targetKey string, key session.HandshakeKey, ready func(*session.Session)) error {
+func (g *Gate) finishAdmit(ctx context.Context, conn byteConn, msg []byte, requestID, callerKey, targetKey, callerID, targetID string, key session.HandshakeKey, ready func(*session.Session)) error {
 	_, span := startAcceptSpan(ctx)
 	status := "refused"
 	defer endAcceptSpan(&span, &status)
@@ -134,7 +136,7 @@ func (g *Gate) finishAdmit(ctx context.Context, conn byteConn, msg []byte, reque
 		_ = conn.Close(websocket.StatusPolicyViolation, "")
 		return fmt.Errorf("refused")
 	}
-	reply, sess, err := session.AcceptOffer(msg, requestID, callerKey, targetKey, key, g.alreadyAdmitted(requestID))
+	reply, sess, err := session.AcceptOffer(msg, requestID, callerKey, targetKey, callerID, targetID, key, g.alreadyAdmitted(requestID))
 	if err != nil {
 		_ = conn.Close(websocket.StatusPolicyViolation, "")
 		return err
@@ -174,7 +176,7 @@ func (g *Gate) take(ctx context.Context, conn byteConn, now, deadline time.Time,
 		if !ok || inv.caller != caller {
 			return refuseAccept(ctx, conn)
 		}
-		if err := g.finishAdmit(ctx, conn, msg, id, caller, inv.target, inv.key, ready); err != nil {
+		if err := g.finishAdmit(ctx, conn, msg, id, caller, inv.target, inv.callerID, inv.targetID, inv.key, ready); err != nil {
 			return nil, err
 		}
 		return g.session(id), nil
