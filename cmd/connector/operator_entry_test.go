@@ -29,6 +29,7 @@ func TestOperatorEntry(t *testing.T) {
 		"SURFACE_TURSO_TOKEN",
 		"SURFACE_ENCRYPTION_KEY",
 		"SURFACE_CONNECTOR_TOKEN",
+		"optional network-join token",
 		"local stack only",
 		"-p 8081:8081/udp",
 		"refuse_dev_secret SURFACE_CONNECTOR_TOKEN dev",

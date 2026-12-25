@@ -120,9 +120,7 @@ func run(args []string, lookup func(string) (string, bool), logger *slog.Logger,
 		return errors.New("usage: surface <connector-url> <my-key> [listen-addr]")
 	}
 	token, _ := lookup("SURFACE_CONNECTOR_TOKEN")
-	if token == "" {
-		return errors.New("SURFACE_CONNECTOR_TOKEN is required")
-	}
+	token = strings.TrimSpace(token)
 	rawListen := "127.0.0.1:9001"
 	if len(cfg.rest) > 2 {
 		rawListen = cfg.rest[2]
@@ -188,6 +186,7 @@ func run(args []string, lookup func(string) (string, bool), logger *slog.Logger,
 	if err := a.register("available"); err != nil {
 		return err
 	}
+	a.syncBoxSession()
 	logger.Info("registered")
 	if stdinTerminal(stdin) {
 		a.deskCh = make(chan tea.Msg, 256)
@@ -220,7 +219,7 @@ func run(args []string, lookup func(string) (string, bool), logger *slog.Logger,
 
 func (a *app) handleLine(line string) error {
 	a.initRegistry()
-	if a.box != nil {
+	if a.mailboxBox() != nil {
 		handled, err := a.dispatchMailbox(line)
 		if err != nil || handled {
 			return err
@@ -455,19 +454,78 @@ func (a *app) drain(body io.ReadCloser) {
 }
 
 func (a *app) do(method, url string, body []byte) (*http.Response, error) {
+	ctx := context.Background()
+	if a != nil && a.ctx != nil {
+		ctx = a.ctx
+	}
+	return a.doCtx(ctx, method, url, body)
+}
+
+func (a *app) doCtx(ctx context.Context, method, url string, body []byte) (*http.Response, error) {
+	return a.doAuth(ctx, method, url, body, true)
+}
+
+func (a *app) doAuth(ctx context.Context, method, url string, body []byte, retry bool) (*http.Response, error) {
+	authPath := strings.Contains(url, "/auth/challenge") || strings.Contains(url, "/auth/verify")
+	session := ""
+	if !authPath {
+		token, err := a.ensureSession()
+		if err != nil {
+			return nil, err
+		}
+		session = token
+	}
 	var reader io.Reader
 	if body != nil {
 		reader = bytes.NewReader(body)
 	}
-	req, err := http.NewRequestWithContext(a.ctx, method, url, reader)
+	if ctx == nil {
+		ctx = context.Background()
+		if a != nil && a.ctx != nil {
+			ctx = a.ctx
+		}
+	}
+	req, err := http.NewRequestWithContext(ctx, method, url, reader)
 	if err != nil {
 		return nil, err
 	}
-	req.Header.Set("Authorization", "Bearer "+a.token)
+	if a.token != "" {
+		req.Header.Set("Authorization", "Bearer "+a.token)
+	}
+	if session != "" {
+		req.Header.Set("X-Surface-Session", session)
+	}
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
-	return http.DefaultClient.Do(req)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	if retry && !authPath && resp.StatusCode == http.StatusUnauthorized {
+		a.drain(resp.Body)
+		if _, err := a.refreshSession(); err != nil {
+			return nil, err
+		}
+		return a.doAuth(ctx, method, url, body, false)
+	}
+	return resp, nil
+}
+
+func (a *app) peerRegisterBody(key, address, state, token string) map[string]string {
+	body := map[string]string{
+		"key":           key,
+		"address":       address,
+		"state":         state,
+		"identity":      key,
+		"session_token": token,
+	}
+	if box := a.mailboxBox(); box != nil {
+		if pub := box.Public().String(); pub != "" {
+			body["mailbox_key"] = pub
+		}
+	}
+	return body
 }
 
 func (a *app) register(state string) error {
@@ -486,30 +544,18 @@ func (a *app) registerAt(state, address string) error {
 		return err
 	}
 	key := a.peerKey()
-	body, _ := json.Marshal(map[string]string{
-		"key":           key,
-		"address":       address,
-		"state":         state,
-		"identity":      key,
-		"session_token": token,
-	})
+	body, _ := json.Marshal(a.peerRegisterBody(key, address, state, token))
 	resp, err := a.do(http.MethodPost, a.base+"/peers", body)
 	if err != nil {
 		return err
 	}
-	if resp.StatusCode == http.StatusForbidden {
+	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
 		a.drain(resp.Body)
 		token, err = a.refreshSession()
 		if err != nil {
 			return err
 		}
-		body, _ = json.Marshal(map[string]string{
-			"key":           key,
-			"address":       address,
-			"state":         state,
-			"identity":      key,
-			"session_token": token,
-		})
+		body, _ = json.Marshal(a.peerRegisterBody(key, address, state, token))
 		resp, err = a.do(http.MethodPost, a.base+"/peers", body)
 		if err != nil {
 			return err
@@ -544,17 +590,43 @@ func (a *app) openBox(ttl time.Duration) error {
 		TTL:      ttl,
 		Endpoint: a.base,
 		Bearer:   a.token,
-		Busy:     func(peer string) bool { return a.registry.Owns(peer) },
+		Session:  a.sessionToken,
+		RefreshSession: func() string {
+			token, err := a.refreshSession()
+			if err != nil {
+				return ""
+			}
+			return token
+		},
+		Busy: func(peer string) bool { return a.registry.Owns(peer) },
 	})
 	if err != nil {
 		return err
 	}
-	a.box = box
+	a.setMailboxBox(box)
 	return nil
 }
 
+func (a *app) mailboxBox() *mailbox.Box {
+	if a == nil {
+		return nil
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.box
+}
+
+func (a *app) setMailboxBox(box *mailbox.Box) {
+	if a == nil {
+		return
+	}
+	a.mu.Lock()
+	a.box = box
+	a.mu.Unlock()
+}
+
 func (a *app) dispatchMailbox(line string) (bool, error) {
-	if a == nil || a.box == nil {
+	if a == nil || a.mailboxBox() == nil {
 		return false, nil
 	}
 	verb, rest, ok := parseMailboxVerb(line)
@@ -578,19 +650,23 @@ func parseMailboxVerb(line string) (string, []string, bool) {
 }
 
 func (a *app) handleMailbox(verb string, rest []string) error {
+	box := a.mailboxBox()
+	if box == nil {
+		return nil
+	}
 	switch verb {
 	case "pubkey":
 		if len(rest) != 0 {
 			a.println(mailbox.Class(mailbox.ErrInvalid))
 			return nil
 		}
-		a.println(a.box.Public().String())
+		a.println(box.Public().String())
 	case "hold":
 		if len(rest) != 2 {
 			a.println(mailbox.Class(mailbox.ErrInvalid))
 			return nil
 		}
-		if err := a.box.Hold(rest[0], rest[1]); err != nil {
+		if err := box.Hold(rest[0], rest[1]); err != nil {
 			a.println(mailbox.Class(err))
 			return nil
 		}
@@ -599,7 +675,8 @@ func (a *app) handleMailbox(verb string, rest []string) error {
 			a.println("leave refused", mailbox.Class(mailbox.ErrInvalid))
 			return nil
 		}
-		_, err := a.box.Leave(a.ctx, rest[0], strings.Join(rest[1:], " "))
+		a.syncBoxSession()
+		_, err := box.Leave(a.ctx, rest[0], strings.Join(rest[1:], " "))
 		if err != nil {
 			a.println("leave refused", mailbox.Class(err))
 			return nil
@@ -609,15 +686,29 @@ func (a *app) handleMailbox(verb string, rest []string) error {
 	return nil
 }
 
-func (a *app) collect() {
-	if a == nil || a.box == nil {
+func (a *app) syncBoxSession() {
+	box := a.mailboxBox()
+	if box == nil {
 		return
 	}
+	token, err := a.ensureSession()
+	if err != nil {
+		return
+	}
+	box.SetSession(token)
+}
+
+func (a *app) collect() {
+	box := a.mailboxBox()
+	if box == nil {
+		return
+	}
+	a.syncBoxSession()
 	ctx := a.ctx
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	err := a.box.Collect(ctx, func(d mailbox.Delivered) error {
+	err := box.Collect(ctx, func(d mailbox.Delivered) error {
 		a.say("left:", d.From, d.Text)
 		return nil
 	})

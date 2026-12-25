@@ -128,6 +128,25 @@ func (s *Shelf) Pull(ctx context.Context, slot Slot, now time.Time) ([]Stored, e
 	return out, nil
 }
 
+// SlotOfID returns the slot stored for id. A missing row is ErrInvalid.
+func (s *Shelf) SlotOfID(ctx context.Context, id DropID) (Slot, error) {
+	if s == nil || s.db == nil {
+		return Slot{}, ErrInvalid
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	var text string
+	err := s.db.QueryRowContext(ctx, `SELECT slot FROM mailbox WHERE id = ?`, id.String()).Scan(&text)
+	if err == sql.ErrNoRows {
+		return Slot{}, ErrInvalid
+	}
+	if err != nil {
+		return Slot{}, err
+	}
+	return ParseSlot(text)
+}
+
 func (s *Shelf) Delete(ctx context.Context, id DropID) error {
 	if s == nil || s.db == nil {
 		return ErrInvalid

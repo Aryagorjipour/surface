@@ -291,13 +291,7 @@ func (a *app) postDone(id string) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, a.base+"/requests/"+id+"/punch", strings.NewReader(`{"done":true}`))
-	if err != nil {
-		return
-	}
-	req.Header.Set("Authorization", "Bearer "+a.token)
-	req.Header.Set("Content-Type", "application/json")
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := a.doCtx(ctx, http.MethodPost, a.base+"/requests/"+id+"/punch", []byte(`{"done":true}`))
 	if err != nil {
 		return
 	}
@@ -306,13 +300,7 @@ func (a *app) postDone(id string) {
 
 func (a *app) postTicket(ctx context.Context, id, ticket string) string {
 	body := `{"ticket":"` + ticket + `"}`
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, a.base+"/requests/"+id+"/punch", strings.NewReader(body))
-	if err != nil {
-		return ""
-	}
-	req.Header.Set("Authorization", "Bearer "+a.token)
-	req.Header.Set("Content-Type", "application/json")
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := a.doCtx(ctx, http.MethodPost, a.base+"/requests/"+id+"/punch", []byte(body))
 	if err != nil {
 		return ""
 	}

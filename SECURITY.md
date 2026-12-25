@@ -37,8 +37,8 @@ A Surface flaw report does not cover the operator's Redis, host, secret files, o
 
 A relay the operator runs can see the size and the timing of each write. The socket also carries the request id in the clear. [DATA.md](DATA.md) lists the bytes on that socket.
 
-## Shared token
+## Join token and session tokens
 
-The connector token is not per-user authentication. Anyone with the token can register and look up peers. [DATA.md](DATA.md) lists the fields those calls return.
+The optional connector join token is not per-user authentication. User actions require a per-identity session token. [DATA.md](DATA.md) lists the fields those calls return.
 
-The connector speaks cleartext unless `--tls-cert` and `--tls-key` are both set. A non-loopback listen without those flags is refused unless `--insecure` or `SURFACE_INSECURE` is set. When both TLS flags are unset, register and lookup send peer keys, addresses, identities, and the bearer token in cleartext.
+The connector speaks cleartext unless `--tls-cert` and `--tls-key` are both set. A non-loopback listen without those flags is refused unless `--insecure` or `SURFACE_INSECURE` is set. When both TLS flags are unset, register and lookup send peer keys, addresses, identities, the session token, and any join token in cleartext.

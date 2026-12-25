@@ -5,9 +5,21 @@ import (
 	"crypto/ecdh"
 	"fmt"
 	"net/http"
+	"sync"
 
 	"github.com/Aryagorjipour/surface/internal/session"
 )
+
+var e2eSessions sync.Map
+
+func e2eSession(pub string) string {
+	if v, ok := e2eSessions.Load(pub); ok {
+		if token, _ := v.(string); token != "" {
+			return token
+		}
+	}
+	return ""
+}
 
 func registerIdentity(ctx context.Context, base string, priv *ecdh.PrivateKey, address, state string) error {
 	pub := session.PublicText(priv.PublicKey())
@@ -38,5 +50,6 @@ func registerIdentity(ctx context.Context, base string, priv *ecdh.PrivateKey, a
 	if !registered.OK {
 		return fmt.Errorf("not registered")
 	}
+	e2eSessions.Store(pub, verified.SessionToken)
 	return nil
 }

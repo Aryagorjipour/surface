@@ -191,3 +191,16 @@ func bodyFingerprint(body Ciphertext) ([fpLen]byte, bool) {
 	copy(fp[:], body.raw[1:1+fpLen])
 	return fp, true
 }
+
+// FingerprintOf is SHA-256 of the mailbox public key bytes.
+func FingerprintOf(k RecipientKey) [fpLen]byte {
+	if k.pub == nil {
+		return [fpLen]byte{}
+	}
+	return sha256.Sum256(k.pub.Bytes())
+}
+
+// BlobFingerprint reads the sender fingerprint from a version-2 blob.
+func BlobFingerprint(body Ciphertext) ([fpLen]byte, bool) {
+	return bodyFingerprint(body)
+}

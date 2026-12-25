@@ -10,7 +10,10 @@ import (
 	"encoding/binary"
 )
 
-const popLabel = "surface-pop-v1"
+const (
+	popLabel        = "surface-pop-v1"
+	mailboxPopLabel = "surface-mailbox-pop-v1"
+)
 
 // NewChallengeNonce returns 32 random bytes for one proof-of-possession challenge.
 func NewChallengeNonce() ([]byte, error) {
@@ -82,6 +85,72 @@ func popInput(challengeID, nonceText, clientPubText string) []byte {
 	out = appendPopLen(out, nonceText)
 	out = appendPopLen(out, clientPubText)
 	return out
+}
+
+// ProveMailboxChallenge returns the HMAC proof that the caller holds mailboxPriv.
+func ProveMailboxChallenge(mailboxPriv *ecdh.PrivateKey, serverPubText, challengeID, nonceText, clientPubText, mailboxKeyText string) (string, error) {
+	mac, err := mailboxChallengeMAC(mailboxPriv, serverPubText, challengeID, nonceText, clientPubText, mailboxKeyText)
+	if err != nil {
+		return "", err
+	}
+	return base64.RawURLEncoding.EncodeToString(mac), nil
+}
+
+// CheckMailboxChallenge reports whether mailboxProof matches the mailbox key.
+func CheckMailboxChallenge(serverPriv *ecdh.PrivateKey, mailboxPub *ecdh.PublicKey, challengeID, nonceText, clientPubText, mailboxKeyText, proof string) bool {
+	if serverPriv == nil || mailboxPub == nil {
+		return false
+	}
+	want, err := mailboxChallengeMACPub(serverPriv, mailboxPub, challengeID, nonceText, clientPubText, mailboxKeyText)
+	if err != nil {
+		return false
+	}
+	got, err := base64.RawURLEncoding.DecodeString(proof)
+	if err != nil || len(got) != sha256.Size {
+		return false
+	}
+	return hmac.Equal(want, got)
+}
+
+func mailboxChallengeMAC(priv *ecdh.PrivateKey, serverPubText, challengeID, nonceText, clientPubText, mailboxKeyText string) ([]byte, error) {
+	if priv == nil {
+		return nil, errRefused
+	}
+	serverPub, err := ParsePublic(serverPubText)
+	if err != nil {
+		return nil, err
+	}
+	return mailboxMAC(priv, serverPub, challengeID, nonceText, clientPubText, mailboxKeyText)
+}
+
+func mailboxChallengeMACPub(serverPriv *ecdh.PrivateKey, mailboxPub *ecdh.PublicKey, challengeID, nonceText, clientPubText, mailboxKeyText string) ([]byte, error) {
+	return mailboxMAC(serverPriv, mailboxPub, challengeID, nonceText, clientPubText, mailboxKeyText)
+}
+
+func mailboxMAC(priv *ecdh.PrivateKey, remote *ecdh.PublicKey, challengeID, nonceText, clientPubText, mailboxKeyText string) ([]byte, error) {
+	if priv == nil || remote == nil || challengeID == "" || nonceText == "" || clientPubText == "" || mailboxKeyText == "" {
+		return nil, errRefused
+	}
+	if _, err := ParsePublic(clientPubText); err != nil {
+		return nil, err
+	}
+	nonce, err := base64.RawURLEncoding.DecodeString(nonceText)
+	if err != nil || len(nonce) == 0 {
+		return nil, errRefused
+	}
+	shared, err := priv.ECDH(remote)
+	if err != nil {
+		return nil, errRefused
+	}
+	defer clear(shared)
+	macKey, err := hkdf.Key(sha256.New, shared, nonce, mailboxPopLabel, sha256.Size)
+	if err != nil {
+		return nil, err
+	}
+	defer clear(macKey)
+	in := popInput(challengeID, nonceText, clientPubText)
+	in = appendPopLen(in, mailboxKeyText)
+	return proofMAC(macKey, in), nil
 }
 
 func appendPopLen(dst []byte, s string) []byte {

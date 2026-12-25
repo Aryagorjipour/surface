@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Aryagorjipour/surface/internal/session"
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
@@ -52,6 +53,7 @@ func TestUpsertAndGetPeer(t *testing.T) {
 
 	req := httptest.NewRequest(http.MethodGet, peerPath("alice"), nil)
 	req.Header.Set("Authorization", "Bearer "+testBearer)
+	req.Header.Set(SessionHeader, mintTestSession(mux, testPeerKey("lookup-caller")))
 	rec = httptest.NewRecorder()
 	mux.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
@@ -76,6 +78,7 @@ func TestGetPeerNotFound(t *testing.T) {
 
 	req := httptest.NewRequest(http.MethodGet, peerPath("missing"), nil)
 	req.Header.Set("Authorization", "Bearer "+testBearer)
+	req.Header.Set(SessionHeader, mintTestSession(mux, testPeerKey("lookup-caller")))
 	rec := httptest.NewRecorder()
 	mux.ServeHTTP(rec, req)
 	if rec.Code != http.StatusNotFound {
@@ -922,7 +925,80 @@ func callMuxToken(mux *http.ServeMux, method, target, body, addr, token string) 
 	if method == http.MethodPost && target == "/peers" {
 		body = attachTestSession(mux, body, token)
 	}
-	return callMuxRaw(mux, method, target, body, addr, token)
+	return callMuxSession(mux, method, target, body, addr, token, testSessionForCall(mux, method, target, body))
+}
+
+func testSessionForCall(mux *http.ServeMux, method, target, body string) string {
+	path, query, _ := strings.Cut(target, "?")
+	switch {
+	case method == http.MethodPost && path == "/peers":
+		var req map[string]string
+		if json.Unmarshal([]byte(body), &req) == nil && req["session_token"] != "" {
+			return req["session_token"]
+		}
+	case method == http.MethodPost && path == "/connect":
+		var req map[string]string
+		if json.Unmarshal([]byte(body), &req) == nil {
+			if name := nameForKey(req["from_key"]); name != "" {
+				return mintTestSession(mux, req["from_key"])
+			}
+			if session.ValidPublic(req["from_key"]) {
+				return mintTestSession(mux, req["from_key"])
+			}
+		}
+	case method == http.MethodGet && path == "/pending":
+		key := strings.TrimPrefix(query, "key=")
+		if i := strings.IndexByte(key, '&'); i >= 0 {
+			key = key[:i]
+		}
+		if session.ValidPublic(key) {
+			return mintTestSession(mux, key)
+		}
+	case strings.HasPrefix(path, "/requests/"):
+		id := strings.TrimPrefix(path, "/requests/")
+		id = strings.TrimSuffix(id, "/accept")
+		id = strings.TrimSuffix(id, "/reject")
+		id = strings.TrimSuffix(id, "/punch")
+		if raw, ok := handlerByMux.Load(mux); ok {
+			if h, _ := raw.(*Handlers); h != nil {
+				h.mu.RLock()
+				cr := h.byID[id]
+				h.mu.RUnlock()
+				if cr != nil {
+					if strings.HasSuffix(path, "/accept") || strings.HasSuffix(path, "/reject") {
+						return mintTestSession(mux, cr.ToKey)
+					}
+					return mintTestSession(mux, cr.FromKey)
+				}
+			}
+		}
+		return mintTestSession(mux, testPeerKey("lookup-caller"))
+	case strings.HasPrefix(path, "/mailbox/"):
+		return mintTestSession(mux, testPeerKey("lookup-caller"))
+	case method == http.MethodGet && strings.HasPrefix(path, "/peers/"):
+		return mintTestSession(mux, testPeerKey("lookup-caller"))
+	}
+	return ""
+}
+
+func callMuxSession(mux *http.ServeMux, method, target, body, addr, token, sessionToken string) *httptest.ResponseRecorder {
+	var r io.Reader
+	if body != "" {
+		r = strings.NewReader(body)
+	}
+	req := httptest.NewRequest(method, target, r)
+	if addr != "" {
+		req.RemoteAddr = addr
+	}
+	if token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
+	}
+	if sessionToken != "" {
+		req.Header.Set(SessionHeader, sessionToken)
+	}
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, req)
+	return rec
 }
 
 func callMuxRaw(mux *http.ServeMux, method, target, body, addr, token string) *httptest.ResponseRecorder {
@@ -1405,7 +1481,7 @@ func TestRedisWriteFailure(t *testing.T) {
 	const id = "seeded-pending"
 	h.mu.Lock()
 	h.insertLocked(&ConnectRequest{
-		ID: id, FromKey: caller, FromAddress: addr, ToKey: target,
+		ID: id, FromKey: testPeerKey(caller), FromAddress: addr, ToKey: testPeerKey(target),
 		Status: "pending", Created: now, expiresAt: now.Add(time.Hour),
 	})
 	h.mu.Unlock()
@@ -1553,7 +1629,7 @@ func TestBearerOrder(t *testing.T) {
 	if strings.Contains(rec.Body.String(), testBearer) {
 		t.Fatalf("body echoed the token: %s", rec.Body.String())
 	}
-	rec = callMuxToken(mux, http.MethodGet, "/peers/"+key, "", "198.51.100.80:80", testBearer)
+	rec = callMuxSession(mux, http.MethodGet, "/peers/"+testPeerKey(key), "", "198.51.100.80:80", testBearer, mintTestSession(mux, testPeerKey("lookup-caller")))
 	requirePhrase(t, rec, http.StatusNotFound, "not found")
 
 	rec = callMuxToken(mux, http.MethodPost, "/peers", body, src, "")

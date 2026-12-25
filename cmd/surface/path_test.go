@@ -107,7 +107,7 @@ func TestPathHarnesses(t *testing.T) {
 		if strings.Count(stdout, "peer: surface-round-trip") < 1 {
 			t.Fatalf("stdout %q", stdout)
 		}
-		body := getPath(t, base, token, "/peers/"+listener.app.peerKey())
+		body := getPath(t, dialer.app, "/peers/"+listener.app.peerKey())
 		var peer struct {
 			Address string `json:"address"`
 		}
@@ -117,7 +117,7 @@ func TestPathHarnesses(t *testing.T) {
 		if peer.Address != "127.0.0.1:1" {
 			t.Fatalf("lookup address %q body %s", peer.Address, body)
 		}
-		pending := getPath(t, base, token, "/pending?key="+listener.app.peerKey())
+		pending := getPath(t, listener.app, "/pending?key="+listener.app.peerKey())
 		if bytes.Contains(pending, []byte("127.0.0.1:1")) && bytes.Contains(bytes.ToLower(pending), []byte("ticket")) {
 			t.Fatalf("pending %s", pending)
 		}
@@ -147,8 +147,8 @@ func TestPathHarnesses(t *testing.T) {
 		go func() { _ = dialer.app.handleLine("connect " + listener.app.peerKey()) }()
 		acceptPath(t, base, token, listener)
 		assertPathFailed(t, dialer, listener)
-		if pathStatus(t, base, token, listener.lastID) != "accepted" || bytes.Contains(getPath(t, base, token, "/requests/"+listener.lastID), []byte("admission_proof")) {
-			t.Fatalf("status %s body %s", pathStatus(t, base, token, listener.lastID), getPath(t, base, token, "/requests/"+listener.lastID))
+		if pathStatus(t, listener.app, listener.lastID) != "accepted" || bytes.Contains(getPath(t, listener.app, "/requests/"+listener.lastID), []byte("admission_proof")) {
+			t.Fatalf("status %s body %s", pathStatus(t, listener.app, listener.lastID), getPath(t, listener.app, "/requests/"+listener.lastID))
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 		defer cancel()
@@ -190,7 +190,7 @@ func TestPathHarnesses(t *testing.T) {
 		dialer, listener := startPathPair(t, base, token, "rej-alice", "rej-bob", "", "", "", "")
 		stdout := captureStdout(t, func() {
 			go func() { _ = dialer.app.handleLine("connect " + listener.app.peerKey()) }()
-			id := waitPathPending(t, base, token, listener.app.peerKey())
+			id := waitPathPending(t, listener)
 			if err := listener.app.handleLine("reject " + id); err != nil {
 				t.Fatal(err)
 			}
@@ -274,7 +274,7 @@ func TestPathHarnesses(t *testing.T) {
 		dialer, listener := startPathPair(t, base, token, "bound-alice", "bound-bob", "", "", "", "")
 		rewritePeer(t, listener.app, "127.0.0.1:1")
 		go func() { _ = dialer.app.handleLine("connect " + listener.app.peerKey()) }()
-		id := waitPathPending(t, base, token, listener.app.peerKey())
+		id := waitPathPending(t, listener)
 		listener.lastID = id
 		time.Sleep(30 * time.Millisecond)
 		if err := listener.app.handleLine("accept " + id); err != nil {
@@ -466,23 +466,24 @@ func waitPathListen(t *testing.T, addr string) {
 
 func acceptPath(t *testing.T, base, token string, listener *pathApp) string {
 	t.Helper()
-	id := waitPathPending(t, base, token, listener.app.peerKey())
+	id := waitPathPending(t, listener)
 	listener.lastID = id
 	if err := listener.app.handleLine("accept " + id); err != nil {
 		t.Fatal(err)
 	}
-	body := getPath(t, base, token, "/requests/"+id)
-	if pathStatus(t, base, token, id) != "accepted" || bytes.Contains(body, []byte("admission_proof")) {
+	body := getPath(t, listener.app, "/requests/"+id)
+	if pathStatus(t, listener.app, id) != "accepted" || bytes.Contains(body, []byte("admission_proof")) {
 		t.Fatalf("accepted body %s", body)
 	}
 	return id
 }
 
-func waitPathPending(t *testing.T, base, token, key string) string {
+func waitPathPending(t *testing.T, listener *pathApp) string {
 	t.Helper()
 	deadline := time.Now().Add(2 * time.Second)
+	key := listener.app.peerKey()
 	for time.Now().Before(deadline) {
-		body := getPath(t, base, token, "/pending?key="+key)
+		body := getPath(t, listener.app, "/pending?key="+key)
 		var rows []struct {
 			ID string `json:"request_id"`
 		}
@@ -495,24 +496,31 @@ func waitPathPending(t *testing.T, base, token, key string) string {
 	return ""
 }
 
-func pathStatus(t *testing.T, base, token, id string) string {
+func pathStatus(t *testing.T, a *app, id string) string {
 	t.Helper()
 	var body struct {
 		Status string `json:"status"`
 	}
-	if err := json.Unmarshal(getPath(t, base, token, "/requests/"+id), &body); err != nil {
+	if err := json.Unmarshal(getPath(t, a, "/requests/"+id), &body); err != nil {
 		t.Fatal(err)
 	}
 	return body.Status
 }
 
-func getPath(t *testing.T, base, token, path string) []byte {
+func getPath(t *testing.T, a *app, path string) []byte {
 	t.Helper()
-	req, err := http.NewRequest(http.MethodGet, base+path, nil)
+	req, err := http.NewRequest(http.MethodGet, a.base+path, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	req.Header.Set("Authorization", "Bearer "+token)
+	if a.token != "" {
+		req.Header.Set("Authorization", "Bearer "+a.token)
+	}
+	session, err := a.ensureSession()
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("X-Surface-Session", session)
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
 		t.Fatal(err)

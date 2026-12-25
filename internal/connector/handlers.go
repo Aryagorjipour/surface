@@ -120,7 +120,8 @@ func (h *Handlers) SetLifetime(d time.Duration) {
 	h.lifetime = d
 }
 
-// SetBearer installs the deployment credential checked on every route.
+// SetBearer installs the optional network-join token.
+// An empty token leaves the connector in open public mode.
 func (h *Handlers) SetBearer(token string) {
 	if h == nil {
 		return
@@ -176,31 +177,48 @@ func (h *Handlers) lim() *Limits {
 }
 
 func (h *Handlers) Register(mux *http.ServeMux) {
-	h.route(mux, "POST /auth/challenge", "challenge", h.handleChallenge)
-	h.route(mux, "POST /auth/verify", "verify", h.handleVerify)
-	h.route(mux, "POST /peers", "register", h.handleUpsertPeer)
-	h.route(mux, "GET /peers/{key}", "lookup", h.handleGetPeer)
-	h.route(mux, "POST /connect", "connect", h.handleConnect)
-	h.route(mux, "GET /pending", "pending", h.handlePending)
-	h.route(mux, "POST /requests/{id}/accept", "accept", h.handleAccept)
-	h.route(mux, "POST /requests/{id}/reject", "reject", h.handleReject)
-	h.route(mux, "GET /requests/{id}", "status", h.handleRequestStatus)
-	h.route(mux, "POST /requests/{id}/punch", "punch", h.handlePunch)
-	h.route(mux, "GET /operator/peers", "census-peers", h.handleCensusPeers)
-	h.route(mux, "GET /operator/pending", "census-pending", h.handleCensusPending)
+	h.routeJoin(mux, "POST /auth/challenge", "challenge", h.handleChallenge)
+	h.routeJoin(mux, "POST /auth/verify", "verify", h.handleVerify)
+	h.routeUser(mux, "POST /peers", "register", h.handleUpsertPeer)
+	h.routeUser(mux, "GET /peers/{key}", "lookup", h.handleGetPeer)
+	h.routeUser(mux, "POST /connect", "connect", h.handleConnect)
+	h.routeUser(mux, "GET /pending", "pending", h.handlePending)
+	h.routeUser(mux, "POST /requests/{id}/accept", "accept", h.handleAccept)
+	h.routeUser(mux, "POST /requests/{id}/reject", "reject", h.handleReject)
+	h.routeUser(mux, "GET /requests/{id}", "status", h.handleRequestStatus)
+	h.routeUser(mux, "POST /requests/{id}/punch", "punch", h.handlePunch)
+	h.routeOperator(mux, "GET /operator/peers", "census-peers", h.handleCensusPeers)
+	h.routeOperator(mux, "GET /operator/pending", "census-pending", h.handleCensusPending)
 	mux.HandleFunc("GET /health", h.handleHealth)
 	// An extra path still uses this handler, so the span stays GET /health.
 	mux.HandleFunc("GET /health/", h.handleHealth)
 }
 
-func (h *Handlers) route(mux *http.ServeMux, pattern, op string, fn http.HandlerFunc) {
+func (h *Handlers) routeJoin(mux *http.ServeMux, pattern, op string, fn http.HandlerFunc) {
+	h.route(mux, pattern, op, false, fn)
+}
+
+func (h *Handlers) routeUser(mux *http.ServeMux, pattern, op string, fn http.HandlerFunc) {
+	h.route(mux, pattern, op, false, fn)
+}
+
+func (h *Handlers) routeOperator(mux *http.ServeMux, pattern, op string, fn http.HandlerFunc) {
+	h.route(mux, pattern, op, true, fn)
+}
+
+func (h *Handlers) route(mux *http.ServeMux, pattern, op string, operator bool, fn http.HandlerFunc) {
 	mux.HandleFunc(pattern, func(w http.ResponseWriter, r *http.Request) {
 		h.withSpan(pattern, w, r, func(w http.ResponseWriter, r *http.Request) {
 			if !h.lim().AllowSource(SourceHost(r.RemoteAddr)) {
 				h.reject(w, http.StatusTooManyRequests, op, "too many requests")
 				return
 			}
-			if !bearerOK(h.bearer, r.Header.Get("Authorization")) {
+			if operator {
+				if h.bearer == "" || !bearerOK(h.bearer, r.Header.Get("Authorization")) {
+					h.reject(w, http.StatusUnauthorized, op, "unauthorized")
+					return
+				}
+			} else if !h.joinOK(r.Header.Get("Authorization")) {
 				h.reject(w, http.StatusUnauthorized, op, "unauthorized")
 				return
 			}
@@ -256,8 +274,17 @@ func (h *Handlers) handleHealth(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// joinOK accepts an omitted join token when none is configured.
+// When a join token is configured, Authorization: Bearer must match.
+func (h *Handlers) joinOK(header string) bool {
+	if h == nil || h.bearer == "" {
+		return true
+	}
+	return bearerOK(h.bearer, header)
+}
+
 // bearerOK accepts only Authorization: Bearer after the source allowance.
-// An empty expected token rejects every route. A missing header is rejected
+// An empty expected token rejects the check. A missing header is rejected
 // without comparing the token. A present token is compared as SHA-256 digests.
 func bearerOK(expected, header string) bool {
 	if expected == "" {
@@ -312,6 +339,7 @@ type peerRequest struct {
 	State        string `json:"state"`
 	Identity     string `json:"identity"`
 	SessionToken string `json:"session_token"`
+	MailboxKey   string `json:"mailbox_key"`
 }
 
 type peerResponse struct {
@@ -335,16 +363,30 @@ func (h *Handlers) handleUpsertPeer(w http.ResponseWriter, r *http.Request) {
 		h.reject(w, fault.Status, "register", fault.Phrase)
 		return
 	}
+	token := req.SessionToken
+	if token == "" {
+		token = h.requestSession(r)
+	}
+	h.ensureAuth()
+	id, sessionMailbox, ok := parseSession(h.sessionSecret, token, h.clock())
+	if !ok {
+		h.reject(w, http.StatusUnauthorized, "register", "unauthorized")
+		return
+	}
+	if id != req.Key {
+		h.reject(w, http.StatusForbidden, "register", "forbidden")
+		return
+	}
+	if req.MailboxKey != "" && req.MailboxKey != sessionMailbox {
+		h.reject(w, http.StatusForbidden, "register", "forbidden")
+		return
+	}
 	if !h.lim().AllowKey(req.Key) {
 		h.reject(w, http.StatusTooManyRequests, "register", "too many requests")
 		return
 	}
-	if !h.sessionOK(req.SessionToken, req.Key) {
-		h.reject(w, http.StatusForbidden, "register", "forbidden")
-		return
-	}
 
-	if err := h.store.UpsertPeer(r.Context(), req.Key, req.Address, req.State, req.Identity); err != nil {
+	if err := h.store.UpsertPeerMailbox(r.Context(), req.Key, req.Address, req.State, req.Identity, sessionMailbox); err != nil {
 		h.logger.Error("upsert failed", "err", err)
 		http.Error(w, "store error", http.StatusInternalServerError)
 		return
@@ -362,6 +404,9 @@ func (h *Handlers) handleGetPeer(w http.ResponseWriter, r *http.Request) {
 	}
 	if fault, ok := ValidateKey(h.lim().cfg, key); !ok {
 		h.reject(w, fault.Status, "lookup", fault.Phrase)
+		return
+	}
+	if _, ok := h.requireSession(w, r, "lookup"); !ok {
 		return
 	}
 	if !h.lim().AllowKey(key) {
@@ -408,6 +453,9 @@ func (h *Handlers) handleConnect(w http.ResponseWriter, r *http.Request) {
 	}
 	if fault, ok := ValidateConnect(h.lim().cfg, req.FromKey, req.ToKey, req.FromAddress); !ok {
 		h.reject(w, fault.Status, "connect", fault.Phrase)
+		return
+	}
+	if _, ok := h.requireIdentity(w, r, "connect", req.FromKey); !ok {
 		return
 	}
 	if !h.lim().AllowKey(req.FromKey, req.ToKey) {
@@ -582,6 +630,9 @@ func (h *Handlers) handlePending(w http.ResponseWriter, r *http.Request) {
 		h.reject(w, fault.Status, "pending", fault.Phrase)
 		return
 	}
+	if _, ok := h.requireIdentity(w, r, "pending", key); !ok {
+		return
+	}
 	if !h.lim().AllowKey(key) {
 		h.reject(w, http.StatusTooManyRequests, "pending", "too many requests")
 		return
@@ -627,6 +678,11 @@ func (h *Handlers) commitDecision(w http.ResponseWriter, r *http.Request, action
 		h.reject(w, fault.Status, action, fault.Phrase)
 		return
 	}
+	identity, sessionOK := h.sessionFromRequest(r)
+	if !sessionOK {
+		h.reject(w, http.StatusUnauthorized, action, "unauthorized")
+		return
+	}
 
 	h.mu.Lock()
 	cr, ok := h.byID[id]
@@ -640,6 +696,11 @@ func (h *Handlers) commitDecision(w http.ResponseWriter, r *http.Request, action
 			h.forgetRequests(r.Context(), []droppedRequest{item})
 		}
 		http.Error(w, "request not found", http.StatusNotFound)
+		return
+	}
+	if cr.ToKey != "" && cr.ToKey != identity {
+		h.mu.Unlock()
+		h.reject(w, http.StatusForbidden, action, "forbidden")
 		return
 	}
 	next, code, write := StepFrom(cr.Status, action)
@@ -677,6 +738,11 @@ func (h *Handlers) handleRequestStatus(w http.ResponseWriter, r *http.Request) {
 		h.reject(w, fault.Status, "status", fault.Phrase)
 		return
 	}
+	identity, sessionOK := h.sessionFromRequest(r)
+	if !sessionOK {
+		h.reject(w, http.StatusUnauthorized, "status", "unauthorized")
+		return
+	}
 
 	h.mu.Lock()
 	cr, ok := h.byID[id]
@@ -690,6 +756,11 @@ func (h *Handlers) handleRequestStatus(w http.ResponseWriter, r *http.Request) {
 			h.forgetRequests(r.Context(), []droppedRequest{item})
 		}
 		http.Error(w, "request not found", http.StatusNotFound)
+		return
+	}
+	if (cr.FromKey != "" || cr.ToKey != "") && cr.FromKey != identity && cr.ToKey != identity {
+		h.mu.Unlock()
+		h.reject(w, http.StatusForbidden, "status", "forbidden")
 		return
 	}
 	view := requestViewOf(cr)

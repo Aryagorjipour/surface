@@ -223,8 +223,32 @@ func mintTestSession(mux *http.ServeMux, key string) string {
 	if h == nil {
 		return ""
 	}
+	if key == "" {
+		key = testPeerKey("lookup-caller")
+	} else if !session.ValidPublic(key) {
+		key = testPeerKey(key)
+	}
+	if !session.ValidPublic(key) {
+		key = testPeerKey("lookup-caller")
+	}
 	h.ensureAuth()
 	return issueSessionToken(h.sessionSecret, key, h.clock().Add(sessionTTL))
+}
+
+func mintTestMailboxSession(mux *http.ServeMux, key, mailboxKey string) string {
+	raw, ok := handlerByMux.Load(mux)
+	if !ok {
+		return ""
+	}
+	h, _ := raw.(*Handlers)
+	if h == nil {
+		return ""
+	}
+	if key == "" || !session.ValidPublic(key) {
+		key = testPeerKey("lookup-caller")
+	}
+	h.ensureAuth()
+	return issueSessionTokenMailbox(h.sessionSecret, key, mailboxKey, h.clock().Add(sessionTTL))
 }
 
 func sessionQuiet(mux *http.ServeMux, name, bearer string) string {

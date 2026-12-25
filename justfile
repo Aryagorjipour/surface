@@ -26,8 +26,9 @@ help:
     @echo '    Environment: stage.'
     @echo '    Directory: the repository root.'
     @echo '    Requires: SURFACE_TURSO_URL, SURFACE_TURSO_TOKEN,'
-    @echo '    SURFACE_ENCRYPTION_KEY, and SURFACE_CONNECTOR_TOKEN, or the'
-    @echo '    matching *_FILE variables, in the environment.'
+    @echo '    and SURFACE_ENCRYPTION_KEY, or the matching *_FILE'
+    @echo '    variables, in the environment.'
+    @echo '    SURFACE_CONNECTOR_TOKEN is an optional network-join token.'
     @echo '    If a required secret is missing, empty, or whitespace, the'
     @echo '    recipe exits before a container starts and names the variable.'
     @echo '    It does not print the value.'
@@ -112,7 +113,6 @@ server-image env:
     require_secret SURFACE_TURSO_URL
     require_secret SURFACE_TURSO_TOKEN
     require_secret SURFACE_ENCRYPTION_KEY
-    require_secret SURFACE_CONNECTOR_TOKEN
     resolved_secret() {
         local var="$1"
         local file_var="${var}_FILE"

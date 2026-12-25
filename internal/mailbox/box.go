@@ -15,7 +15,10 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
+
+	"github.com/Aryagorjipour/surface/internal/session"
 )
 
 const (
@@ -27,25 +30,29 @@ const (
 )
 
 type Config struct {
-	Dir      string
-	Me       string
-	TTL      time.Duration
-	Endpoint string
-	Bearer   string
-	Busy     func(peer string) bool
-	HTTP     *http.Client
+	Dir            string
+	Me             string
+	TTL            time.Duration
+	Endpoint       string
+	Bearer         string
+	Session        string
+	RefreshSession func() string
+	Busy           func(peer string) bool
+	HTTP           *http.Client
 }
 
 type Box struct {
-	mu   sync.Mutex
-	dir  string
-	me   PeerName
-	id   Identity
-	busy func(string) bool
-	http *http.Client
-	base string
-	auth string
-	held []Held
+	mu      sync.Mutex
+	dir     string
+	me      PeerName
+	id      Identity
+	busy    func(string) bool
+	http    *http.Client
+	base    string
+	auth    string
+	session atomic.Value
+	refresh func() string
+	held    []Held
 }
 
 // Open loads or creates the identity file and the book.
@@ -86,16 +93,35 @@ func Open(cfg Config) (*Box, error) {
 	if client == nil {
 		client = http.DefaultClient
 	}
-	return &Box{
-		dir:  cfg.Dir,
-		me:   me,
-		id:   id,
-		busy: cfg.Busy,
-		http: client,
-		base: strings.TrimRight(cfg.Endpoint, "/"),
-		auth: cfg.Bearer,
-		held: held,
-	}, nil
+	box := &Box{
+		dir:     cfg.Dir,
+		me:      me,
+		id:      id,
+		busy:    cfg.Busy,
+		http:    client,
+		base:    strings.TrimRight(cfg.Endpoint, "/"),
+		auth:    cfg.Bearer,
+		refresh: cfg.RefreshSession,
+		held:    held,
+	}
+	box.session.Store(cfg.Session)
+	return box, nil
+}
+
+// SetSession replaces the per-identity session token sent on mailbox calls.
+func (b *Box) SetSession(token string) {
+	if b == nil {
+		return
+	}
+	b.session.Store(token)
+}
+
+func (b *Box) sessionToken() string {
+	if b == nil {
+		return ""
+	}
+	token, _ := b.session.Load().(string)
+	return token
 }
 
 func (b *Box) Public() RecipientKey {
@@ -103,6 +129,19 @@ func (b *Box) Public() RecipientKey {
 		return RecipientKey{}
 	}
 	return b.id.Public()
+}
+
+// ProveMailbox returns the mailbox public key and a challenge proof for that key.
+func (b *Box) ProveMailbox(serverPub, challengeID, nonce, clientPub string) (string, string, error) {
+	if b == nil || b.id.priv == nil {
+		return "", "", ErrInvalid
+	}
+	key := b.Public().String()
+	proof, err := session.ProveMailboxChallenge(b.id.priv, serverPub, challengeID, nonce, clientPub, key)
+	if err != nil {
+		return "", "", err
+	}
+	return key, proof, nil
 }
 
 // Hold records peer to key in the local book.
@@ -406,6 +445,53 @@ func (b *Box) exchange(ctx context.Context, method, url string, body []byte) (in
 	}
 	if b.auth != "" {
 		req.Header.Set("Authorization", "Bearer "+b.auth)
+	}
+	if session := b.sessionToken(); session != "" {
+		req.Header.Set("X-Surface-Session", session)
+	}
+	if pub := b.Public().String(); pub != "" {
+		req.Header.Set("X-Surface-Mailbox-Key", pub)
+	}
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	resp, err := b.http.Do(req)
+	if err != nil {
+		return 0, nil, err
+	}
+	if resp.StatusCode == http.StatusUnauthorized && b.refresh != nil {
+		_ = resp.Body.Close()
+		if token := b.refresh(); token != "" {
+			b.SetSession(token)
+			return b.exchangeOnce(ctx, method, url, body)
+		}
+		return http.StatusUnauthorized, nil, nil
+	}
+	defer func() { _ = resp.Body.Close() }()
+	slurp, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if err != nil {
+		return resp.StatusCode, nil, err
+	}
+	return resp.StatusCode, slurp, nil
+}
+
+func (b *Box) exchangeOnce(ctx context.Context, method, url string, body []byte) (int, []byte, error) {
+	var reader io.Reader
+	if body != nil {
+		reader = bytes.NewReader(body)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, url, reader)
+	if err != nil {
+		return 0, nil, err
+	}
+	if b.auth != "" {
+		req.Header.Set("Authorization", "Bearer "+b.auth)
+	}
+	if session := b.sessionToken(); session != "" {
+		req.Header.Set("X-Surface-Session", session)
+	}
+	if pub := b.Public().String(); pub != "" {
+		req.Header.Set("X-Surface-Mailbox-Key", pub)
 	}
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")

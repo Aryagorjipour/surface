@@ -30,7 +30,7 @@ func TestRegisterWithoutProofLeavesRowUnchanged(t *testing.T) {
 	}
 
 	missing := callMuxRaw(mux, http.MethodPost, "/peers", peerJSON("owner", "127.0.0.1:9002", "busy"), "", testBearer)
-	requirePhrase(t, missing, http.StatusForbidden, "forbidden")
+	requirePhrase(t, missing, http.StatusUnauthorized, "unauthorized")
 
 	otherToken := sessionFor(t, mux, "intruder")
 	wrong, err := json.Marshal(map[string]string{
