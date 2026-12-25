@@ -141,6 +141,7 @@ func TestHeartbeatRepeatsPresence(t *testing.T) {
 		token:      "surface-test-bearer",
 		presence:   "busy",
 		ctx:        context.Background(),
+		pinsRoot:   t.TempDir(),
 	}
 	if err := a.register("busy"); err != nil {
 		t.Fatal(err)
@@ -220,6 +221,7 @@ func TestLogsOmitKeyAndAddress(t *testing.T) {
 		logger:     logger,
 		ctx:        ctx,
 		presence:   "available",
+		pinsRoot:   t.TempDir(),
 	}
 	done := make(chan struct{})
 	go func() {
@@ -500,6 +502,7 @@ func TestAcceptWhileFocusedHitsConnector(t *testing.T) {
 		cancel:   cancel,
 		maxChats: 4,
 		identity: priv,
+		pinsRoot: t.TempDir(),
 		fromKey:  map[string]savedCaller{"req-b": {name: "alice", identity: pub}},
 	}
 	a.initRegistry()
@@ -561,6 +564,7 @@ func TestConnectReportsRateLimit(t *testing.T) {
 		token:      "dev",
 		ctx:        context.Background(),
 		identity:   priv,
+		pinsRoot:   t.TempDir(),
 	}
 	err = a.doConnect("alice")
 	if err == nil || err.Error() != "too many requests" {
@@ -608,6 +612,7 @@ func TestPendingRateLimitIsNotADecodeError(t *testing.T) {
 		logger:      slog.New(slog.NewTextHandler(&buf, nil)),
 		ctx:         ctx,
 		identity:    priv,
+		pinsRoot:    t.TempDir(),
 	}
 	go a.pollPending()
 	deadline := time.Now().Add(time.Second)

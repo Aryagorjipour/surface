@@ -30,9 +30,10 @@ import (
 )
 
 type peer struct {
-	Key     string `json:"key"`
-	Address string `json:"address"`
-	State   string `json:"state"`
+	Key      string `json:"key"`
+	Address  string `json:"address"`
+	State    string `json:"state"`
+	Identity string `json:"identity"`
 }
 
 type connectResp struct {
@@ -92,6 +93,11 @@ type app struct {
 	labels       map[string]string
 	sessionToken string
 	sessionExp   time.Time
+	pinsRoot     string
+	pinsLoaded   bool
+	pinnedKeys   map[string]struct{}
+	pinRedirects map[string]string
+	pendingPins  map[string]pendingPin
 }
 
 func main() {
@@ -177,6 +183,9 @@ func run(args []string, lookup func(string) (string, bool), logger *slog.Logger,
 	}
 	a.initRegistry()
 	a.loadSavedLimit()
+	if err := a.loadPins(); err != nil {
+		return err
+	}
 	if err := a.openBox(cfg.mailbox); err != nil {
 		return err
 	}
@@ -198,7 +207,7 @@ func run(args []string, lookup func(string) (string, bool), logger *slog.Logger,
 		return a.serveDesk(stdin, os.Stdout)
 	}
 
-	fmt.Println("commands: lookup <key> | connect <key> | accept <id> | reject <id> | quit")
+	fmt.Println("commands: lookup <key> | connect <key> | accept <id> | reject <id> | fingerprint [key] | label <name> <key> | trust <name> | quit")
 	fmt.Println("(in chat: type messages; /chats /focus /quit; lobby verbs still work)")
 
 	sc := bufio.NewScanner(stdin)
@@ -314,7 +323,7 @@ func parseLobbyVerb(line string) (string, []string, bool) {
 		return "", nil, false
 	}
 	switch parts[0] {
-	case "quit", "exit", "lookup", "connect", "accept", "reject":
+	case "quit", "exit", "lookup", "connect", "accept", "reject", "fingerprint", "label", "trust":
 		return parts[0], parts[1:], true
 	default:
 		return "", nil, false
@@ -397,7 +406,7 @@ func (a *app) handleLobbyVerb(verb string, rest []string) error {
 			a.println("usage: lookup <key>")
 			return nil
 		}
-		p, err := a.lookup(a.resolvePeer(rest[0]))
+		p, err := a.lookup(rest[0])
 		if err != nil {
 			a.println("lookup error:", err)
 			return nil
@@ -406,6 +415,9 @@ func (a *app) handleLobbyVerb(verb string, rest []string) error {
 			a.note(note{kind: noteLookup, key: p.Key, state: p.State, address: p.Address, text: fmt.Sprintf("peer: %+v", p)})
 		} else {
 			fmt.Printf("peer: %+v\n", p)
+		}
+		if print, ferr := fingerprintOf(presentedKey(p)); ferr == nil {
+			a.println("fingerprint", print)
 		}
 	case "connect":
 		if len(rest) < 1 {
@@ -417,10 +429,36 @@ func (a *app) handleLobbyVerb(verb string, rest []string) error {
 			a.markPhase(phaseLobby)
 			return nil
 		}
-		if err := a.doConnect(a.resolvePeer(rest[0])); err != nil {
+		if err := a.doConnect(rest[0]); err != nil {
 			a.println("connect error:", err)
 			a.markPhase(phaseLobby)
 		}
+	case "fingerprint":
+		ref := ""
+		if len(rest) > 0 {
+			ref = rest[0]
+		}
+		a.showFingerprint(ref)
+	case "label":
+		if len(rest) != 2 {
+			a.println("usage: label <name> <key>")
+			return nil
+		}
+		if err := a.bindLabel(rest[0], rest[1]); err != nil {
+			a.println("label error:", err)
+			return nil
+		}
+		a.println("labeled", rest[0])
+	case "trust":
+		if len(rest) != 1 {
+			a.println("usage: trust <name>")
+			return nil
+		}
+		if err := a.acceptPin(rest[0]); err != nil {
+			a.println("trust error:", err)
+			return nil
+		}
+		a.println("trusted", rest[0])
 	case "accept":
 		if len(rest) < 1 {
 			a.println("usage: accept <request-id>")
@@ -732,7 +770,8 @@ func (a *app) heartbeatLoop() {
 	}
 }
 
-func (a *app) lookup(key string) (*peer, error) {
+func (a *app) lookup(ref string) (*peer, error) {
+	key := a.resolvePeer(ref)
 	resp, err := a.do(http.MethodGet, a.base+"/peers/"+key, nil)
 	if err != nil {
 		return nil, err
@@ -746,6 +785,9 @@ func (a *app) lookup(key string) (*peer, error) {
 	}
 	var p peer
 	if err := json.NewDecoder(resp.Body).Decode(&p); err != nil {
+		return nil, err
+	}
+	if err := a.checkPeerPin(ref, presentedKey(&p)); err != nil {
 		return nil, err
 	}
 	return &p, nil
@@ -798,6 +840,12 @@ func (a *app) pollPending() {
 				a.mu.Lock()
 				a.fromKey[id] = savedCaller{name: from, identity: ident}
 				a.mu.Unlock()
+				if ident == "" {
+					ident = from
+				}
+				if err := a.checkPeerPin(from, ident); err != nil {
+					continue
+				}
 				if a.deskCh != nil {
 					a.note(note{kind: noteInvite, key: from, id: id})
 				} else {
@@ -844,17 +892,21 @@ func (a *app) ensureIdentity() error {
 	return nil
 }
 
-func (a *app) doConnect(target string) error {
+func (a *app) doConnect(ref string) error {
 	a.initRegistry()
 	if a.registry.AtCapacity() {
 		return ErrAtCapacity
 	}
-	p, err := a.lookup(target)
+	p, err := a.lookup(ref)
 	if err != nil {
 		return err
 	}
 	if p.State != "available" {
 		return fmt.Errorf("target state %s", p.State)
+	}
+	target := a.resolvePeer(ref)
+	if p.Key != "" {
+		target = p.Key
 	}
 
 	body, _ := json.Marshal(map[string]string{
@@ -907,6 +959,9 @@ func (a *app) doConnect(target string) error {
 			continue
 		}
 		if status.Status == "accepted" {
+			if err := a.checkPeerPin(ref, status.ToIdentity); err != nil {
+				return err
+			}
 			pub, err := session.ParsePublic(status.ToIdentity)
 			if err != nil {
 				return err

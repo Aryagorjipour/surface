@@ -29,35 +29,6 @@ func (a *app) peerKey() string {
 	return session.PublicText(a.identity.PublicKey())
 }
 
-func (a *app) resolvePeer(ref string) string {
-	if session.ValidPublic(ref) {
-		return ref
-	}
-	if a == nil {
-		return ref
-	}
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	if a.labels != nil {
-		if key, ok := a.labels[ref]; ok && key != "" {
-			return key
-		}
-	}
-	return ref
-}
-
-func (a *app) rememberLabel(label, key string) {
-	if a == nil || label == "" || key == "" || label == key {
-		return
-	}
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	if a.labels == nil {
-		a.labels = make(map[string]string)
-	}
-	a.labels[label] = key
-}
-
 func (a *app) ensureSession() (string, error) {
 	if err := a.ensureIdentity(); err != nil {
 		return "", err
