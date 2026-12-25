@@ -112,7 +112,7 @@ If `OTEL_STDOUT` is `1`, spans go to stdout and the OTLP exporter is not started
 
 The connector does not store chat plaintext.
 
-`session.Seal` seals each line with AES-GCM. The message key comes from `chainStep`. The HKDF labels are `surface-chain-dialer-v1` and `surface-chain-listener-v1`.
+`session.Seal` seals each line with AES-GCM. The message key comes from `chainStep`. The HKDF labels are `surface-chain-dialer-v2` and `surface-chain-listener-v2`. Handshake, resume, and chat frames carry wire version 2.
 
 ## Relay socket
 

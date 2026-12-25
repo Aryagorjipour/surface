@@ -7,6 +7,8 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
+	"encoding/binary"
+	"errors"
 	"testing"
 	"time"
 )
@@ -161,6 +163,9 @@ func TestSealHidesKnownMessage(t *testing.T) {
 	if _, _, err = Open(listener, foreign); err == nil {
 		t.Fatal("other session opened")
 	}
+	if Finished(listener) {
+		t.Fatal("foreign frame finished the session")
+	}
 
 	gapD, gapL, _ := pair(t)
 	first, err := Seal(gapD, "one", 0)
@@ -174,8 +179,16 @@ func TestSealHidesKnownMessage(t *testing.T) {
 	if _, _, err = Open(gapL, second); err == nil {
 		t.Fatal("sequence ahead of next opened")
 	}
-	if _, _, err = Open(gapL, first); err == nil {
-		t.Fatal("session continued after a gap")
+	if Finished(gapL) {
+		t.Fatal("gap finished the session")
+	}
+	got, display, err = Open(gapL, first)
+	if err != nil || !display || got != "one" {
+		t.Fatalf("in-order after gap %q %v %v", got, display, err)
+	}
+	got, display, err = Open(gapL, second)
+	if err != nil || !display || got != "two" {
+		t.Fatalf("second after gap %q %v %v", got, display, err)
 	}
 }
 
@@ -210,7 +223,7 @@ func TestResumeAndQuit(t *testing.T) {
 		t.Fatalf("dialer resume %v %v", back, err)
 	}
 	again, display, err := Open(listener, first)
-	if err != nil || display || again != "one" {
+	if err != nil || display {
 		t.Fatalf("replay after resume %q %v %v", again, display, err)
 	}
 	var sawHeld bool
@@ -272,12 +285,14 @@ func TestResumeAndQuit(t *testing.T) {
 	if _, _, err = Open(badD, []byte("not-a-frame")); err == nil {
 		t.Fatal("bad frame opened")
 	}
-	if _, err = ResumeOffer(badD); err == nil {
-		t.Fatal("resume after failed open")
+	if Finished(badD) {
+		t.Fatal("bad frame finished the session")
 	}
-	notice := FailureNotice(badD)
-	if bytes.Contains(notice, []byte("not-a-frame")) || bytes.Contains(notice, []byte("/quit")) {
-		t.Fatal("failure notice exposes the frame")
+	if _, err = ResumeOffer(badD); err != nil {
+		t.Fatal("resume after dropped frame")
+	}
+	if notice := FailureNotice(badD); len(notice) != 0 {
+		t.Fatal("dropped frame produced a failure notice")
 	}
 }
 
@@ -294,22 +309,37 @@ func TestFailureNoticeEndsPeer(t *testing.T) {
 	if _, display, err := Open(listener, second); err == nil || display {
 		t.Fatal("sequence gap opened")
 	}
+	if Finished(listener) {
+		t.Fatal("sequence gap finished the session")
+	}
+	if notice := FailureNotice(listener); len(notice) != 0 {
+		t.Fatal("dropped gap produced a failure notice")
+	}
+	plain, display, err := Open(listener, first)
+	if err != nil || !display || plain != "one" {
+		t.Fatalf("first after gap %q %v %v", plain, display, err)
+	}
+	plain, display, err = Open(listener, second)
+	if err != nil || !display || plain != "two" {
+		t.Fatalf("second after gap %q %v %v", plain, display, err)
+	}
+
+	listener.mu.Lock()
+	_ = listener.failLocked()
+	listener.mu.Unlock()
 	notice := FailureNotice(listener)
-	if bytes.Contains(notice, []byte("two")) || bytes.Contains(notice, []byte("/quit")) {
+	if bytes.Contains(notice, []byte("one")) || bytes.Contains(notice, []byte("/quit")) {
 		t.Fatal("notice contains the line")
 	}
-	plain, display, err := Open(dialer, notice)
+	plain, display, err = Open(dialer, notice)
 	if err != nil || display || plain != "" {
 		t.Fatalf("peer end %q %v %v", plain, display, err)
 	}
 	if !Finished(dialer) || !Finished(listener) {
-		t.Fatal("failed open left a side resumable")
+		t.Fatal("key loss left a side resumable")
 	}
 	if _, err := ResumeOffer(dialer); err == nil {
 		t.Fatal("resume after failure notice")
-	}
-	if _, display, err := Open(listener, first); err == nil || display {
-		t.Fatal("first line displayed after the gap")
 	}
 }
 
@@ -341,7 +371,7 @@ func TestDeletingCurrentKeyHidesPriorMessages(t *testing.T) {
 		}
 	}
 	again, display, err := Open(listener, dialerFrames[0])
-	if err != nil || display || again != "d-one" {
+	if err != nil || display {
 		t.Fatalf("replay %q %v %v", again, display, err)
 	}
 
@@ -420,4 +450,145 @@ func offerEph(t *testing.T, offer []byte) []byte {
 func flipKey(in HandshakeKey, i int) HandshakeKey {
 	in[i] ^= 0xff
 	return in
+}
+
+func TestDropUnauthenticatedFrameKeepsSession(t *testing.T) {
+	dialer, listener, _ := pair(t)
+	first, err := Seal(dialer, "one", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := Seal(dialer, "two", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	ahead := append([]byte(nil), second...)
+	binary.BigEndian.PutUint64(ahead[2:10], 6)
+	if _, _, err = Open(listener, ahead); err == nil {
+		t.Fatal("forged future sequence opened")
+	}
+	if Finished(listener) || Highest(listener) != 0 {
+		t.Fatal("forged future sequence changed the live session")
+	}
+
+	badMAC := append([]byte(nil), first...)
+	badMAC[len(badMAC)-1] ^= 0xff
+	if _, _, err = Open(listener, badMAC); err == nil {
+		t.Fatal("unauthenticated frame opened")
+	}
+	if Finished(listener) {
+		t.Fatal("unauthenticated frame finished the session")
+	}
+
+	got, display, err := Open(listener, first)
+	if err != nil || !display || got != "one" {
+		t.Fatalf("first after drop %q %v %v", got, display, err)
+	}
+	got, display, err = Open(listener, second)
+	if err != nil || !display || got != "two" {
+		t.Fatalf("second after drop %q %v %v", got, display, err)
+	}
+}
+
+func TestReplayUsesFrameHashOnly(t *testing.T) {
+	dialer, listener, _ := pair(t)
+	frame, err := Seal(dialer, "surface-hash-only", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, display, err := Open(listener, frame)
+	if err != nil || !display || got != "surface-hash-only" {
+		t.Fatalf("open %q %v %v", got, display, err)
+	}
+
+	listener.mu.Lock()
+	held, ok := listener.opened[1]
+	listener.mu.Unlock()
+	if !ok {
+		t.Fatal("opened missing sequence 1")
+	}
+	want := sha256.Sum256(frame)
+	if held != want {
+		t.Fatal("opened stored something other than the frame hash")
+	}
+	if bytes.Contains(held[:], []byte("surface-hash-only")) || bytes.Contains(held[:], frame) {
+		t.Fatal("opened retained plaintext or the frame")
+	}
+
+	again, display, err := Open(listener, frame)
+	if err != nil || display || again != "" {
+		t.Fatalf("duplicate %q %v %v", again, display, err)
+	}
+	if Finished(listener) {
+		t.Fatal("duplicate finished the session")
+	}
+
+	altered := append([]byte(nil), frame...)
+	altered[len(altered)-1] ^= 0x01
+	if _, _, err = Open(listener, altered); err == nil {
+		t.Fatal("altered duplicate opened")
+	}
+	if Finished(listener) {
+		t.Fatal("altered duplicate finished the session")
+	}
+
+	next, err := Seal(dialer, "after-replay", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, display, err = Open(listener, next)
+	if err != nil || !display || got != "after-replay" {
+		t.Fatalf("next after replay %q %v %v", got, display, err)
+	}
+}
+
+func TestMismatchedWireVersionRejected(t *testing.T) {
+	if WireVersion != 2 {
+		t.Fatalf("wire version %d", WireVersion)
+	}
+	dialer, listener, key := pair(t)
+	frame, err := Seal(dialer, "versioned", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if frame[1] != WireVersion {
+		t.Fatalf("sealed version %d", frame[1])
+	}
+
+	old := append([]byte(nil), frame...)
+	old[1] = 1
+	if _, _, err = Open(listener, old); !errors.Is(err, ErrVersion) {
+		t.Fatalf("old frame err %v", err)
+	}
+	if Finished(listener) {
+		t.Fatal("old version frame finished the session")
+	}
+
+	got, display, err := Open(listener, frame)
+	if err != nil || !display || got != "versioned" {
+		t.Fatalf("current version after mismatch %q %v %v", got, display, err)
+	}
+
+	offer, st, err := Offer("req-ver", "caller", "target", key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if offer[1] != WireVersion {
+		t.Fatalf("offer version %d", offer[1])
+	}
+	stale := append([]byte(nil), offer...)
+	stale[1] = 1
+	if _, _, err = AcceptOffer(stale, "req-ver", "caller", "target", key, false); !errors.Is(err, ErrVersion) {
+		t.Fatalf("old offer err %v", err)
+	}
+	reply, _, err := AcceptOffer(offer, "req-ver", "caller", "target", key, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	staleReply := append([]byte(nil), reply...)
+	staleReply[1] = 1
+	if _, err = FinishOffer(staleReply, st); !errors.Is(err, ErrVersion) {
+		t.Fatalf("old reply err %v", err)
+	}
 }
