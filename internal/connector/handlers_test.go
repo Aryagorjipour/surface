@@ -3,7 +3,6 @@ package connector
 import (
 	"bytes"
 	"context"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"io"
@@ -44,18 +43,14 @@ func TestUpsertAndGetPeer(t *testing.T) {
 	h := &Handlers{store: store}
 	h.SetBearer(testBearer)
 	mux := http.NewServeMux()
-	h.Register(mux)
+	registerTestHandlers(h, mux)
 
-	body := `{"key":"alice","address":"127.0.0.1:8765","state":"available"}`
-	req := httptest.NewRequest(http.MethodPost, "/peers", bytes.NewBufferString(body))
-	req.Header.Set("Authorization", "Bearer "+testBearer)
-	rec := httptest.NewRecorder()
-	mux.ServeHTTP(rec, req)
+	rec := postPeer(t, mux, "alice", "127.0.0.1:8765", "available")
 	if rec.Code != http.StatusOK {
 		t.Fatalf("upsert status %d", rec.Code)
 	}
 
-	req = httptest.NewRequest(http.MethodGet, "/peers/alice", nil)
+	req := httptest.NewRequest(http.MethodGet, peerPath("alice"), nil)
 	req.Header.Set("Authorization", "Bearer "+testBearer)
 	rec = httptest.NewRecorder()
 	mux.ServeHTTP(rec, req)
@@ -77,9 +72,9 @@ func TestGetPeerNotFound(t *testing.T) {
 	h := &Handlers{store: store}
 	h.SetBearer(testBearer)
 	mux := http.NewServeMux()
-	h.Register(mux)
+	registerTestHandlers(h, mux)
 
-	req := httptest.NewRequest(http.MethodGet, "/peers/missing", nil)
+	req := httptest.NewRequest(http.MethodGet, peerPath("missing"), nil)
 	req.Header.Set("Authorization", "Bearer "+testBearer)
 	rec := httptest.NewRecorder()
 	mux.ServeHTTP(rec, req)
@@ -92,7 +87,7 @@ func TestRejectMalformed(t *testing.T) {
 	store := testStore(t)
 	h := newTestHandlers(store, nil, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	mux := http.NewServeMux()
-	h.Register(mux)
+	registerTestHandlers(h, mux)
 
 	longKey := strings.Repeat("k", 129)
 	longAddr := strings.Repeat("a", 257)
@@ -205,7 +200,7 @@ func TestConnectBusyStaysConflict(t *testing.T) {
 	store := testStore(t)
 	h := newTestHandlers(store, nil, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	mux := http.NewServeMux()
-	h.Register(mux)
+	registerTestHandlers(h, mux)
 
 	if rec := postMux(mux, "/peers", peerJSON("caller", "127.0.0.1:8", "available")); rec.Code != http.StatusOK {
 		t.Fatalf("register caller %d %s", rec.Code, rec.Body.String())
@@ -234,7 +229,7 @@ func TestSourceAllowanceHTTP(t *testing.T) {
 	lim.SetNow(func() time.Time { return now })
 	h.SetLimits(lim)
 	mux := http.NewServeMux()
-	h.Register(mux)
+	registerTestHandlers(h, mux)
 
 	const src = "198.51.100.20:1000"
 	rec := callMux(mux, http.MethodPost, "/peers", peerJSON("alice", "127.0.0.1:8765", "available"), src)
@@ -272,7 +267,7 @@ func TestRejectionLogBare(t *testing.T) {
 	lim := NewLimits(cfg)
 	h.SetLimits(lim)
 	mux := http.NewServeMux()
-	h.Register(mux)
+	registerTestHandlers(h, mux)
 
 	const (
 		secretKey  = "leaked-peer-key-9f3a"
@@ -320,7 +315,7 @@ func TestRejectionLogBare(t *testing.T) {
 		}()
 		bare := newTestHandlers(store, nil, nil)
 		bareMux := http.NewServeMux()
-		bare.Register(bareMux)
+		registerTestHandlers(bare, bareMux)
 		rec := postMux(bareMux, "/peers", "{")
 		requirePhrase(t, rec, http.StatusBadRequest, "invalid json")
 	})
@@ -334,7 +329,7 @@ func TestKeyAllowanceHTTP(t *testing.T) {
 	cfg.SourceAllowance = 100
 	h.SetLimits(NewLimits(cfg))
 	mux := http.NewServeMux()
-	h.Register(mux)
+	registerTestHandlers(h, mux)
 
 	rec := getReq(mux, "/peers/solo", "")
 	requirePhrase(t, rec, http.StatusNotFound, "not found")
@@ -421,7 +416,7 @@ func TestPendingExpires(t *testing.T) {
 	h.SetLifetime(life)
 	h.SetSilenceWindow(24 * time.Hour)
 	mux := http.NewServeMux()
-	h.Register(mux)
+	registerTestHandlers(h, mux)
 
 	rec := postMux(mux, "/peers", peerJSON("target", "203.0.113.1:1", "available"))
 	if rec.Code != http.StatusOK {
@@ -534,7 +529,7 @@ func TestStalePeerNotFound(t *testing.T) {
 	h.SetSilenceWindow(window)
 	h.SetLifetime(30 * time.Second)
 	mux := http.NewServeMux()
-	h.Register(mux)
+	registerTestHandlers(h, mux)
 
 	for _, tc := range []struct{ key, state string }{
 		{"busy-peer", "busy"},
@@ -637,7 +632,7 @@ func TestFreshConnectStillWorks(t *testing.T) {
 	store := testStore(t)
 	h := newTestHandlers(store, nil, slog.New(slog.DiscardHandler))
 	mux := http.NewServeMux()
-	h.Register(mux)
+	registerTestHandlers(h, mux)
 
 	for _, key := range []string{"fresh-a", "fresh-b"} {
 		rec := postMux(mux, "/peers", peerJSON(key, "127.0.0.1:9", "available"))
@@ -670,7 +665,7 @@ func TestFreshConnectStillWorks(t *testing.T) {
 		if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
 			t.Fatal(err)
 		}
-		if body.Key != key || body.State != "available" || body.Address != "127.0.0.1:9" {
+		if body.Key != testPeerKey(key) || body.State != "available" || body.Address != "127.0.0.1:9" {
 			t.Fatalf("lookup %+v", body)
 		}
 	}
@@ -694,7 +689,7 @@ func TestOperatorDurations(t *testing.T) {
 	now = time.Date(2026, 10, 16, 10, 0, 0, 0, time.UTC)
 	h.SetNow(func() time.Time { return now })
 	mux := http.NewServeMux()
-	h.Register(mux)
+	registerTestHandlers(h, mux)
 
 	rec := postMux(mux, "/peers", peerJSON("op-peer", "203.0.113.3:3", "available"))
 	if rec.Code != http.StatusOK {
@@ -723,7 +718,7 @@ func TestExpiryLogsBare(t *testing.T) {
 	h.SetLifetime(time.Second)
 	h.SetSilenceWindow(time.Second)
 	mux := http.NewServeMux()
-	h.Register(mux)
+	registerTestHandlers(h, mux)
 
 	const (
 		peerKey  = "bare-peer-key-9f"
@@ -902,30 +897,6 @@ func (s *slogCapture) all() []slog.Record {
 	return out
 }
 
-func testPublicIdentity() string {
-	return base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{0x11}, 32))
-}
-
-func peerJSON(key, address, state string) string {
-	b, err := json.Marshal(map[string]string{
-		"key": key, "address": address, "state": state, "identity": testPublicIdentity(),
-	})
-	if err != nil {
-		panic(err)
-	}
-	return string(b)
-}
-
-func connectJSON(fromKey, toKey, fromAddress string) string {
-	b, err := json.Marshal(map[string]string{
-		"from_key": fromKey, "to_key": toKey, "from_address": fromAddress,
-	})
-	if err != nil {
-		panic(err)
-	}
-	return string(b)
-}
-
 func postMux(mux *http.ServeMux, target, body string) *httptest.ResponseRecorder {
 	return callMux(mux, http.MethodPost, target, body, "")
 }
@@ -947,6 +918,14 @@ func callMux(mux *http.ServeMux, method, target, body, addr string) *httptest.Re
 }
 
 func callMuxToken(mux *http.ServeMux, method, target, body, addr, token string) *httptest.ResponseRecorder {
+	target = rewriteTestTarget(target)
+	if method == http.MethodPost && target == "/peers" {
+		body = attachTestSession(mux, body, token)
+	}
+	return callMuxRaw(mux, method, target, body, addr, token)
+}
+
+func callMuxRaw(mux *http.ServeMux, method, target, body, addr, token string) *httptest.ResponseRecorder {
 	var r io.Reader
 	if body != "" {
 		r = strings.NewReader(body)
@@ -994,7 +973,7 @@ func TestRestoreLoadedRequest(t *testing.T) {
 	h.SetNow(func() time.Time { return now })
 	h.SetLifetime(10 * time.Minute)
 	mux := http.NewServeMux()
-	h.Register(mux)
+	registerTestHandlers(h, mux)
 
 	const (
 		idA   = "restore-a"
@@ -1005,15 +984,15 @@ func TestRestoreLoadedRequest(t *testing.T) {
 	h.applyStored([]storedRequest{
 		{
 			ConnectRequest: ConnectRequest{
-				ID: idA, FromKey: "caller-a", FromAddress: addrA,
-				ToKey: "target-a", Status: "pending", Created: now,
+				ID: idA, FromKey: testPeerKey("caller-a"), FromAddress: addrA,
+				ToKey: testPeerKey("target-a"), Status: "pending", Created: now,
 			},
 			ExpiresAt: deadline,
 		},
 		{
 			ConnectRequest: ConnectRequest{
-				ID: idB, FromKey: "caller-b", FromAddress: "203.0.113.11:11",
-				ToKey: "target-b", Status: "pending", Created: now,
+				ID: idB, FromKey: testPeerKey("caller-b"), FromAddress: "203.0.113.11:11",
+				ToKey: testPeerKey("target-b"), Status: "pending", Created: now,
 			},
 			ExpiresAt: deadline,
 		},
@@ -1026,9 +1005,9 @@ func TestRestoreLoadedRequest(t *testing.T) {
 	body := strings.TrimRight(rec.Body.String(), "\n")
 	for _, want := range []string{
 		`"request_id":"` + idA + `"`,
-		`"from_key":"caller-a"`,
+		`"from_key":"` + testPeerKey("caller-a") + `"`,
 		`"from_address":"` + addrA + `"`,
-		`"to_key":"target-a"`,
+		`"to_key":"` + testPeerKey("target-a") + `"`,
 		`"status":"pending"`,
 	} {
 		if !strings.Contains(body, want) {
@@ -1049,9 +1028,9 @@ func TestRestoreLoadedRequest(t *testing.T) {
 	statusBody := strings.TrimRight(rec.Body.String(), "\n")
 	for _, want := range []string{
 		`"request_id":"` + idA + `"`,
-		`"from_key":"caller-a"`,
+		`"from_key":"` + testPeerKey("caller-a") + `"`,
 		`"from_address":"` + addrA + `"`,
-		`"to_key":"target-a"`,
+		`"to_key":"` + testPeerKey("target-a") + `"`,
 		`"status":"pending"`,
 	} {
 		if !strings.Contains(statusBody, want) {
@@ -1071,7 +1050,7 @@ func TestRestoreDecision(t *testing.T) {
 	const life = 10 * time.Minute
 	h.SetLifetime(life)
 	mux := http.NewServeMux()
-	h.Register(mux)
+	registerTestHandlers(h, mux)
 
 	acceptedAt := now.Add(2 * time.Hour)
 	rejectedAt := now.Add(3 * time.Hour)
@@ -1079,41 +1058,41 @@ func TestRestoreDecision(t *testing.T) {
 	h.applyStored([]storedRequest{
 		{
 			ConnectRequest: ConnectRequest{
-				ID: "acc-id", FromKey: "caller-a", FromAddress: "203.0.113.10:10",
-				ToKey: "target-a", Status: "accepted", Created: created,
+				ID: "acc-id", FromKey: testPeerKey("caller-a"), FromAddress: "203.0.113.10:10",
+				ToKey: testPeerKey("target-a"), Status: "accepted", Created: created,
 			},
 			ExpiresAt: acceptedAt,
 		},
 		{
 			ConnectRequest: ConnectRequest{
-				ID: "rej-id", FromKey: "caller-b", FromAddress: "203.0.113.11:11",
-				ToKey: "target-a", Status: "rejected", Created: created,
+				ID: "rej-id", FromKey: testPeerKey("caller-b"), FromAddress: "203.0.113.11:11",
+				ToKey: testPeerKey("target-a"), Status: "rejected", Created: created,
 			},
 			ExpiresAt: rejectedAt,
 		},
 		{
 			ConnectRequest: ConnectRequest{
-				ID: "past-id", FromKey: "caller-c", FromAddress: "203.0.113.12:12",
-				ToKey: "target-a", Status: "pending", Created: created,
+				ID: "past-id", FromKey: testPeerKey("caller-c"), FromAddress: "203.0.113.12:12",
+				ToKey: testPeerKey("target-a"), Status: "pending", Created: created,
 			},
 			ExpiresAt: now.Add(-time.Nanosecond),
 		},
 		{
 			ConnectRequest: ConnectRequest{
-				ID: "acc-zero", FromKey: "caller-d", FromAddress: "203.0.113.13:13",
-				ToKey: "target-a", Status: "accepted", Created: created,
+				ID: "acc-zero", FromKey: testPeerKey("caller-d"), FromAddress: "203.0.113.13:13",
+				ToKey: testPeerKey("target-a"), Status: "accepted", Created: created,
 			},
 		},
 		{
 			ConnectRequest: ConnectRequest{
-				ID: "rej-zero", FromKey: "caller-e", FromAddress: "203.0.113.14:14",
-				ToKey: "target-a", Status: "rejected", Created: created,
+				ID: "rej-zero", FromKey: testPeerKey("caller-e"), FromAddress: "203.0.113.14:14",
+				ToKey: testPeerKey("target-a"), Status: "rejected", Created: created,
 			},
 		},
 		{
 			ConnectRequest: ConnectRequest{
-				ID: "legacy-id", FromKey: "caller-f", FromAddress: "203.0.113.15:15",
-				ToKey: "target-b", Status: "pending", Created: created,
+				ID: "legacy-id", FromKey: testPeerKey("caller-f"), FromAddress: "203.0.113.15:15",
+				ToKey: testPeerKey("target-b"), Status: "pending", Created: created,
 			},
 		},
 	})
@@ -1182,7 +1161,7 @@ func TestRestartWithoutStore(t *testing.T) {
 	store := testStore(t)
 	h := newTestHandlers(store, nil, slog.New(slog.DiscardHandler))
 	mux := http.NewServeMux()
-	h.Register(mux)
+	registerTestHandlers(h, mux)
 
 	rec := postMux(mux, "/peers", peerJSON("target", "203.0.113.1:1", "available"))
 	if rec.Code != http.StatusOK {
@@ -1217,7 +1196,7 @@ func TestRestartWithoutStore(t *testing.T) {
 		t.Fatal(err)
 	}
 	mux2 := http.NewServeMux()
-	h2.Register(mux2)
+	registerTestHandlers(h2, mux2)
 	rec = getReq(mux2, "/pending?key=target", "")
 	requirePhrase(t, rec, http.StatusOK, "[]")
 	for _, target := range []struct {
@@ -1339,7 +1318,7 @@ func TestSecondAcceptAfterReject(t *testing.T) {
 	store := testStore(t)
 	h := newTestHandlers(store, nil, slog.New(slog.DiscardHandler))
 	mux := http.NewServeMux()
-	h.Register(mux)
+	registerTestHandlers(h, mux)
 
 	const (
 		caller = "reject-caller"
@@ -1399,7 +1378,7 @@ func TestRedisWriteFailure(t *testing.T) {
 	h := newTestHandlers(store, nil, slog.New(slog.DiscardHandler))
 	h.requests = failRequestLog{}
 	mux := http.NewServeMux()
-	h.Register(mux)
+	registerTestHandlers(h, mux)
 
 	const (
 		caller = "fail-caller"
@@ -1449,7 +1428,7 @@ func TestIPv6Literal(t *testing.T) {
 	store := testStore(t)
 	h := newTestHandlers(store, nil, slog.New(slog.DiscardHandler))
 	mux := http.NewServeMux()
-	h.Register(mux)
+	registerTestHandlers(h, mux)
 
 	const (
 		key  = "v6-peer"
@@ -1495,7 +1474,7 @@ func TestConnectReplayReturnsSameID(t *testing.T) {
 	store := testStore(t)
 	h := newTestHandlers(store, nil, slog.New(slog.DiscardHandler))
 	mux := http.NewServeMux()
-	h.Register(mux)
+	registerTestHandlers(h, mux)
 
 	const (
 		caller = "replay-caller"
@@ -1559,7 +1538,7 @@ func TestBearerOrder(t *testing.T) {
 	cfg.KeyAllowance = 1
 	h.SetLimits(NewLimits(cfg))
 	mux := http.NewServeMux()
-	h.Register(mux)
+	registerTestHandlers(h, mux)
 
 	const (
 		src   = "203.0.113.80:80"
@@ -1616,7 +1595,7 @@ func TestLivenessExactBoundary(t *testing.T) {
 	window := 3 * time.Second
 	h.SetSilenceWindow(window)
 	mux := http.NewServeMux()
-	h.Register(mux)
+	registerTestHandlers(h, mux)
 
 	const (
 		key  = "live-peer"
@@ -1635,7 +1614,7 @@ func TestLivenessExactBoundary(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
 		t.Fatal(err)
 	}
-	if body.Key != key || body.Address != addr || body.State != "available" || strings.Contains(rec.Body.String(), "last_seen") {
+	if body.Key != testPeerKey(key) || body.Address != addr || body.State != "available" || strings.Contains(rec.Body.String(), "last_seen") {
 		t.Fatalf("lookup %+v %s", body, rec.Body.String())
 	}
 	now = start.Add(window + time.Second)
@@ -1685,7 +1664,7 @@ func TestActionSpans(t *testing.T) {
 	)
 	h.SetBearer(token)
 	mux := http.NewServeMux()
-	h.Register(mux)
+	registerTestHandlers(h, mux)
 
 	before := 0
 	step := func(pattern string, status int, got *httptest.ResponseRecorder) {
@@ -1728,7 +1707,7 @@ func TestActionSpans(t *testing.T) {
 	cfg.SourceAllowance = 1
 	h2.SetLimits(NewLimits(cfg))
 	mux2 := http.NewServeMux()
-	h2.Register(mux2)
+	registerTestHandlers(h2, mux2)
 	filled := callMuxToken(mux2, http.MethodPost, "/peers", peerJSON("other-key", "127.0.0.1:1", "available"), "198.51.100.9:9", token)
 	if filled.Code != http.StatusOK {
 		t.Fatalf("allowance fill %d %s", filled.Code, filled.Body.String())
@@ -1756,7 +1735,7 @@ func TestHealth(t *testing.T) {
 	store := testStore(t)
 	h := newTestHandlers(store, nil, slog.New(slog.DiscardHandler))
 	mux := http.NewServeMux()
-	h.Register(mux)
+	registerTestHandlers(h, mux)
 
 	req := httptest.NewRequest(http.MethodGet, "/health", nil)
 	req.RemoteAddr = "192.0.2.20:20"
@@ -1826,7 +1805,7 @@ func TestHealth(t *testing.T) {
 	cfg.SourceAllowance = 1
 	h2.SetLimits(NewLimits(cfg))
 	mux2 := http.NewServeMux()
-	h2.Register(mux2)
+	registerTestHandlers(h2, mux2)
 	filled := callMuxToken(mux2, http.MethodPost, "/peers", peerJSON("other-key", "127.0.0.1:1", "available"), "198.51.100.9:9", testBearer)
 	if filled.Code != http.StatusOK {
 		t.Fatalf("allowance fill %d %s", filled.Code, filled.Body.String())

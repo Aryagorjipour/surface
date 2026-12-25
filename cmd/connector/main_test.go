@@ -3,10 +3,12 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/ecdh"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/x509"
+	"encoding/json"
 	"encoding/pem"
 	"io"
 	"log/slog"
@@ -23,6 +25,7 @@ import (
 	"time"
 
 	"github.com/Aryagorjipour/surface/internal/connector"
+	"github.com/Aryagorjipour/surface/internal/session"
 	"github.com/redis/go-redis/v9"
 )
 
@@ -56,7 +59,54 @@ func TestOTELInitFailureContinues(t *testing.T) {
 	h.SetBearer("canary-token")
 	mux := http.NewServeMux()
 	h.Register(mux)
-	req := httptest.NewRequest(http.MethodPost, "/peers", strings.NewReader(`{"key":"alice","address":"127.0.0.1:9001","state":"available"}`))
+	priv, err := ecdh.X25519().GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pub := session.PublicText(priv.PublicKey())
+	chalReq := httptest.NewRequest(http.MethodPost, "/auth/challenge", strings.NewReader(`{"public_key":"`+pub+`"}`))
+	chalReq.Header.Set("Authorization", "Bearer canary-token")
+	chalRec := httptest.NewRecorder()
+	mux.ServeHTTP(chalRec, chalReq)
+	if chalRec.Code != http.StatusOK {
+		t.Fatalf("challenge %d %s", chalRec.Code, chalRec.Body.String())
+	}
+	var chal struct {
+		ChallengeID     string `json:"challenge_id"`
+		Nonce           string `json:"nonce"`
+		ServerPublicKey string `json:"server_public_key"`
+	}
+	if err := json.Unmarshal(chalRec.Body.Bytes(), &chal); err != nil {
+		t.Fatal(err)
+	}
+	proof, err := session.ProveChallenge(priv, chal.ServerPublicKey, chal.ChallengeID, chal.Nonce, pub)
+	if err != nil {
+		t.Fatal(err)
+	}
+	verifyBody, err := json.Marshal(map[string]string{"challenge_id": chal.ChallengeID, "public_key": pub, "proof": proof})
+	if err != nil {
+		t.Fatal(err)
+	}
+	verifyReq := httptest.NewRequest(http.MethodPost, "/auth/verify", strings.NewReader(string(verifyBody)))
+	verifyReq.Header.Set("Authorization", "Bearer canary-token")
+	verifyRec := httptest.NewRecorder()
+	mux.ServeHTTP(verifyRec, verifyReq)
+	if verifyRec.Code != http.StatusOK {
+		t.Fatalf("verify %d %s", verifyRec.Code, verifyRec.Body.String())
+	}
+	var verified struct {
+		SessionToken string `json:"session_token"`
+	}
+	if err := json.Unmarshal(verifyRec.Body.Bytes(), &verified); err != nil {
+		t.Fatal(err)
+	}
+	regBody, err := json.Marshal(map[string]string{
+		"key": pub, "address": "127.0.0.1:9001", "state": "available", "identity": pub, "session_token": verified.SessionToken,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := httptest.NewRequest(http.MethodPost, "/peers", strings.NewReader(string(regBody)))
 	req.Header.Set("Authorization", "Bearer canary-token")
 	rec := httptest.NewRecorder()
 	mux.ServeHTTP(rec, req)

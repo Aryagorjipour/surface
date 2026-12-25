@@ -31,7 +31,7 @@ func TestPunchObservation(t *testing.T) {
 	const token = "canary-token"
 	h.SetBearer(token)
 	mux := http.NewServeMux()
-	h.Register(mux)
+	registerTestHandlers(h, mux)
 
 	const (
 		key     = "canary-peer-key"

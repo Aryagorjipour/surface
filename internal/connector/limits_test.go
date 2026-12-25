@@ -16,23 +16,24 @@ func TestValidateBounds(t *testing.T) {
 	runeKey := strings.Repeat("é", 128)
 	runeKeyLong := strings.Repeat("é", 129)
 
-	f, ok := ValidateRegister(cfg, longKey, maxAddr, "available")
+	okKey := testPeerKey("limit-ok")
+	f, ok := ValidateRegister(cfg, longKey, maxAddr, "available", longKey)
 	if ok || f.Status != http.StatusBadRequest || f.Phrase != "key too long" {
 		t.Fatalf("long key: ok=%v fault=%+v", ok, f)
 	}
-	f, ok = ValidateRegister(cfg, maxKey, longAddr, "nope")
+	f, ok = ValidateRegister(cfg, maxKey, longAddr, "nope", maxKey)
 	if ok || f.Phrase != "address too long" {
 		t.Fatalf("long address before state: ok=%v fault=%+v", ok, f)
 	}
-	f, ok = ValidateRegister(cfg, maxKey, maxAddr, "Available")
+	f, ok = ValidateRegister(cfg, maxKey, maxAddr, "Available", maxKey)
 	if ok || f.Phrase != "invalid state" {
 		t.Fatalf("presence: ok=%v fault=%+v", ok, f)
 	}
-	f, ok = ValidateRegister(cfg, "", maxAddr, "available")
+	f, ok = ValidateRegister(cfg, "", maxAddr, "available", "")
 	if ok || f.Phrase != "key, address, state required" {
 		t.Fatalf("empty key: ok=%v fault=%+v", ok, f)
 	}
-	f, ok = ValidateRegister(cfg, "  a", " z ", "available")
+	f, ok = ValidateRegister(cfg, "  a", " z ", "available", "  a")
 	if ok || f.Phrase != "invalid address" {
 		t.Fatalf("untrimmed address: ok=%v fault=%+v", ok, f)
 	}
@@ -40,15 +41,20 @@ func TestValidateBounds(t *testing.T) {
 	if len(ceilingAddr) != cfg.MaxAddressChars {
 		t.Fatalf("ceiling address length %d", len(ceilingAddr))
 	}
-	if _, ok = ValidateRegister(cfg, maxKey, ceilingAddr, "available"); !ok {
+	if _, ok = ValidateRegister(cfg, okKey, ceilingAddr, "available", okKey); !ok {
 		t.Fatal("exact ceilings refused")
 	}
-	if _, ok = ValidateRegister(cfg, runeKey, "127.0.0.1:1", "busy"); !ok {
-		t.Fatal("128 code points refused")
+	f, ok = ValidateRegister(cfg, runeKey, "127.0.0.1:1", "busy", runeKey)
+	if ok || f.Phrase != "invalid key" {
+		t.Fatalf("128 code points: ok=%v fault=%+v", ok, f)
 	}
-	f, ok = ValidateRegister(cfg, runeKeyLong, "127.0.0.1:1", "offline")
+	f, ok = ValidateRegister(cfg, runeKeyLong, "127.0.0.1:1", "offline", runeKeyLong)
 	if ok || f.Phrase != "key too long" {
 		t.Fatalf("129 code points: ok=%v fault=%+v", ok, f)
+	}
+	f, ok = ValidateRegister(cfg, okKey, "127.0.0.1:1", "available", "other")
+	if ok || f.Phrase != "identity mismatch" {
+		t.Fatalf("identity: ok=%v fault=%+v", ok, f)
 	}
 
 	f, ok = ValidateConnect(cfg, longKey, longKey, longAddr)
@@ -67,25 +73,30 @@ func TestValidateBounds(t *testing.T) {
 	if ok || f.Phrase != "from_key, to_key, from_address required" {
 		t.Fatalf("missing connect: ok=%v fault=%+v", ok, f)
 	}
+	fromKey, toKey := testPeerKey("limit-from"), testPeerKey("limit-to")
 	for _, addr := range []string{"[::1]:9001", "127.0.0.1:1"} {
-		if _, ok = ValidateRegister(cfg, "k", addr, "available"); !ok {
+		if _, ok = ValidateRegister(cfg, okKey, addr, "available", okKey); !ok {
 			t.Fatalf("register %s refused", addr)
 		}
-		if _, ok = ValidateConnect(cfg, "from", "to", addr); !ok {
+		if _, ok = ValidateConnect(cfg, fromKey, toKey, addr); !ok {
 			t.Fatalf("connect %s refused", addr)
 		}
 	}
-	f, ok = ValidateRegister(cfg, "k", "::1:9001", "available")
+	f, ok = ValidateRegister(cfg, okKey, "::1:9001", "available", okKey)
 	if ok || f.Phrase != "invalid address" {
 		t.Fatalf("register bare ipv6: ok=%v fault=%+v", ok, f)
 	}
-	f, ok = ValidateConnect(cfg, "from", "to", "::1:9001")
+	f, ok = ValidateConnect(cfg, fromKey, toKey, "::1:9001")
 	if ok || f.Phrase != "invalid address" {
 		t.Fatalf("connect bare ipv6: ok=%v fault=%+v", ok, f)
 	}
 
-	if _, ok = ValidateKey(cfg, maxKey); !ok {
-		t.Fatal("128 key refused")
+	if _, ok = ValidateKey(cfg, okKey); !ok {
+		t.Fatal("public key refused")
+	}
+	f, ok = ValidateKey(cfg, maxKey)
+	if ok || f.Phrase != "invalid key" {
+		t.Fatalf("name key: ok=%v fault=%+v", ok, f)
 	}
 	f, ok = ValidateKey(cfg, longKey)
 	if ok || f.Phrase != "key too long" {
@@ -234,27 +245,28 @@ func TestKeyWindow(t *testing.T) {
 	one.KeyAllowance = 1
 	lim = NewLimits(one)
 	lim.SetNow(func() time.Time { return now })
-	if !lim.AllowKey("alice", "bob") {
+	alice, bob, carol, same := testPeerKey("alice"), testPeerKey("bob"), testPeerKey("carol"), testPeerKey("same")
+	if !lim.AllowKey(alice, bob) {
 		t.Fatal("first connect of two keys was refused")
 	}
-	if lim.AllowKey("alice", "carol") {
+	if lim.AllowKey(alice, carol) {
 		t.Fatal("exhausted key was allowed")
 	}
-	if !lim.AllowKey("carol") {
+	if !lim.AllowKey(carol) {
 		t.Fatal("a key named on a refused request was charged")
 	}
-	if !lim.AllowKey("same", "same") {
+	if !lim.AllowKey(same, same) {
 		t.Fatal("one request charged the same key twice")
 	}
-	if lim.AllowKey("same") {
+	if lim.AllowKey(same) {
 		t.Fatal("same key ignored the single charge")
 	}
 	now = now.Add(60 * time.Second)
-	if lim.AllowKey("same") {
+	if lim.AllowKey(same) {
 		t.Fatal("key time exactly 60s later still counts")
 	}
 	now = now.Add(time.Nanosecond)
-	if !lim.AllowKey("same") {
+	if !lim.AllowKey(same) {
 		t.Fatal("key window did not drop a time older than 60s")
 	}
 

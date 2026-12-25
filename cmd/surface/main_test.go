@@ -68,6 +68,9 @@ func TestSurfaceExitsWithoutToken(t *testing.T) {
 	var posts int
 	var gotAuth string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if replyMockAuth(w, r) {
+			return
+		}
 		if r.Method == http.MethodPost && r.URL.Path == "/peers" {
 			posts++
 			gotAuth = r.Header.Get("Authorization")
@@ -107,6 +110,9 @@ func TestHeartbeatRepeatsPresence(t *testing.T) {
 	var bodies []string
 	var auths []string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if replyMockAuth(w, r) {
+			return
+		}
 		b, _ := io.ReadAll(r.Body)
 		mu.Lock()
 		bodies = append(bodies, string(b))
@@ -142,8 +148,11 @@ func TestHeartbeatRepeatsPresence(t *testing.T) {
 		if !strings.Contains(body, `"state":"busy"`) || strings.Contains(body, "available") {
 			t.Fatalf("body %s", body)
 		}
-		if !strings.Contains(body, "busy-key") || !strings.Contains(body, "203.0.113.10:10") {
+		if strings.Contains(body, "busy-key") || !strings.Contains(body, "203.0.113.10:10") {
 			t.Fatalf("body %s", body)
+		}
+		if !strings.Contains(body, `"session_token":"mock-session"`) {
+			t.Fatalf("missing session token %s", body)
 		}
 	}
 	for _, auth := range gotAuth {
@@ -164,6 +173,9 @@ func TestLogsOmitKeyAndAddress(t *testing.T) {
 		token = "bearer-DO-NOT-LOG"
 	)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if replyMockAuth(w, r) {
+			return
+		}
 		w.Header().Set("Content-Type", "application/json")
 		if r.URL.Path == "/pending" {
 			_, _ = w.Write([]byte("[]"))
@@ -305,6 +317,9 @@ func TestSurfacePathFlags(t *testing.T) {
 	}
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if replyMockAuth(w, r) {
+			return
+		}
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{"ok":true}`))
 	}))
@@ -701,6 +716,9 @@ func TestLimitLaunchAndAudit(t *testing.T) {
 func TestSurfaceListenTLS(t *testing.T) {
 	var posts int
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if replyMockAuth(w, r) {
+			return
+		}
 		if r.Method == http.MethodPost && r.URL.Path == "/peers" {
 			posts++
 		}

@@ -28,7 +28,7 @@ func TestMailboxUnset(t *testing.T) {
 	}
 	h := newTestHandlers(store, nil, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	mux := http.NewServeMux()
-	h.Register(mux)
+	registerTestHandlers(h, mux)
 	id := strings.Repeat("ab", 16)
 	rec := callMux(mux, http.MethodPut, "/mailbox/"+id, `{"slot":"`+strings.Repeat("cd", 32)+`","body":"aaaa"}`, "")
 	if rec.Code != http.StatusNotFound {
@@ -40,7 +40,7 @@ func TestMailboxUnset(t *testing.T) {
 		t.Fatal(err)
 	}
 	mux2 := http.NewServeMux()
-	h.Register(mux2)
+	registerTestHandlers(h, mux2)
 	wait, err := h.MountMailbox(ctx, mux2, 0, time.Second)
 	if err != nil {
 		t.Fatal(err)
@@ -260,7 +260,7 @@ func TestMailboxStageReplayAndDelete(t *testing.T) {
 	now := time.Unix(1_700_000_000, 0)
 	h.SetNow(func() time.Time { return now })
 	mux := http.NewServeMux()
-	h.Register(mux)
+	registerTestHandlers(h, mux)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	wait, err := h.MountMailbox(ctx, mux, time.Hour, time.Hour)
@@ -338,7 +338,7 @@ func TestMailboxExpireBeforeCollect(t *testing.T) {
 	now := time.Unix(1_700_000_000, 0)
 	h.SetNow(func() time.Time { return now })
 	mux := http.NewServeMux()
-	h.Register(mux)
+	registerTestHandlers(h, mux)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	ttl := time.Hour
@@ -396,7 +396,7 @@ func mountMailboxServer(t *testing.T, ttl time.Duration) (*Store, *httptest.Serv
 	store := testStore(t)
 	h := newTestHandlers(store, nil, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	mux := http.NewServeMux()
-	h.Register(mux)
+	registerTestHandlers(h, mux)
 	ctx, cancel := context.WithCancel(context.Background())
 	wait, err := h.MountMailbox(ctx, mux, ttl, time.Hour)
 	if err != nil {

@@ -73,16 +73,21 @@ func DeriveHandshakeKey(mine *ecdh.PrivateKey, theirs *ecdh.PublicKey, requestID
 	return key, nil
 }
 
+// PublicText is the unpadded base64url form of a 32-byte X25519 public key.
+// The result is 43 URL-safe characters and can be used as a peer key.
 func PublicText(pub *ecdh.PublicKey) string {
 	if pub == nil {
 		return ""
 	}
-	return base64.StdEncoding.EncodeToString(pub.Bytes())
+	return base64.RawURLEncoding.EncodeToString(pub.Bytes())
 }
 
 func ParsePublic(text string) (*ecdh.PublicKey, error) {
-	raw, err := base64.StdEncoding.DecodeString(text)
+	raw, err := base64.RawURLEncoding.DecodeString(text)
 	if err != nil || len(raw) != 32 {
+		return nil, errRefused
+	}
+	if base64.RawURLEncoding.EncodeToString(raw) != text {
 		return nil, errRefused
 	}
 	pub, err := ecdh.X25519().NewPublicKey(raw)
@@ -90,6 +95,12 @@ func ParsePublic(text string) (*ecdh.PublicKey, error) {
 		return nil, errRefused
 	}
 	return pub, nil
+}
+
+// ValidPublic reports whether text is a canonical unpadded base64url X25519 public key.
+func ValidPublic(text string) bool {
+	_, err := ParsePublic(text)
+	return err == nil
 }
 
 type offerState struct {

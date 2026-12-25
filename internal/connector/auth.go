@@ -1,0 +1,297 @@
+package connector
+
+import (
+	"crypto/ecdh"
+	"crypto/hmac"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/json"
+	"net/http"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/Aryagorjipour/surface/internal/session"
+	"github.com/google/uuid"
+)
+
+const (
+	challengeTTL    = 60 * time.Second
+	sessionTTL      = 10 * time.Minute
+	maxChallenges   = 4096
+	sessionMACLabel = "surface-session-v1"
+	sessionTokenSep = "."
+)
+
+type challenge struct {
+	id        string
+	nonce     string
+	clientPub string
+	priv      *ecdh.PrivateKey
+	expires   time.Time
+}
+
+type challengeBook struct {
+	mu    sync.Mutex
+	byID  map[string]*challenge
+	now   func() time.Time
+	ttl   time.Duration
+	limit int
+}
+
+func newChallengeBook() *challengeBook {
+	return &challengeBook{
+		byID:  make(map[string]*challenge),
+		ttl:   challengeTTL,
+		limit: maxChallenges,
+	}
+}
+
+func (b *challengeBook) clock() time.Time {
+	if b == nil || b.now == nil {
+		return time.Now()
+	}
+	return b.now()
+}
+
+func (b *challengeBook) setNow(now func() time.Time) {
+	if b == nil {
+		return
+	}
+	b.mu.Lock()
+	b.now = now
+	b.mu.Unlock()
+}
+
+func (b *challengeBook) sweepLocked(now time.Time) {
+	for id, ch := range b.byID {
+		if ch == nil || !now.Before(ch.expires) {
+			delete(b.byID, id)
+		}
+	}
+}
+
+func (b *challengeBook) issue(clientPub string) (*challenge, error) {
+	if b == nil {
+		return nil, errAuthUnavailable
+	}
+	priv, err := ecdh.X25519().GenerateKey(rand.Reader)
+	if err != nil {
+		return nil, err
+	}
+	raw, err := session.NewChallengeNonce()
+	if err != nil {
+		return nil, err
+	}
+	now := b.clock()
+	ch := &challenge{
+		id:        uuid.NewString(),
+		nonce:     base64.RawURLEncoding.EncodeToString(raw),
+		clientPub: clientPub,
+		priv:      priv,
+		expires:   now.Add(b.ttl),
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.sweepLocked(now)
+	if len(b.byID) >= b.limit {
+		return nil, errAuthBusy
+	}
+	b.byID[ch.id] = ch
+	return ch, nil
+}
+
+func (b *challengeBook) take(id string) *challenge {
+	if b == nil || id == "" {
+		return nil
+	}
+	now := b.clock()
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	ch := b.byID[id]
+	delete(b.byID, id)
+	if ch == nil || !now.Before(ch.expires) {
+		return nil
+	}
+	return ch
+}
+
+type authError string
+
+func (e authError) Error() string { return string(e) }
+
+const (
+	errAuthUnavailable authError = "auth unavailable"
+	errAuthBusy        authError = "too many requests"
+)
+
+func newSessionSecret() ([]byte, error) {
+	secret := make([]byte, 32)
+	if _, err := rand.Read(secret); err != nil {
+		return nil, err
+	}
+	return secret, nil
+}
+
+func issueSessionToken(secret []byte, clientPub string, exp time.Time) string {
+	payload := clientPub + sessionTokenSep + strconv.FormatInt(exp.Unix(), 10)
+	mac := sessionMAC(secret, payload)
+	return base64.RawURLEncoding.EncodeToString([]byte(payload)) + sessionTokenSep + base64.RawURLEncoding.EncodeToString(mac)
+}
+
+func sessionMAC(secret []byte, payload string) []byte {
+	m := hmac.New(sha256.New, secret)
+	_, _ = m.Write([]byte(sessionMACLabel))
+	_, _ = m.Write([]byte{0})
+	_, _ = m.Write([]byte(payload))
+	return m.Sum(nil)
+}
+
+func parseSessionToken(secret []byte, token, wantPub string, now time.Time) bool {
+	if len(secret) == 0 || token == "" || wantPub == "" {
+		return false
+	}
+	payloadB64, macB64, ok := strings.Cut(token, sessionTokenSep)
+	if !ok || payloadB64 == "" || macB64 == "" || strings.Contains(macB64, sessionTokenSep) {
+		return false
+	}
+	payload, err := base64.RawURLEncoding.DecodeString(payloadB64)
+	if err != nil {
+		return false
+	}
+	gotMAC, err := base64.RawURLEncoding.DecodeString(macB64)
+	if err != nil || len(gotMAC) != sha256.Size {
+		return false
+	}
+	wantMAC := sessionMAC(secret, string(payload))
+	if !hmac.Equal(wantMAC, gotMAC) {
+		return false
+	}
+	pub, expText, ok := strings.Cut(string(payload), sessionTokenSep)
+	if !ok || pub != wantPub {
+		return false
+	}
+	expUnix, err := strconv.ParseInt(expText, 10, 64)
+	if err != nil {
+		return false
+	}
+	return now.Before(time.Unix(expUnix, 0))
+}
+
+type challengeRequest struct {
+	PublicKey string `json:"public_key"`
+}
+
+type challengeResponse struct {
+	ChallengeID     string    `json:"challenge_id"`
+	Nonce           string    `json:"nonce"`
+	ServerPublicKey string    `json:"server_public_key"`
+	ExpiresAt       time.Time `json:"expires_at"`
+}
+
+type verifyRequest struct {
+	ChallengeID string `json:"challenge_id"`
+	PublicKey   string `json:"public_key"`
+	Proof       string `json:"proof"`
+}
+
+type verifyResponse struct {
+	SessionToken string    `json:"session_token"`
+	PublicKey    string    `json:"public_key"`
+	ExpiresAt    time.Time `json:"expires_at"`
+}
+
+func (h *Handlers) ensureAuth() {
+	if h == nil {
+		return
+	}
+	h.authOnce.Do(func() {
+		if h.challenges == nil {
+			h.challenges = newChallengeBook()
+		}
+		if len(h.sessionSecret) == 0 {
+			secret, err := newSessionSecret()
+			if err != nil {
+				h.sessionSecret = make([]byte, 32)
+				_, _ = rand.Read(h.sessionSecret)
+				return
+			}
+			h.sessionSecret = secret
+		}
+	})
+}
+
+func (h *Handlers) handleChallenge(w http.ResponseWriter, r *http.Request) {
+	body, ok := h.readBody(w, r, "challenge")
+	if !ok {
+		return
+	}
+	var req challengeRequest
+	if err := json.Unmarshal(body, &req); err != nil {
+		h.reject(w, http.StatusBadRequest, "challenge", "invalid json")
+		return
+	}
+	if !session.ValidPublic(req.PublicKey) {
+		h.reject(w, http.StatusBadRequest, "challenge", "invalid key")
+		return
+	}
+	h.ensureAuth()
+	ch, err := h.challenges.issue(req.PublicKey)
+	if err != nil {
+		if err == errAuthBusy {
+			h.reject(w, http.StatusTooManyRequests, "challenge", "too many requests")
+			return
+		}
+		if h.logger != nil {
+			h.logger.Error("challenge", "err", err)
+		}
+		http.Error(w, "auth error", http.StatusInternalServerError)
+		return
+	}
+	h.writeJSON(w, 0, challengeResponse{
+		ChallengeID:     ch.id,
+		Nonce:           ch.nonce,
+		ServerPublicKey: session.PublicText(ch.priv.PublicKey()),
+		ExpiresAt:       ch.expires.UTC(),
+	})
+}
+
+func (h *Handlers) handleVerify(w http.ResponseWriter, r *http.Request) {
+	body, ok := h.readBody(w, r, "verify")
+	if !ok {
+		return
+	}
+	var req verifyRequest
+	if err := json.Unmarshal(body, &req); err != nil {
+		h.reject(w, http.StatusBadRequest, "verify", "invalid json")
+		return
+	}
+	if req.ChallengeID == "" || req.PublicKey == "" || req.Proof == "" {
+		h.reject(w, http.StatusBadRequest, "verify", "challenge_id, public_key, proof required")
+		return
+	}
+	if !session.ValidPublic(req.PublicKey) {
+		h.reject(w, http.StatusBadRequest, "verify", "invalid key")
+		return
+	}
+	h.ensureAuth()
+	ch := h.challenges.take(req.ChallengeID)
+	if ch == nil || ch.clientPub != req.PublicKey || !session.CheckChallenge(ch.priv, req.PublicKey, ch.id, ch.nonce, req.Proof) {
+		h.reject(w, http.StatusForbidden, "verify", "forbidden")
+		return
+	}
+	exp := h.clock().Add(sessionTTL)
+	token := issueSessionToken(h.sessionSecret, req.PublicKey, exp)
+	h.writeJSON(w, 0, verifyResponse{
+		SessionToken: token,
+		PublicKey:    req.PublicKey,
+		ExpiresAt:    exp.UTC(),
+	})
+}
+
+func (h *Handlers) sessionOK(token, clientPub string) bool {
+	h.ensureAuth()
+	return parseSessionToken(h.sessionSecret, token, clientPub, h.clock())
+}

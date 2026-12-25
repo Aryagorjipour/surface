@@ -32,8 +32,8 @@ func TestRelayCutoverKeepsLines(t *testing.T) {
 	base, _ := startPathConnector(t)
 	relayAddr, copied := startSplicer(t)
 	dialer, listener := startPathPair(t, base, "dev", "cut-alice", "cut-bob", "", relayAddr, "", relayAddr)
-	rewritePeer(t, base, "dev", listener.app.myKey, "127.0.0.1:1")
-	go func() { _ = dialer.app.handleLine("connect " + listener.app.myKey) }()
+	rewritePeer(t, listener.app, "127.0.0.1:1")
+	go func() { _ = dialer.app.handleLine("connect " + listener.app.peerKey()) }()
 	id := acceptPath(t, base, "dev", listener)
 	waitPathLine(t, dialer.buf, connectedPrompt(true), 3*time.Second)
 	waitPathLine(t, listener.buf, connectedPrompt(false), 3*time.Second)
@@ -49,7 +49,7 @@ func TestRelayCutoverKeepsLines(t *testing.T) {
 		t.Fatal("relay carried no bytes")
 	}
 
-	rewritePeer(t, base, "dev", listener.app.myKey, listener.app.listenAddr.String())
+	rewritePeer(t, listener.app, listener.app.listenAddr.String())
 	waitDirect(t, dialer.app, listener.app, ConvID(id))
 	dialerConv, _ := dialer.app.registry.Focused()
 	if dialerConv == nil || dialerConv.ID() != ConvID(id) || !hasLine(dialerConv.Lines(), "hello-relay") {
@@ -87,15 +87,15 @@ func TestRelayBudgetRemovesChat(t *testing.T) {
 	base, _ := startPathConnector(t)
 	relayAddr, _ := startSplicer(t)
 	dialer, listener := startPathPair(t, base, "dev", "bud-alice", "bud-bob", "", relayAddr, "", relayAddr)
-	rewritePeer(t, base, "dev", listener.app.myKey, "127.0.0.1:1")
-	go func() { _ = dialer.app.handleLine("connect " + listener.app.myKey) }()
+	rewritePeer(t, listener.app, "127.0.0.1:1")
+	go func() { _ = dialer.app.handleLine("connect " + listener.app.peerKey()) }()
 	id := acceptPath(t, base, "dev", listener)
 	waitPathLine(t, dialer.buf, phraseRelayStopped, 4*time.Second)
 	waitPathLine(t, listener.buf, phraseRelayStopped, 4*time.Second)
 	if dialer.app.registry.Has(ConvID(id)) || listener.app.registry.Has(ConvID(id)) {
 		t.Fatal("bootstrap chat still open")
 	}
-	go func() { _ = dialer.app.handleLine("connect " + listener.app.myKey) }()
+	go func() { _ = dialer.app.handleLine("connect " + listener.app.peerKey()) }()
 	next := acceptPath(t, base, "dev", listener)
 	if next == id {
 		t.Fatal("retry reused the request")
@@ -116,8 +116,8 @@ func TestNoRelayFailsWithoutDial(t *testing.T) {
 	relayAddr, accepts := listenRelayCount(t)
 	_ = relayAddr
 	dialer, listener := startPathPair(t, base, "dev", "none-alice", "none-bob", "", "", "", "")
-	rewritePeer(t, base, "dev", listener.app.myKey, "127.0.0.1:1")
-	go func() { _ = dialer.app.handleLine("connect " + listener.app.myKey) }()
+	rewritePeer(t, listener.app, "127.0.0.1:1")
+	go func() { _ = dialer.app.handleLine("connect " + listener.app.peerKey()) }()
 	acceptPath(t, base, "dev", listener)
 	waitPathLine(t, dialer.buf, phraseNoRelay, 3*time.Second)
 	waitPathLine(t, listener.buf, phraseNoRelay, 3*time.Second)
@@ -139,7 +139,7 @@ func TestDirectResumeSkipsRelay(t *testing.T) {
 	base, _ := startPathConnector(t)
 	relayAddr, accepts := listenRelayCount(t)
 	dialer, listener := startPathPair(t, base, "dev", "res-alice", "res-bob", "", relayAddr, "", relayAddr)
-	go func() { _ = dialer.app.handleLine("connect " + listener.app.myKey) }()
+	go func() { _ = dialer.app.handleLine("connect " + listener.app.peerKey()) }()
 	id := acceptPath(t, base, "dev", listener)
 	waitPathLine(t, dialer.buf, connectedPrompt(true), 3*time.Second)
 	waitPathLine(t, listener.buf, connectedPrompt(false), 3*time.Second)
@@ -181,17 +181,17 @@ func TestTwoChatsStopOnlyOneRelay(t *testing.T) {
 	dialer := startPathSurface(t, base, "dev", "two-alice", "", relayAddr, "127.0.0.1:0")
 	bob := startPathSurface(t, base, "dev", "two-bob", "", relayAddr, "127.0.0.1:0")
 	carol := startPathSurface(t, base, "dev", "two-carol", "", relayAddr, "127.0.0.1:0")
-	rewritePeer(t, base, "dev", bob.app.myKey, "127.0.0.1:1")
-	rewritePeer(t, base, "dev", carol.app.myKey, "127.0.0.1:1")
-	go func() { _ = dialer.app.handleLine("connect " + bob.app.myKey) }()
+	rewritePeer(t, bob.app, "127.0.0.1:1")
+	rewritePeer(t, carol.app, "127.0.0.1:1")
+	go func() { _ = dialer.app.handleLine("connect " + bob.app.peerKey()) }()
 	bobID := acceptPath(t, base, "dev", bob)
 	waitPathLine(t, dialer.buf, connectedPrompt(true), 3*time.Second)
-	go func() { _ = dialer.app.handleLine("connect " + carol.app.myKey) }()
+	go func() { _ = dialer.app.handleLine("connect " + carol.app.peerKey()) }()
 	carolID := acceptPath(t, base, "dev", carol)
 	waitUntil(t, 3*time.Second, func() bool {
 		return dialer.app.registry.Bootstrap(ConvID(carolID))
 	})
-	rewritePeer(t, base, "dev", bob.app.myKey, bob.app.listenAddr.String())
+	rewritePeer(t, bob.app, bob.app.listenAddr.String())
 	waitUntil(t, 4*time.Second, func() bool {
 		return dialer.app.registry.Has(ConvID(bobID)) && !dialer.app.registry.Bootstrap(ConvID(bobID))
 	})
@@ -217,8 +217,8 @@ func TestOneSidedDirectSocketKeepsRelay(t *testing.T) {
 	base, _ := startPathConnector(t)
 	relayAddr, _ := startSplicer(t)
 	dialer, listener := startPathPair(t, base, "dev", "side-alice", "side-bob", "", relayAddr, "", relayAddr)
-	rewritePeer(t, base, "dev", listener.app.myKey, "127.0.0.1:1")
-	go func() { _ = dialer.app.handleLine("connect " + listener.app.myKey) }()
+	rewritePeer(t, listener.app, "127.0.0.1:1")
+	go func() { _ = dialer.app.handleLine("connect " + listener.app.peerKey()) }()
 	id := acceptPath(t, base, "dev", listener)
 	waitPathLine(t, dialer.buf, connectedPrompt(true), 3*time.Second)
 	conn, err := net.Dial("tcp", listener.app.listenAddr.String())
@@ -281,7 +281,7 @@ func offerAgain(t *testing.T, dialer, listener *app, id string) error {
 	var body struct {
 		Identity string `json:"identity"`
 	}
-	if err := json.Unmarshal(getPath(t, dialer.base, dialer.token, "/peers/"+listener.myKey), &body); err != nil {
+	if err := json.Unmarshal(getPath(t, dialer.base, dialer.token, "/peers/"+listener.peerKey()), &body); err != nil {
 		t.Fatal(err)
 	}
 	pub, err := session.ParsePublic(body.Identity)
@@ -292,7 +292,7 @@ func offerAgain(t *testing.T, dialer, listener *app, id string) error {
 	if err != nil {
 		t.Fatal(err)
 	}
-	msg, _, err := session.Offer(id, dialer.myKey, listener.myKey, session.PublicText(dialer.identity.PublicKey()), body.Identity, key)
+	msg, _, err := session.Offer(id, dialer.peerKey(), listener.peerKey(), session.PublicText(dialer.identity.PublicKey()), body.Identity, key)
 	if err != nil {
 		t.Fatal(err)
 	}

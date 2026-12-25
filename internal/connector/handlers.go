@@ -61,22 +61,25 @@ type requestLog interface {
 }
 
 type Handlers struct {
-	store      *Store
-	logger     *slog.Logger
-	mu         sync.RWMutex
-	byID       map[string]*ConnectRequest
-	byToKey    map[string][]string
-	cache      *RedisCache
-	requests   requestLog
-	limits     *Limits
-	limitsOnce sync.Once
-	now        func() time.Time
-	lifetime   time.Duration
-	silence    time.Duration
-	bearer     string
-	census     bool
-	punchMu    sync.Mutex
-	punch      *punchBook
+	store         *Store
+	logger        *slog.Logger
+	mu            sync.RWMutex
+	byID          map[string]*ConnectRequest
+	byToKey       map[string][]string
+	cache         *RedisCache
+	requests      requestLog
+	limits        *Limits
+	limitsOnce    sync.Once
+	now           func() time.Time
+	lifetime      time.Duration
+	silence       time.Duration
+	bearer        string
+	census        bool
+	punchMu       sync.Mutex
+	punch         *punchBook
+	authOnce      sync.Once
+	challenges    *challengeBook
+	sessionSecret []byte
 }
 
 func NewHandlers(store *Store, cache *RedisCache, logger *slog.Logger) *Handlers {
@@ -105,6 +108,10 @@ func (h *Handlers) SetNow(now func() time.Time) {
 	h.now = now
 	if h.store != nil {
 		h.store.SetNow(now)
+	}
+	h.ensureAuth()
+	if h.challenges != nil {
+		h.challenges.setNow(now)
 	}
 }
 
@@ -169,6 +176,8 @@ func (h *Handlers) lim() *Limits {
 }
 
 func (h *Handlers) Register(mux *http.ServeMux) {
+	h.route(mux, "POST /auth/challenge", "challenge", h.handleChallenge)
+	h.route(mux, "POST /auth/verify", "verify", h.handleVerify)
 	h.route(mux, "POST /peers", "register", h.handleUpsertPeer)
 	h.route(mux, "GET /peers/{key}", "lookup", h.handleGetPeer)
 	h.route(mux, "POST /connect", "connect", h.handleConnect)
@@ -298,10 +307,11 @@ func (h *Handlers) writeJSON(w http.ResponseWriter, status int, v any) {
 }
 
 type peerRequest struct {
-	Key      string `json:"key"`
-	Address  string `json:"address"`
-	State    string `json:"state"`
-	Identity string `json:"identity"`
+	Key          string `json:"key"`
+	Address      string `json:"address"`
+	State        string `json:"state"`
+	Identity     string `json:"identity"`
+	SessionToken string `json:"session_token"`
 }
 
 type peerResponse struct {
@@ -321,12 +331,16 @@ func (h *Handlers) handleUpsertPeer(w http.ResponseWriter, r *http.Request) {
 		h.reject(w, http.StatusBadRequest, "register", "invalid json")
 		return
 	}
-	if fault, ok := ValidateRegister(h.lim().cfg, req.Key, req.Address, req.State); !ok {
+	if fault, ok := ValidateRegister(h.lim().cfg, req.Key, req.Address, req.State, req.Identity); !ok {
 		h.reject(w, fault.Status, "register", fault.Phrase)
 		return
 	}
 	if !h.lim().AllowKey(req.Key) {
 		h.reject(w, http.StatusTooManyRequests, "register", "too many requests")
+		return
+	}
+	if !h.sessionOK(req.SessionToken, req.Key) {
+		h.reject(w, http.StatusForbidden, "register", "forbidden")
 		return
 	}
 

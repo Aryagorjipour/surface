@@ -200,6 +200,9 @@ func TestHeartbeatCollectsWhenOpen(t *testing.T) {
 			_, _ = w.Write([]byte("[]"))
 			return
 		}
+		if replyMockAuth(w, r) {
+			return
+		}
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{"ok":true}`))
 	}))
@@ -246,7 +249,7 @@ func TestMailboxDuringBootstrap(t *testing.T) {
 	base, _ := startPathConnector(t)
 	relayAddr, copied := startSplicer(t)
 	dialer, listener := startPathPair(t, base, "dev", "box-alice", "box-bob", "", relayAddr, "", relayAddr)
-	rewritePeer(t, base, "dev", listener.app.myKey, "127.0.0.1:1")
+	rewritePeer(t, listener.app, "127.0.0.1:1")
 	var mu sync.Mutex
 	stored := map[string][]byte{}
 	boxSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -294,7 +297,7 @@ func TestMailboxDuringBootstrap(t *testing.T) {
 	if err := bob.Hold("alice", alice.Public().String()); err != nil {
 		t.Fatal(err)
 	}
-	go func() { _ = dialer.app.handleLine("connect " + listener.app.myKey) }()
+	go func() { _ = dialer.app.handleLine("connect " + listener.app.peerKey()) }()
 	acceptPath(t, base, "dev", listener)
 	waitPathLine(t, dialer.buf, connectedPrompt(true), 3*time.Second)
 	leave := captureStdout(t, func() {
@@ -351,6 +354,9 @@ func TestRegisterCollectsWhenMailboxSet(t *testing.T) {
 					mu.Unlock()
 					w.Header().Set("Content-Type", "application/json")
 					_, _ = w.Write([]byte("[]"))
+					return
+				}
+				if replyMockAuth(w, r) {
 					return
 				}
 				w.Header().Set("Content-Type", "application/json")

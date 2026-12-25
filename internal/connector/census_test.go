@@ -19,7 +19,7 @@ func TestCensusReportsCountsWithoutIdentifiers(t *testing.T) {
 	h.SetNow(func() time.Time { return now })
 	h.SetSilenceWindow(10 * time.Second)
 	mux := http.NewServeMux()
-	h.Register(mux)
+	registerTestHandlers(h, mux)
 
 	const (
 		liveKey   = "census-live-key"
@@ -117,7 +117,7 @@ func TestCensusMissingStore(t *testing.T) {
 	h := newTestHandlers(nil, nil, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	h.SetCensus(true)
 	mux := http.NewServeMux()
-	h.Register(mux)
+	registerTestHandlers(h, mux)
 	requirePhrase(t, callMux(mux, http.MethodGet, "/operator/peers", "", ""), http.StatusInternalServerError, "store error")
 	assertCount(t, callMux(mux, http.MethodGet, "/operator/pending", "", ""), 0)
 }

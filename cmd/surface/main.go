@@ -89,6 +89,9 @@ type app struct {
 	out          io.Writer
 	deskCh       chan tea.Msg
 	box          *mailbox.Box
+	labels       map[string]string
+	sessionToken string
+	sessionExp   time.Time
 }
 
 func main() {
@@ -395,7 +398,7 @@ func (a *app) handleLobbyVerb(verb string, rest []string) error {
 			a.println("usage: lookup <key>")
 			return nil
 		}
-		p, err := a.lookup(rest[0])
+		p, err := a.lookup(a.resolvePeer(rest[0]))
 		if err != nil {
 			a.println("lookup error:", err)
 			return nil
@@ -415,7 +418,7 @@ func (a *app) handleLobbyVerb(verb string, rest []string) error {
 			a.markPhase(phaseLobby)
 			return nil
 		}
-		if err := a.doConnect(rest[0]); err != nil {
+		if err := a.doConnect(a.resolvePeer(rest[0])); err != nil {
 			a.println("connect error:", err)
 			a.markPhase(phaseLobby)
 		}
@@ -468,26 +471,55 @@ func (a *app) do(method, url string, body []byte) (*http.Response, error) {
 }
 
 func (a *app) register(state string) error {
+	return a.registerAt(state, a.listenAddr.String())
+}
+
+func (a *app) registerAt(state, address string) error {
 	a.mu.Lock()
 	a.presence = state
 	a.mu.Unlock()
 	if err := a.ensureIdentity(); err != nil {
 		return err
 	}
+	token, err := a.ensureSession()
+	if err != nil {
+		return err
+	}
+	key := a.peerKey()
 	body, _ := json.Marshal(map[string]string{
-		"key":      a.myKey,
-		"address":  a.listenAddr.String(),
-		"state":    state,
-		"identity": session.PublicText(a.identity.PublicKey()),
+		"key":           key,
+		"address":       address,
+		"state":         state,
+		"identity":      key,
+		"session_token": token,
 	})
 	resp, err := a.do(http.MethodPost, a.base+"/peers", body)
 	if err != nil {
 		return err
 	}
+	if resp.StatusCode == http.StatusForbidden {
+		a.drain(resp.Body)
+		token, err = a.refreshSession()
+		if err != nil {
+			return err
+		}
+		body, _ = json.Marshal(map[string]string{
+			"key":           key,
+			"address":       address,
+			"state":         state,
+			"identity":      key,
+			"session_token": token,
+		})
+		resp, err = a.do(http.MethodPost, a.base+"/peers", body)
+		if err != nil {
+			return err
+		}
+	}
 	a.drain(resp.Body)
 	if resp.StatusCode != http.StatusOK {
 		return fmt.Errorf("status %d", resp.StatusCode)
 	}
+	a.rememberLabel(a.myKey, key)
 	return nil
 }
 
@@ -637,7 +669,7 @@ func (a *app) pollPending() {
 		case <-a.ctx.Done():
 			return
 		case <-tick.C:
-			resp, err := a.do(http.MethodGet, a.base+"/pending?key="+a.myKey, nil)
+			resp, err := a.do(http.MethodGet, a.base+"/pending?key="+a.peerKey(), nil)
 			if err != nil {
 				continue
 			}
@@ -735,7 +767,7 @@ func (a *app) doConnect(target string) error {
 	}
 
 	body, _ := json.Marshal(map[string]string{
-		"from_key": a.myKey, "to_key": target, "from_address": a.listenAddr.String(),
+		"from_key": a.peerKey(), "to_key": target, "from_address": a.listenAddr.String(),
 	})
 	resp, err := a.do(http.MethodPost, a.base+"/connect", body)
 	if err != nil {
@@ -797,7 +829,7 @@ func (a *app) doConnect(target string) error {
 			}
 			a.saveHandshakeIDs(cr.RequestID, session.PublicText(a.identity.PublicKey()), status.ToIdentity)
 			a.say("accepted — dialing", p.Address)
-			return a.attempt(true, p.Address, cr.RequestID, a.myKey, target, key)
+			return a.attempt(true, p.Address, cr.RequestID, a.peerKey(), target, key)
 		}
 		if status.Status == "rejected" {
 			return fmt.Errorf("rejected")
