@@ -244,10 +244,6 @@ func (h *Handlers) handleChallenge(w http.ResponseWriter, r *http.Request) {
 		h.reject(w, http.StatusBadRequest, "challenge", "invalid key")
 		return
 	}
-	if !h.lim().AllowKey(req.PublicKey) {
-		h.reject(w, http.StatusTooManyRequests, "challenge", "too many requests")
-		return
-	}
 	h.ensureAuth()
 	ch, err := h.challenges.issue(req.PublicKey)
 	if err != nil {
@@ -287,14 +283,14 @@ func (h *Handlers) handleVerify(w http.ResponseWriter, r *http.Request) {
 		h.reject(w, http.StatusBadRequest, "verify", "invalid key")
 		return
 	}
-	if !h.lim().AllowKey(req.PublicKey) {
-		h.reject(w, http.StatusTooManyRequests, "verify", "too many requests")
-		return
-	}
 	h.ensureAuth()
 	ch := h.challenges.take(req.ChallengeID)
 	if ch == nil || ch.clientPub != req.PublicKey || !session.CheckChallenge(ch.priv, req.PublicKey, ch.id, ch.nonce, req.Proof) {
 		h.reject(w, http.StatusForbidden, "verify", "forbidden")
+		return
+	}
+	if !h.lim().AllowKey(req.PublicKey) {
+		h.reject(w, http.StatusTooManyRequests, "verify", "too many requests")
 		return
 	}
 	exp := h.clock().Add(sessionTTL)

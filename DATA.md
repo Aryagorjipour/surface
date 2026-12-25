@@ -60,7 +60,7 @@ On the connector, a positive duration creates the SQLite table `mailbox` and mou
 
 `expires_at` is the stage time plus the connector duration. A maintenance pass deletes the row once `expires_at` has passed. The default pass interval is 1 second.
 
-A caller with a valid session token can reach the mailbox routes. The recipient mailbox public key must match the slot to fetch or acknowledge a drop. The sender mailbox public key must match the blob fingerprint when posting. Opening the line needs the recipient mailbox private key and the sender public key in that client's mailbox book.
+A caller with a valid session token can post a drop to a recipient slot. Fetch and delete require that the authenticated identity registered that mailbox public key on its peer row. Another identity that knows the mailbox public key still receives `403 Forbidden`. Opening the line needs the recipient mailbox private key and the sender public key in that client's mailbox book.
 
 ## Mailbox files on the surface machine
 

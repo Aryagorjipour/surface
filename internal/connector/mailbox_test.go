@@ -16,6 +16,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -90,7 +91,7 @@ func TestMailboxRoundTrip(t *testing.T) {
 		t.Fatal(err)
 	}
 	req.Header.Set("Authorization", "Bearer "+testBearer)
-	req.Header.Set(SessionHeader, mailboxChatSession(t, srv.URL))
+	req.Header.Set(SessionHeader, mailboxOwnerSession(bob))
 	req.Header.Set(MailboxKeyHeader, bob.Public().String())
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
@@ -331,11 +332,14 @@ func TestMailboxStageReplayAndDelete(t *testing.T) {
 	if conflict.Code != http.StatusConflict {
 		t.Fatalf("conflict %d", conflict.Code)
 	}
-	missing := callMuxMailbox(mux, http.MethodDelete, "/mailbox/"+strings.Repeat("12", 16), "", bob.Public().String())
+	pub, token := mailboxChatSession(t, srv.URL)
+	registerMailboxOwner(t, srv.URL, pub, token, bob.Public().String())
+	mailboxOwnerSessions.Store(bob.Public().String(), token)
+	missing := callMuxMailboxAs(mux, http.MethodDelete, "/mailbox/"+strings.Repeat("12", 16), "", bob.Public().String(), token)
 	if missing.Code != http.StatusOK {
 		t.Fatalf("delete missing %d", missing.Code)
 	}
-	gone := callMuxMailbox(mux, http.MethodDelete, "/mailbox/"+id, "", bob.Public().String())
+	gone := callMuxMailboxAs(mux, http.MethodDelete, "/mailbox/"+id, "", bob.Public().String(), token)
 	if gone.Code != http.StatusOK {
 		t.Fatalf("delete %d", gone.Code)
 	}
@@ -344,6 +348,76 @@ func TestMailboxStageReplayAndDelete(t *testing.T) {
 	}
 	if n != 0 {
 		t.Fatalf("rows left %d", n)
+	}
+}
+
+func TestMailboxOwnerOnlyFetchAndDelete(t *testing.T) {
+	_, srv, cleanup := mountMailboxServer(t, time.Hour)
+	defer cleanup()
+	root := t.TempDir()
+	alice := openTestBox(t, filepath.Join(root, "alice"), "alice", srv.URL)
+	bob := openTestBox(t, filepath.Join(root, "bob"), "bob", srv.URL)
+	if err := bob.Hold("alice", alice.Public().String()); err != nil {
+		t.Fatal(err)
+	}
+	id, err := bob.Leave(context.Background(), "alice", "for-alice")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	carolPub, carolToken := mailboxChatSession(t, srv.URL)
+	registerMailboxOwner(t, srv.URL, carolPub, carolToken, bob.Public().String())
+
+	getAs := func(token, mailboxKey, slot string) int {
+		req, err := http.NewRequest(http.MethodGet, srv.URL+"/mailbox/"+slot, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Authorization", "Bearer "+testBearer)
+		req.Header.Set(SessionHeader, token)
+		req.Header.Set(MailboxKeyHeader, mailboxKey)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = resp.Body.Close()
+		return resp.StatusCode
+	}
+	delAs := func(token, mailboxKey, drop string) int {
+		req, err := http.NewRequest(http.MethodDelete, srv.URL+"/mailbox/"+drop, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Authorization", "Bearer "+testBearer)
+		req.Header.Set(SessionHeader, token)
+		req.Header.Set(MailboxKeyHeader, mailboxKey)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = resp.Body.Close()
+		return resp.StatusCode
+	}
+
+	slot := mailbox.SlotOf(alice.Public()).String()
+	if code := getAs(carolToken, alice.Public().String(), slot); code != http.StatusForbidden {
+		t.Fatalf("carol get alice mailbox %d", code)
+	}
+	if code := delAs(carolToken, alice.Public().String(), id.String()); code != http.StatusForbidden {
+		t.Fatalf("carol delete alice drop %d", code)
+	}
+	if code := getAs(mailboxOwnerSession(alice), alice.Public().String(), slot); code != http.StatusOK {
+		t.Fatalf("alice get own mailbox %d", code)
+	}
+	if code := delAs(mailboxOwnerSession(alice), alice.Public().String(), id.String()); code != http.StatusOK {
+		t.Fatalf("alice delete own drop %d", code)
+	}
+
+	if err := bob.Hold("alice", alice.Public().String()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := bob.Leave(context.Background(), "alice", "again"); err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -394,7 +468,10 @@ func TestMailboxExpireBeforeCollect(t *testing.T) {
 	if mailboxCount(t, store) != 0 {
 		t.Fatal("expire left the row")
 	}
-	bob.SetSession(mailboxChatSession(t, srv.URL))
+	pub, token := mailboxChatSession(t, srv.URL)
+	registerMailboxOwner(t, srv.URL, pub, token, bob.Public().String())
+	bob.SetSession(token)
+	mailboxOwnerSessions.Store(bob.Public().String(), token)
 	var shown int
 	if err := bob.Collect(ctx, func(mailbox.Delivered) error {
 		shown++
@@ -429,11 +506,31 @@ func mountMailboxServer(t *testing.T, ttl time.Duration) (*Store, *httptest.Serv
 	}
 }
 
+var mailboxOwnerSessions sync.Map
+
+func mailboxOwnerSession(box *mailbox.Box) string {
+	if box == nil {
+		return ""
+	}
+	if v, ok := mailboxOwnerSessions.Load(box.Public().String()); ok {
+		if token, _ := v.(string); token != "" {
+			return token
+		}
+	}
+	return ""
+}
+
 func callMuxMailbox(mux *http.ServeMux, method, target, body, mailboxKey string) *httptest.ResponseRecorder {
+	return callMuxMailboxAs(mux, method, target, body, mailboxKey, mintTestSession(mux, testPeerKey("lookup-caller")))
+}
+
+func callMuxMailboxAs(mux *http.ServeMux, method, target, body, mailboxKey, sessionToken string) *httptest.ResponseRecorder {
 	target = rewriteTestTarget(target)
 	recReq := httptest.NewRequest(method, target, strings.NewReader(body))
 	recReq.Header.Set("Authorization", "Bearer "+testBearer)
-	recReq.Header.Set(SessionHeader, mintTestSession(mux, testPeerKey("lookup-caller")))
+	if sessionToken != "" {
+		recReq.Header.Set(SessionHeader, sessionToken)
+	}
 	if mailboxKey != "" {
 		recReq.Header.Set(MailboxKeyHeader, mailboxKey)
 	}
@@ -442,7 +539,7 @@ func callMuxMailbox(mux *http.ServeMux, method, target, body, mailboxKey string)
 	return rec
 }
 
-func mailboxChatSession(t *testing.T, endpoint string) string {
+func mailboxChatSession(t *testing.T, endpoint string) (string, string) {
 	t.Helper()
 	priv, err := ecdh.X25519().GenerateKey(rand.Reader)
 	if err != nil {
@@ -496,7 +593,34 @@ func mailboxChatSession(t *testing.T, endpoint string) string {
 	if verified.SessionToken == "" {
 		t.Fatal("empty mailbox session")
 	}
-	return verified.SessionToken
+	return pub, verified.SessionToken
+}
+
+func registerMailboxOwner(t *testing.T, endpoint, pub, token, mailboxKey string) {
+	t.Helper()
+	body, err := json.Marshal(map[string]string{
+		"key": pub, "address": "127.0.0.1:9", "state": "available", "identity": pub,
+		"session_token": token, "mailbox_key": mailboxKey,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	req, err := http.NewRequest(http.MethodPost, endpoint+"/peers", strings.NewReader(string(body)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Authorization", "Bearer "+testBearer)
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set(SessionHeader, token)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK {
+		raw, _ := io.ReadAll(resp.Body)
+		t.Fatalf("register mailbox owner %d %s", resp.StatusCode, raw)
+	}
 }
 
 func openTestBox(t *testing.T, dir, me, endpoint string) *mailbox.Box {
@@ -517,12 +641,15 @@ func openTestBoxBusyFunc(t *testing.T, dir, me, endpoint string, busy func(strin
 		TTL:      time.Hour,
 		Endpoint: endpoint,
 		Bearer:   testBearer,
-		Session:  mailboxChatSession(t, endpoint),
 		Busy:     busy,
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
+	pub, token := mailboxChatSession(t, endpoint)
+	registerMailboxOwner(t, endpoint, pub, token, box.Public().String())
+	box.SetSession(token)
+	mailboxOwnerSessions.Store(box.Public().String(), token)
 	return box
 }
 

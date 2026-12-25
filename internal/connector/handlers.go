@@ -13,6 +13,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/Aryagorjipour/surface/internal/mailbox"
 	"github.com/google/uuid"
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
@@ -339,6 +340,7 @@ type peerRequest struct {
 	State        string `json:"state"`
 	Identity     string `json:"identity"`
 	SessionToken string `json:"session_token"`
+	MailboxKey   string `json:"mailbox_key"`
 }
 
 type peerResponse struct {
@@ -362,9 +364,11 @@ func (h *Handlers) handleUpsertPeer(w http.ResponseWriter, r *http.Request) {
 		h.reject(w, fault.Status, "register", fault.Phrase)
 		return
 	}
-	if !h.lim().AllowKey(req.Key) {
-		h.reject(w, http.StatusTooManyRequests, "register", "too many requests")
-		return
+	if req.MailboxKey != "" {
+		if _, err := mailbox.ParseRecipientKey(req.MailboxKey); err != nil {
+			h.reject(w, http.StatusBadRequest, "register", "invalid mailbox key")
+			return
+		}
 	}
 	token := req.SessionToken
 	if token == "" {
@@ -380,8 +384,12 @@ func (h *Handlers) handleUpsertPeer(w http.ResponseWriter, r *http.Request) {
 		h.reject(w, http.StatusForbidden, "register", "forbidden")
 		return
 	}
+	if !h.lim().AllowKey(req.Key) {
+		h.reject(w, http.StatusTooManyRequests, "register", "too many requests")
+		return
+	}
 
-	if err := h.store.UpsertPeer(r.Context(), req.Key, req.Address, req.State, req.Identity); err != nil {
+	if err := h.store.UpsertPeerMailbox(r.Context(), req.Key, req.Address, req.State, req.Identity, req.MailboxKey); err != nil {
 		h.logger.Error("upsert failed", "err", err)
 		http.Error(w, "store error", http.StatusInternalServerError)
 		return

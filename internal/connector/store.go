@@ -106,12 +106,17 @@ func (s *Store) migrate(ctx context.Context) error {
 		address_nonce BLOB NOT NULL,
 		state TEXT NOT NULL,
 		last_seen INTEGER NOT NULL,
-		identity TEXT NOT NULL DEFAULT ''
+		identity TEXT NOT NULL DEFAULT '',
+		mailbox_key TEXT NOT NULL DEFAULT ''
 	);`
 	if _, err := s.db.ExecContext(ctx, schema); err != nil {
 		return err
 	}
 	_, err := s.db.ExecContext(ctx, `ALTER TABLE peers ADD COLUMN identity TEXT NOT NULL DEFAULT ''`)
+	if err != nil && !duplicateColumn(err) {
+		return err
+	}
+	_, err = s.db.ExecContext(ctx, `ALTER TABLE peers ADD COLUMN mailbox_key TEXT NOT NULL DEFAULT ''`)
 	if err != nil && !duplicateColumn(err) {
 		return err
 	}
@@ -160,6 +165,10 @@ func (s *Store) Close() error {
 }
 
 func (s *Store) UpsertPeer(ctx context.Context, key, address, state, identity string) error {
+	return s.UpsertPeerMailbox(ctx, key, address, state, identity, "")
+}
+
+func (s *Store) UpsertPeerMailbox(ctx context.Context, key, address, state, identity, mailboxKey string) error {
 	if key == "" || address == "" || state == "" {
 		return fmt.Errorf("key, address and state are required")
 	}
@@ -170,17 +179,34 @@ func (s *Store) UpsertPeer(ctx context.Context, key, address, state, identity st
 	}
 
 	const q = `
-	INSERT INTO peers (key, address_enc, address_nonce, state, last_seen, identity)
-	VALUES (?, ?, ?, ?, ?, ?)
+	INSERT INTO peers (key, address_enc, address_nonce, state, last_seen, identity, mailbox_key)
+	VALUES (?, ?, ?, ?, ?, ?, ?)
 	ON CONFLICT(key) DO UPDATE SET
 		address_enc = excluded.address_enc,
 		address_nonce = excluded.address_nonce,
 		state = excluded.state,
 		last_seen = excluded.last_seen,
-		identity = excluded.identity;`
+		identity = excluded.identity,
+		mailbox_key = CASE WHEN excluded.mailbox_key = '' THEN peers.mailbox_key ELSE excluded.mailbox_key END;`
 
-	_, err = s.db.ExecContext(ctx, q, key, ct, nonce, state, s.clock().Unix(), identity)
+	_, err = s.db.ExecContext(ctx, q, key, ct, nonce, state, s.clock().Unix(), identity, mailboxKey)
 	return err
+}
+
+// MailboxKeyOf returns the mailbox public key registered for identity.
+func (s *Store) MailboxKeyOf(ctx context.Context, identity string) (string, error) {
+	if s == nil || s.db == nil || identity == "" {
+		return "", fmt.Errorf("peer not found")
+	}
+	var mailboxKey string
+	err := s.db.QueryRowContext(ctx, `SELECT mailbox_key FROM peers WHERE key = ?`, identity).Scan(&mailboxKey)
+	if err == sql.ErrNoRows {
+		return "", fmt.Errorf("peer not found")
+	}
+	if err != nil {
+		return "", err
+	}
+	return mailboxKey, nil
 }
 
 // Prune deletes peers whose last_seen is strictly older than now-window.

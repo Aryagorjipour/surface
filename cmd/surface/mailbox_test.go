@@ -118,7 +118,7 @@ func TestMailboxCommands(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	a.box = box
+	a.setMailboxBox(box)
 	a.initRegistry()
 	if err := a.handleLine("pubkey"); err != nil {
 		t.Fatal(err)
@@ -177,7 +177,7 @@ func TestCollectLogsClassOnly(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	a.box = box
+	a.setMailboxBox(box)
 	a.collect()
 	text := buf.String()
 	if !strings.Contains(text, "op=collect") || !strings.Contains(text, "class=unavailable") {
@@ -225,7 +225,7 @@ func TestHeartbeatCollectsWhenOpen(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	a.box = box
+	a.setMailboxBox(box)
 	if err := a.heartbeatOnce(); err != nil {
 		t.Fatal(err)
 	}
@@ -286,7 +286,7 @@ func TestMailboxDuringBootstrap(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		a.box = box
+		a.setMailboxBox(box)
 		return box
 	}
 	alice := openBox(dialer.app, "alice")

@@ -28,14 +28,15 @@ const (
 )
 
 type Config struct {
-	Dir      string
-	Me       string
-	TTL      time.Duration
-	Endpoint string
-	Bearer   string
-	Session  string
-	Busy     func(peer string) bool
-	HTTP     *http.Client
+	Dir            string
+	Me             string
+	TTL            time.Duration
+	Endpoint       string
+	Bearer         string
+	Session        string
+	RefreshSession func() string
+	Busy           func(peer string) bool
+	HTTP           *http.Client
 }
 
 type Box struct {
@@ -48,6 +49,7 @@ type Box struct {
 	base    string
 	auth    string
 	session atomic.Value
+	refresh func() string
 	held    []Held
 }
 
@@ -90,14 +92,15 @@ func Open(cfg Config) (*Box, error) {
 		client = http.DefaultClient
 	}
 	box := &Box{
-		dir:  cfg.Dir,
-		me:   me,
-		id:   id,
-		busy: cfg.Busy,
-		http: client,
-		base: strings.TrimRight(cfg.Endpoint, "/"),
-		auth: cfg.Bearer,
-		held: held,
+		dir:     cfg.Dir,
+		me:      me,
+		id:      id,
+		busy:    cfg.Busy,
+		http:    client,
+		base:    strings.TrimRight(cfg.Endpoint, "/"),
+		auth:    cfg.Bearer,
+		refresh: cfg.RefreshSession,
+		held:    held,
 	}
 	box.session.Store(cfg.Session)
 	return box, nil
@@ -417,6 +420,47 @@ func (b *Box) remove(ctx context.Context, id DropID) error {
 }
 
 func (b *Box) exchange(ctx context.Context, method, url string, body []byte) (int, []byte, error) {
+	var reader io.Reader
+	if body != nil {
+		reader = bytes.NewReader(body)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, url, reader)
+	if err != nil {
+		return 0, nil, err
+	}
+	if b.auth != "" {
+		req.Header.Set("Authorization", "Bearer "+b.auth)
+	}
+	if session := b.sessionToken(); session != "" {
+		req.Header.Set("X-Surface-Session", session)
+	}
+	if pub := b.Public().String(); pub != "" {
+		req.Header.Set("X-Surface-Mailbox-Key", pub)
+	}
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	resp, err := b.http.Do(req)
+	if err != nil {
+		return 0, nil, err
+	}
+	if resp.StatusCode == http.StatusUnauthorized && b.refresh != nil {
+		_ = resp.Body.Close()
+		if token := b.refresh(); token != "" {
+			b.SetSession(token)
+			return b.exchangeOnce(ctx, method, url, body)
+		}
+		return http.StatusUnauthorized, nil, nil
+	}
+	defer func() { _ = resp.Body.Close() }()
+	slurp, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if err != nil {
+		return resp.StatusCode, nil, err
+	}
+	return resp.StatusCode, slurp, nil
+}
+
+func (b *Box) exchangeOnce(ctx context.Context, method, url string, body []byte) (int, []byte, error) {
 	var reader io.Reader
 	if body != nil {
 		reader = bytes.NewReader(body)

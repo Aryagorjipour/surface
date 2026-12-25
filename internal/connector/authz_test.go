@@ -139,11 +139,11 @@ func registerMinted(t *testing.T, mux *http.ServeMux, name, addr, state string) 
 	return callMuxRaw(mux, http.MethodPost, "/peers", string(body), "", testBearer)
 }
 
-func TestAuthChallengeKeyRateLimit(t *testing.T) {
+func TestAuthChallengeSourceRateLimit(t *testing.T) {
 	h := newTestHandlers(testStore(t), nil, slog.New(slog.DiscardHandler))
 	cfg := DefaultConfig()
-	cfg.SourceAllowance = 100
-	cfg.KeyAllowance = 2
+	cfg.SourceAllowance = 2
+	cfg.KeyAllowance = 1
 	h.SetLimits(NewLimits(cfg))
 	mux := http.NewServeMux()
 	registerTestHandlers(h, mux)
@@ -152,10 +152,29 @@ func TestAuthChallengeKeyRateLimit(t *testing.T) {
 	if rec := callMux(mux, http.MethodPost, "/auth/challenge", body, "198.51.100.10:10"); rec.Code != http.StatusOK {
 		t.Fatalf("challenge 1 %d", rec.Code)
 	}
-	if rec := callMux(mux, http.MethodPost, "/auth/challenge", body, "198.51.100.11:11"); rec.Code != http.StatusOK {
+	if rec := callMux(mux, http.MethodPost, "/auth/challenge", body, "198.51.100.10:11"); rec.Code != http.StatusOK {
 		t.Fatalf("challenge 2 %d", rec.Code)
 	}
-	requirePhrase(t, callMux(mux, http.MethodPost, "/auth/challenge", body, "198.51.100.12:12"), http.StatusTooManyRequests, "too many requests")
+	requirePhrase(t, callMux(mux, http.MethodPost, "/auth/challenge", body, "198.51.100.10:12"), http.StatusTooManyRequests, "too many requests")
+	if rec := callMux(mux, http.MethodPost, "/auth/challenge", body, "198.51.100.11:10"); rec.Code != http.StatusOK {
+		t.Fatalf("other source challenge %d", rec.Code)
+	}
+}
+
+func TestUnauthenticatedRegisterDoesNotChargeKey(t *testing.T) {
+	h := newTestHandlers(testStore(t), nil, slog.New(slog.DiscardHandler))
+	cfg := DefaultConfig()
+	cfg.SourceAllowance = 100
+	cfg.KeyAllowance = 1
+	h.SetLimits(NewLimits(cfg))
+	mux := http.NewServeMux()
+	registerTestHandlers(h, mux)
+
+	body := peerJSON("rate-peer", "127.0.0.1:9020", "available")
+	requirePhrase(t, callMuxRaw(mux, http.MethodPost, "/peers", body, "198.51.100.30:30", testBearer), http.StatusUnauthorized, "unauthorized")
+	if rec := registerMinted(t, mux, "rate-peer", "127.0.0.1:9020", "available"); rec.Code != http.StatusOK {
+		t.Fatalf("authenticated register %d %s", rec.Code, rec.Body.String())
+	}
 }
 
 func TestRegisterAndLookupKeyRateLimit(t *testing.T) {

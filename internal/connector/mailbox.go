@@ -53,14 +53,34 @@ func (h *Handlers) mailboxKey(r *http.Request) (mailbox.RecipientKey, bool) {
 	return key, true
 }
 
+func (h *Handlers) requireMailboxOwner(w http.ResponseWriter, r *http.Request, op string, slot mailbox.Slot) bool {
+	identity, ok := h.requireSession(w, r, op)
+	if !ok {
+		return false
+	}
+	registered, err := h.store.MailboxKeyOf(r.Context(), identity)
+	if err != nil || registered == "" {
+		h.reject(w, http.StatusForbidden, op, "forbidden")
+		return false
+	}
+	owner, err := mailbox.ParseRecipientKey(registered)
+	if err != nil || mailbox.SlotOf(owner) != slot {
+		h.reject(w, http.StatusForbidden, op, "forbidden")
+		return false
+	}
+	if header := r.Header.Get(MailboxKeyHeader); header != "" {
+		presented, err := mailbox.ParseRecipientKey(header)
+		if err != nil || presented.String() != owner.String() {
+			h.reject(w, http.StatusForbidden, op, "forbidden")
+			return false
+		}
+	}
+	return true
+}
+
 func (h *Handlers) stageDrop(shelf *mailbox.Shelf) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if _, ok := h.requireSession(w, r, "stage"); !ok {
-			return
-		}
-		sender, ok := h.mailboxKey(r)
-		if !ok {
-			h.reject(w, http.StatusForbidden, "stage", "forbidden")
 			return
 		}
 		body, ok := h.readBody(w, r, "stage")
@@ -77,11 +97,13 @@ func (h *Handlers) stageDrop(shelf *mailbox.Shelf) http.HandlerFunc {
 			h.reject(w, mailbox.Status(err), "stage", mailbox.Class(err))
 			return
 		}
-		fp, valid := mailbox.BlobFingerprint(blob)
-		want := mailbox.FingerprintOf(sender)
-		if !valid || subtle.ConstantTimeCompare(fp[:], want[:]) != 1 {
-			h.reject(w, http.StatusForbidden, "stage", "forbidden")
-			return
+		if sender, ok := h.mailboxKey(r); ok {
+			fp, valid := mailbox.BlobFingerprint(blob)
+			want := mailbox.FingerprintOf(sender)
+			if !valid || subtle.ConstantTimeCompare(fp[:], want[:]) != 1 {
+				h.reject(w, http.StatusForbidden, "stage", "forbidden")
+				return
+			}
 		}
 		if err := shelf.Stage(r.Context(), id, slot, blob); err != nil {
 			h.reject(w, mailbox.Status(err), "stage", mailbox.Class(err))
@@ -93,21 +115,12 @@ func (h *Handlers) stageDrop(shelf *mailbox.Shelf) http.HandlerFunc {
 
 func (h *Handlers) pullSlot(shelf *mailbox.Shelf) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		if _, ok := h.requireSession(w, r, "pull"); !ok {
-			return
-		}
-		recip, ok := h.mailboxKey(r)
-		if !ok {
-			h.reject(w, http.StatusForbidden, "pull", "forbidden")
-			return
-		}
 		slot, err := mailbox.ParseSlot(r.PathValue("slot"))
 		if err != nil {
 			h.reject(w, mailbox.Status(err), "pull", mailbox.Class(err))
 			return
 		}
-		if mailbox.SlotOf(recip) != slot {
-			h.reject(w, http.StatusForbidden, "pull", "forbidden")
+		if !h.requireMailboxOwner(w, r, "pull", slot) {
 			return
 		}
 		rows, err := shelf.Pull(r.Context(), slot, h.clock())
@@ -128,14 +141,6 @@ func (h *Handlers) pullSlot(shelf *mailbox.Shelf) http.HandlerFunc {
 
 func (h *Handlers) deleteDrop(shelf *mailbox.Shelf) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		if _, ok := h.requireSession(w, r, "delete"); !ok {
-			return
-		}
-		recip, ok := h.mailboxKey(r)
-		if !ok {
-			h.reject(w, http.StatusForbidden, "delete", "forbidden")
-			return
-		}
 		id, err := mailbox.ParseDropID(r.PathValue("id"))
 		if err != nil {
 			h.reject(w, mailbox.Status(err), "delete", mailbox.Class(err))
@@ -143,6 +148,9 @@ func (h *Handlers) deleteDrop(shelf *mailbox.Shelf) http.HandlerFunc {
 		}
 		slot, err := shelf.SlotOfID(r.Context(), id)
 		if err != nil {
+			if _, ok := h.requireSession(w, r, "delete"); !ok {
+				return
+			}
 			if err := shelf.Delete(r.Context(), id); err != nil {
 				h.reject(w, mailbox.Status(err), "delete", mailbox.Class(err))
 				return
@@ -150,8 +158,7 @@ func (h *Handlers) deleteDrop(shelf *mailbox.Shelf) http.HandlerFunc {
 			w.WriteHeader(http.StatusOK)
 			return
 		}
-		if mailbox.SlotOf(recip) != slot {
-			h.reject(w, http.StatusForbidden, "delete", "forbidden")
+		if !h.requireMailboxOwner(w, r, "delete", slot) {
 			return
 		}
 		if err := shelf.Delete(r.Context(), id); err != nil {
