@@ -1,5 +1,60 @@
 # Changelog
 
+## [Unreleased]
+
+## [0.3.0] - 2026-12-25
+
+This release covers Wave 1 (S01, S02, S04) and Wave 2 (S03). Upgrade the connector and every Surface client together. v0.2.0 clients, mailbox drops, and relay headers do not interoperate with v0.3.0.
+
+### Breaking Changes
+
+- **Wire protocol v2.** Session handshake, resume, and chat frames carry wire version 2. HKDF labels moved to `-v2`. The handshake MAC covers a length-prefixed transcript of message type, wire version, request id, caller, target, both identity public keys, and both ephemeral public keys. HKDF `info` length-prefixes label, caller, and target. A mismatched version is rejected with `session.ErrVersion`.
+- **Mailbox v2.** Mailbox drops use format version 2 and HKDF info `surface-mailbox-v2`. The sealing key mixes the ephemeral-recipient X25519 secret with the sender-recipient static-static X25519 secret, so a blob that only claims a sender fingerprint cannot open. Version 1 blobs are rejected.
+- **Public-key primary identity.** Peer identity is the unpadded base64url X25519 public key (43 characters). `session.PublicText` and `session.ParsePublic` use that encoding. Display labels stay local to each client. On store open, the connector drops legacy name-keyed `peers` rows.
+- **Vault removed.** The connector no longer reads HashiCorp Vault. Startup secrets come from `SURFACE_*` environment variables, each with an optional `*_FILE` path whose contents are trimmed. Required: `SURFACE_TURSO_URL`, `SURFACE_TURSO_TOKEN`, and `SURFACE_ENCRYPTION_KEY`. Optional: `SURFACE_CONNECTOR_TOKEN`, `SURFACE_REDIS_ADDR`, and `SURFACE_REDIS_PASSWORD`. `--secret-store-addr`, `VAULT_ADDR`, and `VAULT_TOKEN` are gone.
+- User routes require a short-lived per-identity session token from `POST /auth/challenge` and `POST /auth/verify`. `POST /peers` also requires an X25519 challenge-response proof of possession for that key.
+- The relay header is `surface-relay-v2` plus an HMAC token derived from the two identity keys and the request id. The request id is not written on that header. A `surface-relay-v1` header is refused.
+- A connector or Surface listen that is not loopback refuses to start without TLS unless `--insecure` or `SURFACE_INSECURE` is set.
+
+### Security
+
+- AES-GCM authenticates the chat frame header (type, wire version, sequence, ack, and length) as additional data. Ack is applied only after a successful open.
+- A frame that fails to parse, authenticate, or match the next sequence is dropped. The live session stays open. Replay tracking keeps a SHA-256 of each accepted frame instead of the plaintext line.
+- Handshake and HKDF inputs are length-prefixed, so swapped names or identity keys fail MAC verification and `("ab","c")` derives a different key from `("a","bc")`.
+- Mailbox sender authentication uses the sender-recipient static-static X25519 secret. A forged blob that claims another peer's fingerprint fails to open.
+- `surface` pins peer identity keys on first use in `surface-peers/<my-key>/pins.json`. A changed key for a known label or peer prints both fingerprints and keeps the old pin until `trust`.
+- Pending lists, connect, accept, reject, request status, punch, lookup, and mailbox calls are limited to the matching identity or request parties.
+- Public-network rate-limit defaults remain 60 requests per source host and 60 requests per identity key in a 60 second window, including auth, registration, lookup, and punch.
+- Stage and production just recipes refuse the local-stack token, Turso token, Redis password, and encryption key before a container starts.
+
+### Added
+
+- `POST /auth/challenge` and `POST /auth/verify` issue a short-lived session token bound to the client public key.
+- `SURFACE_CONNECTOR_TOKEN` is an optional network-join token. When it is unset, the connector runs as an open public network and still requires per-identity session tokens.
+- Each connector secret name accepts a `*_FILE` variant whose value is a path.
+- `fingerprint` shows the short hash of a public key. `label` stores a local display name. `trust` accepts a changed pin after a key-change warning.
+
+### Changed
+
+- Compose, the just recipes, and the connector image publish punch as UDP 8081.
+- Loopback listens stay available for local dev. The local compose stack sets `SURFACE_INSECURE` so that cleartext bind is allowed on that stack only.
+- Builds use Go 1.27.5 and golang.org/x/net v0.64.0.
+
+### Removed
+
+- HashiCorp Vault, the Vault client dependency, and the Vault service in the local compose stack.
+- `--secret-store-addr`, `VAULT_ADDR`, and `VAULT_TOKEN`.
+- Name-keyed connector peer identity and connector-stored display labels.
+
+### Internal
+
+- S03 is pre-release internal architecture cleanup. The packages under `pkg/` are not a public or stable Go library yet. Public library release is held until after S09 and S11.
+- `pkg/session` holds the direct-chat codec. Handshake state is the exported `Handshake` type, and `ErrRefused` and `ErrFinished` are exported.
+- `pkg/transport` defines a WebSocket-free `Transport` and an in-memory `Pipe`. WebSocket, UDP punch, and relay carriers live in `internal/transportadapters`.
+- `pkg/mailboxclient` holds the client mailbox: local box, sealing, and opening. `pkg/connectorclient` is the Connector HTTP client, including proof-of-possession session tokens. Both packages return domain sentinel errors.
+- `pkg/conv` holds the conversation loop, registry, handshake gate, and connect-attempt orchestration. It speaks in `pkg/transport.Transport` and takes dialers, timings, and a tracer provider through config.
+- Connector handlers take `Presence` and `RequestLog` instead of `*Store` and `*RedisCache`. Redis stays optional. Tracing uses an injected tracer provider. Accept and reject return domain errors; HTTP mapping stays in the handlers.
+
 ## [0.2.0] - 2026-11-27
 
 **The Borrowed Relay**
@@ -62,40 +117,8 @@ First public release.
 - After both peers accept, they talk directly.
 - A local run of the connector is published under `deployments/`, with a cache and a secret store beside it. The chat program itself is not part of that local stack.
 
-## [Unreleased]
-
-### Added
-
-- Connector handlers take `Presence` and `RequestLog` instead of `*Store` and `*RedisCache`. Redis stays optional. Tracing uses an injected tracer provider. Accept and reject return domain errors; HTTP mapping stays in the handlers.
-- `pkg/conv` holds the conversation loop, registry, handshake gate, and connect-attempt orchestration. It speaks in `pkg/transport.Transport` and takes dialers, timings, and a tracer provider through config. WebSocket, UDP punch, and relay carriers live in `internal/transportadapters`. These packages are a pre-release internal API and are not tagged.
-- `pkg/mailboxclient` holds the client mailbox: local box, sealing, and opening. `pkg/connectorclient` is the Connector HTTP client, including proof-of-possession session tokens. Both packages return domain sentinel errors. These packages are a pre-release internal API and are not tagged.
-- `pkg/session` holds the direct-chat codec. Handshake state is the exported `Handshake` type, and `ErrRefused` and `ErrFinished` are exported. `pkg/transport` defines a WebSocket-free `Transport` and an in-memory `Pipe`. These packages are a pre-release internal API and are not tagged.
-- `surface` pins peer identity keys on first use in `surface-peers/<my-key>/pins.json`. A changed key for a known label or peer prints both fingerprints and keeps the old pin until `trust`. `fingerprint` shows the short hash, and `label` stores a local display name.
-- User routes require a short-lived per-identity session token. Pending lists, connect, accept, reject, request status, punch, lookup, and mailbox calls are limited to the matching identity or request parties.
-- `SURFACE_CONNECTOR_TOKEN` is an optional network-join token. When it is unset, the connector runs as an open public network and still requires per-identity session tokens.
-- Public-network rate-limit defaults remain 60 requests per source host and 60 requests per identity key in a 60 second window, including auth, registration, lookup, and punch.
-- Peer records are keyed by the unpadded base64url X25519 public key. `POST /peers` requires an X25519 challenge-response proof of possession and a short-lived session token for that key.
-- `POST /auth/challenge` and `POST /auth/verify` issue that session token. Display labels stay local to each client.
-
-### Changed
-
-- The relay header is `surface-relay-v2` plus an HMAC token derived from the two identity keys and the request id. The request id is not written on that header. A `surface-relay-v1` header is refused.
-- `session.PublicText` and `session.ParsePublic` use unpadded base64url. On store open, name-keyed `peers` rows are dropped.
-
-### Fixed
-
-- Session frames carry wire version 2. A bad or unauthenticated frame is dropped and the chat stays open. Replay tracking keeps a frame hash instead of the line.
-- Mailbox drops authenticate the sender by mixing the sender-recipient X25519 shared secret into the sealing key. Format version 2 rejects version 1 blobs.
-
-### Changed
-
-- Compose, the just recipes, and the connector image publish punch as UDP 8081.
-- A connector or Surface listen that is not loopback refuses to start without TLS unless `--insecure` or `SURFACE_INSECURE` is set. Loopback listens stay available for local dev.
-- Stage and production just recipes refuse the local-stack token, Turso token, Redis password, and encryption key before a container starts.
-
-v0.2.0 is the current tag.
-
-[Unreleased]: https://github.com/Aryagorjipour/surface/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/Aryagorjipour/surface/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/Aryagorjipour/surface/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/Aryagorjipour/surface/compare/v0.1.1...v0.2.0
 [0.1.1]: https://github.com/Aryagorjipour/surface/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/Aryagorjipour/surface/releases/tag/v0.1.0
