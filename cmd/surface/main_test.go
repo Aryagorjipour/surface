@@ -531,9 +531,6 @@ func TestHandleLineQuitEndsOnlyFocused(t *testing.T) {
 }
 
 func TestConnectReportsRateLimit(t *testing.T) {
-	prev := loadAcceptPoll()
-	setAcceptPoll(time.Millisecond)
-	t.Cleanup(func() { setAcceptPoll(prev) })
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if replyMockAuth(w, r) {
@@ -565,6 +562,7 @@ func TestConnectReportsRateLimit(t *testing.T) {
 		ctx:        context.Background(),
 		identity:   priv,
 		pinsRoot:   t.TempDir(),
+		acceptPoll: time.Millisecond,
 	}
 	err = a.doConnect("alice")
 	if err == nil || err.Error() != "too many requests" {

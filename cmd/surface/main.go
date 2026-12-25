@@ -20,12 +20,16 @@ import (
 
 	"github.com/Aryagorjipour/surface/internal/hostport"
 	"github.com/Aryagorjipour/surface/internal/shared"
+	"github.com/Aryagorjipour/surface/internal/transportadapters"
 	"github.com/Aryagorjipour/surface/pkg/connectorclient"
+	"github.com/Aryagorjipour/surface/pkg/conv"
 	"github.com/Aryagorjipour/surface/pkg/mailboxclient"
 	"github.com/Aryagorjipour/surface/pkg/session"
+	"github.com/Aryagorjipour/surface/pkg/transport"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/coder/websocket"
 	"github.com/mattn/go-isatty"
+	"go.opentelemetry.io/otel"
 )
 
 type peer struct {
@@ -61,41 +65,45 @@ type app struct {
 	directSecure bool
 	directRoots  *x509.CertPool
 
-	mu           sync.Mutex
-	presence     string
-	fromKey      map[string]savedCaller
-	handIDs      map[string]handshakeBind
-	gate         Gate
-	registry     *Registry
-	maxChats     int
-	maxNamed     bool
-	limitsRoot   string
-	savedPresent bool
-	savedLimit   int
-	savedVersion int
-	auditRows    []auditEntry
-	auditShow    int
-	limitWarn    string
-	limitLevel   toastLevel
-	limitToast   string
-	limitToasts  []string
-	punchAddr    string
-	relayAddr    string
-	out          io.Writer
-	deskCh       chan tea.Msg
-	box          *mailboxclient.Box
-	client       *connectorclient.Client
-	clientBase   string
-	labels       map[string]string
-	sessionToken string
-	pinsRoot     string
-	pinsLoaded   bool
-	pinnedKeys   map[string]struct{}
-	pinRedirects map[string]string
-	pendingPins  map[string]pendingPin
-	seenInvites  map[string]bool
-	heldInvites  map[string]savedCaller
-	warnedInvite map[string]bool
+	mu            sync.Mutex
+	presence      string
+	fromKey       map[string]savedCaller
+	handIDs       map[string]handshakeBind
+	gate          *Gate
+	registry      *Registry
+	node          *conv.Node
+	attemptBudget time.Duration
+	dialTimeout   time.Duration
+	acceptPoll    time.Duration
+	maxChats      int
+	maxNamed      bool
+	limitsRoot    string
+	savedPresent  bool
+	savedLimit    int
+	savedVersion  int
+	auditRows     []auditEntry
+	auditShow     int
+	limitWarn     string
+	limitLevel    toastLevel
+	limitToast    string
+	limitToasts   []string
+	punchAddr     string
+	relayAddr     string
+	out           io.Writer
+	deskCh        chan tea.Msg
+	box           *mailboxclient.Box
+	client        *connectorclient.Client
+	clientBase    string
+	labels        map[string]string
+	sessionToken  string
+	pinsRoot      string
+	pinsLoaded    bool
+	pinnedKeys    map[string]struct{}
+	pinRedirects  map[string]string
+	pendingPins   map[string]pendingPin
+	seenInvites   map[string]bool
+	heldInvites   map[string]savedCaller
+	warnedInvite  map[string]bool
 }
 
 func main() {
@@ -187,7 +195,6 @@ func run(args []string, lookup func(string) (string, bool), logger *slog.Logger,
 	if err := a.openBox(cfg.mailbox); err != nil {
 		return err
 	}
-	a.gate.readable = a.requestReadable
 	go a.pumpEvents()
 	go a.serveWS()
 	if err := a.register("available"); err != nil {
@@ -849,7 +856,7 @@ func (a *app) doConnect(ref string) error {
 	a.println("request created:", cr.RequestID)
 
 	for i := 0; i < 30; i++ {
-		time.Sleep(loadAcceptPoll())
+		time.Sleep(a.loadAcceptPoll())
 		status, err := c.GetRequest(a.requestCtx(), cr.RequestID)
 		if err != nil {
 			if errors.Is(err, connectorclient.ErrRateLimited) {
@@ -893,7 +900,7 @@ func (a *app) serveWS() {
 		if err != nil {
 			return
 		}
-		a.onIncoming(c)
+		a.onIncoming(wrapWS(c))
 	})
 	srv := &http.Server{Addr: a.listenAddr.String(), Handler: mux}
 	go func() {
@@ -907,12 +914,12 @@ func (a *app) serveWS() {
 	}
 }
 
-func (a *app) onIncoming(c byteConn) {
+func (a *app) onIncoming(c transport.Transport) {
 	a.initRegistry()
 	var admitted bool
 	ready := func(sess *session.Session) {
 		admitted = true
-		id := a.gate.idOf(sess)
+		id := a.gate.IDOf(sess)
 		if a.registry != nil && a.registry.Bootstrap(ConvID(id)) {
 			if err := a.registry.Migrate(ConvID(id), c, sess); err == nil {
 				a.say("\n" + connectedPrompt(false))
@@ -920,17 +927,17 @@ func (a *app) onIncoming(c byteConn) {
 			}
 		}
 		peer := a.callerFor(id)
-		if a.beginChat(c, sess, false, hostport.Addr{}, ConvID(id), peer, false, time.Time{}) {
+		if a.beginChat(c, sess, false, "", ConvID(id), peer, false, time.Time{}) {
 			a.say("\n" + connectedPrompt(false))
 			return
 		}
-		_ = c.Close(websocket.StatusPolicyViolation, "at capacity")
+		_ = c.Close()
 	}
-	sess, err := a.gate.take(a.ctx, c, time.Now(), time.Time{}, ready)
+	sess, err := a.gate.Take(a.ctx, c, time.Now(), time.Time{}, ready)
 	if err != nil || admitted || sess == nil {
 		return
 	}
-	id := a.gate.idOf(sess)
+	id := a.gate.IDOf(sess)
 	_ = a.registry.DeliverResume(ConvID(id), c, sess)
 }
 
@@ -997,7 +1004,7 @@ func (a *app) callerSnap(id string) savedCaller {
 	return saved
 }
 
-func (a *app) beginChat(c byteConn, sess *session.Session, dialer bool, addr hostport.Addr, id ConvID, peer string, bootstrap bool, until time.Time) bool {
+func (a *app) beginChat(c transport.Transport, sess *session.Session, dialer bool, addr string, id ConvID, peer string, bootstrap bool, until time.Time) bool {
 	a.initRegistry()
 	_, err := a.registry.Attach(AttachReq{
 		ID:     id,
@@ -1006,8 +1013,6 @@ func (a *app) beginChat(c byteConn, sess *session.Session, dialer bool, addr hos
 		Conn:   c,
 		Dialer: dialer,
 		Addr:   addr,
-		Secure: a.directSecure,
-		Roots:  a.directRoots,
 	})
 	if err != nil {
 		return false
@@ -1021,7 +1026,7 @@ func (a *app) beginChat(c byteConn, sess *session.Session, dialer bool, addr hos
 }
 
 func (a *app) initRegistry() {
-	if a.registry != nil {
+	if a.node != nil {
 		return
 	}
 	ctx := a.ctx
@@ -1032,11 +1037,59 @@ func (a *app) initRegistry() {
 	if max < 1 {
 		max = 4
 	}
-	a.registry = NewRegistry(ctx, max, a.resumeWindow)
-	a.gate.until = a.registry.ResumeUntil
-	a.gate.bootstrapOK = func(id string) bool {
-		return a.registry != nil && a.registry.bootstrapOpen(ConvID(id))
+	a.node = conv.New(conv.Config{
+		Parent:         ctx,
+		MaxChats:       max,
+		ResumeWindow:   a.resumeWindow,
+		AttemptBudget:  a.loadAttemptBudget(),
+		DialTimeout:    a.loadDialTimeout(),
+		AcceptPoll:     a.loadAcceptPoll(),
+		TracerProvider: otel.GetTracerProvider(),
+		Direct:         &transportadapters.Direct{Secure: a.directSecure, Roots: a.directRoots},
+		Identity:       a.identity,
+		RelayAddr:      a.relayAddr,
+		HandshakeIDs:   a.handshakeIDs,
+		CallerFor:      a.callerFor,
+		Readable:       a.requestReadable,
+		LookupAddr:     a.lookupAddr,
+		Say:            func(text string) { a.say(text) },
+		BeginChat:      a.beginChat,
+		OnAttemptEnd: func() {
+			a.refreshLimitWarning()
+			if a.registry == nil || a.registry.Len() == 0 {
+				a.markPhase(phaseLobby)
+			}
+		},
+	})
+	a.syncNode()
+	a.registry = a.node.Registry()
+	a.gate = a.node.Gate()
+}
+
+func (a *app) syncNode() {
+	if a == nil || a.node == nil {
+		return
 	}
+	if c, err := a.connector(); err == nil {
+		a.node.SetConnector(c)
+	}
+	if a.identity != nil {
+		a.node.SetIdentity(a.identity)
+	}
+	if strings.TrimSpace(a.punchAddr) != "" {
+		a.node.SetPunch(&transportadapters.Punch{Addr: a.punchAddr})
+	}
+	if strings.TrimSpace(a.relayAddr) != "" {
+		a.node.SetRelay(&transportadapters.RelayDialer{Addr: a.relayAddr}, a.relayAddr)
+	}
+}
+
+func (a *app) lookupAddr(key string) string {
+	peer, err := a.lookup(key)
+	if err != nil || peer == nil {
+		return ""
+	}
+	return peer.Address
 }
 
 func (a *app) pumpEvents() {

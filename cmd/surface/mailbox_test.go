@@ -77,12 +77,14 @@ func TestMailboxDuration(t *testing.T) {
 }
 
 func TestOwnsIncludesResumeGap(t *testing.T) {
-	r := NewRegistry(context.Background(), 4, time.Minute)
+	r := testRegistry(t, 4)
 	if r.Owns("bob") {
 		t.Fatal("empty registry owns bob")
 	}
-	r.byID[ConvID("a")] = &Conversation{id: "a", peer: "bob", carrier: carrierResumeGap{}}
-	r.byID[ConvID("b")] = &Conversation{id: "b", peer: "bob", carrier: carrierLive{}}
+	first := attachPipe(t, r, "a", "bob")
+	first.CloseLive()
+	waitConvEvent(t, r.Events(), EvBroke, "a")
+	_ = attachPipe(t, r, "b", "bob")
 	if !r.Owns("bob") {
 		t.Fatal("resume gap was invisible")
 	}
@@ -144,7 +146,9 @@ func TestMailboxCommands(t *testing.T) {
 	if err := box.Hold("bob", peer.Public().String()); err != nil {
 		t.Fatal(err)
 	}
-	a.registry.byID[ConvID("gap")] = &Conversation{id: "gap", peer: "bob", carrier: carrierResumeGap{}}
+	gap := attachPipe(t, a.registry, "gap", "bob")
+	gap.CloseLive()
+	waitConvEvent(t, a.registry.Events(), EvBroke, "gap")
 	if err := a.handleLine("leave bob secret phrase"); err != nil {
 		t.Fatal(err)
 	}
@@ -237,15 +241,7 @@ func TestHeartbeatCollectsWhenOpen(t *testing.T) {
 }
 
 func TestMailboxDuringBootstrap(t *testing.T) {
-	prevBudget, prevDial, prevPoll := loadAttemptBudget(), loadDialTimeout(), loadAcceptPoll()
-	setAttemptBudget(4 * time.Second)
-	setDialTimeout(40 * time.Millisecond)
-	setAcceptPoll(20 * time.Millisecond)
-	t.Cleanup(func() {
-		setAttemptBudget(prevBudget)
-		setDialTimeout(prevDial)
-		setAcceptPoll(prevPoll)
-	})
+	setTestTimings(t, 4*time.Second, 40*time.Millisecond, 20*time.Millisecond)
 	base, _ := startPathConnector(t)
 	relayAddr, copied := startSplicer(t)
 	dialer, listener := startPathPair(t, base, "dev", "box-alice", "box-bob", "", relayAddr, "", relayAddr)

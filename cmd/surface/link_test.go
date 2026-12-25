@@ -15,6 +15,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Aryagorjipour/surface/internal/transportadapters"
+	"github.com/Aryagorjipour/surface/pkg/conv"
 	"github.com/Aryagorjipour/surface/pkg/session"
 )
 
@@ -22,14 +24,14 @@ func TestRelayFrames(t *testing.T) {
 	var header bytes.Buffer
 	const id = "11111111-1111-1111-1111-111111111111"
 	caller, target, callerKey, targetKey := relayTestKeys(t)
-	token, err := deriveRelayToken(caller, targetKey, id, callerKey, targetKey)
+	token, err := conv.DeriveRelayToken(caller, targetKey, id, callerKey, targetKey)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := writeRelayHeader(&header, token); err != nil {
+	if err := transportadapters.WriteRelayHeader(&header, token); err != nil {
 		t.Fatal(err)
 	}
-	gotToken, err := readRelayHeader(bufio.NewReader(bytes.NewReader(header.Bytes())))
+	gotToken, err := transportadapters.ReadRelayHeader(bufio.NewReader(bytes.NewReader(header.Bytes())))
 	if err != nil || gotToken != token {
 		t.Fatalf("header %q %v", gotToken, err)
 	}
@@ -38,22 +40,22 @@ func TestRelayFrames(t *testing.T) {
 	}
 
 	var prefix bytes.Buffer
-	if err := writePrefix(&prefix, nil); err == nil {
+	if err := transportadapters.WritePrefix(&prefix, nil); err == nil {
 		t.Fatal("empty frame")
 	}
-	if err := writePrefix(&prefix, make([]byte, maxCarrierMessage+1)); err == nil {
+	if err := transportadapters.WritePrefix(&prefix, make([]byte, transportadapters.MaxCarrierMessage+1)); err == nil {
 		t.Fatal("long frame")
 	}
-	if err := writePrefix(&prefix, []byte{7}); err != nil {
+	if err := transportadapters.WritePrefix(&prefix, []byte{7}); err != nil {
 		t.Fatal(err)
 	}
-	if err := writePrefix(&prefix, make([]byte, maxCarrierMessage)); err != nil {
+	if err := transportadapters.WritePrefix(&prefix, make([]byte, transportadapters.MaxCarrierMessage)); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := readPrefix(bytes.NewReader([]byte{0, 0, 0x08, 0x01})); err == nil {
+	if _, err := transportadapters.ReadPrefix(bytes.NewReader([]byte{0, 0, 0x08, 0x01})); err == nil {
 		t.Fatal("length 2049")
 	}
-	if _, err := readPrefix(bytes.NewReader([]byte{0, 0, 0, 0})); err == nil {
+	if _, err := transportadapters.ReadPrefix(bytes.NewReader([]byte{0, 0, 0, 0})); err == nil {
 		t.Fatal("length 0")
 	}
 
@@ -92,28 +94,28 @@ func TestRelayFrames(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = right.Close() })
-	leftToken, err := deriveRelayToken(caller, targetKey, id, callerKey, targetKey)
+	leftToken, err := conv.DeriveRelayToken(caller, targetKey, id, callerKey, targetKey)
 	if err != nil {
 		t.Fatal(err)
 	}
-	rightToken, err := deriveRelayToken(target, callerKey, id, callerKey, targetKey)
+	rightToken, err := conv.DeriveRelayToken(target, callerKey, id, callerKey, targetKey)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if leftToken != rightToken {
 		t.Fatalf("tokens %q %q", leftToken, rightToken)
 	}
-	if err := writeRelayHeader(left, leftToken); err != nil {
+	if err := transportadapters.WriteRelayHeader(left, leftToken); err != nil {
 		t.Fatal(err)
 	}
-	if err := writeRelayHeader(right, rightToken); err != nil {
+	if err := transportadapters.WriteRelayHeader(right, rightToken); err != nil {
 		t.Fatal(err)
 	}
-	if err := writePrefix(left, frame); err != nil {
+	if err := transportadapters.WritePrefix(left, frame); err != nil {
 		t.Fatal(err)
 	}
 	_ = right.SetReadDeadline(time.Now().Add(2 * time.Second))
-	got, err := readPrefix(bufio.NewReader(right))
+	got, err := transportadapters.ReadPrefix(bufio.NewReader(right))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -135,8 +137,8 @@ func TestRelayFrames(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = sideB.Close() })
-	link := &udpLink{conn: sideA, peer: sideB.LocalAddr().(*net.UDPAddr)}
-	if _, err := sideB.WriteToUDP(make([]byte, maxCarrierMessage+1), sideA.LocalAddr().(*net.UDPAddr)); err != nil {
+	link := transportadapters.NewUDP(sideA, sideB.LocalAddr().(*net.UDPAddr))
+	if _, err := sideB.WriteToUDP(make([]byte, transportadapters.MaxCarrierMessage+1), sideA.LocalAddr().(*net.UDPAddr)); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := sideB.WriteToUDP([]byte("ping"), sideA.LocalAddr().(*net.UDPAddr)); err != nil {
@@ -144,11 +146,11 @@ func TestRelayFrames(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
-	_, msg, err := link.Read(ctx)
+	msg, err := link.Read(ctx)
 	if err != nil || string(msg) != "ping" {
 		t.Fatalf("udp %q %v", msg, err)
 	}
-	if err := link.Write(ctx, 0, []byte("pong")); err != nil {
+	if err := link.Write(ctx, []byte("pong")); err != nil {
 		t.Fatal(err)
 	}
 	_ = sideB.SetReadDeadline(time.Now().Add(time.Second))
@@ -158,53 +160,31 @@ func TestRelayFrames(t *testing.T) {
 		t.Fatalf("one datagram %q %v", buf[:n], err)
 	}
 
-	var opened int
-	var cache offerCache
-	replyBytes, reused, refused := cache.decide([]byte("offer-a"), func([]byte) ([]byte, error) {
-		opened++
-		return []byte("reply-a"), nil
-	})
-	if reused || refused || string(replyBytes) != "reply-a" || opened != 1 {
-		t.Fatalf("first %#v reused %v refused %v opened %d", replyBytes, reused, refused, opened)
-	}
-	again, reused, refused := cache.decide([]byte("offer-a"), func([]byte) ([]byte, error) {
-		t.Fatal("opened the same offer twice")
-		return nil, nil
-	})
-	if !reused || refused || string(again) != "reply-a" {
-		t.Fatalf("resend %q reused %v refused %v", again, reused, refused)
-	}
-	if _, reused, refused = cache.decide([]byte("offer-b"), func([]byte) ([]byte, error) {
-		t.Fatal("opened a different offer")
-		return nil, nil
-	}); !refused || reused {
-		t.Fatalf("different offer reused %v refused %v", reused, refused)
-	}
 }
 
 func TestRelayHeaderHidesRequestID(t *testing.T) {
 	const id = "11111111-1111-1111-1111-111111111111"
 	caller, target, callerKey, targetKey := relayTestKeys(t)
-	leftToken, err := deriveRelayToken(caller, targetKey, id, callerKey, targetKey)
+	leftToken, err := conv.DeriveRelayToken(caller, targetKey, id, callerKey, targetKey)
 	if err != nil {
 		t.Fatal(err)
 	}
-	rightToken, err := deriveRelayToken(target, callerKey, id, callerKey, targetKey)
+	rightToken, err := conv.DeriveRelayToken(target, callerKey, id, callerKey, targetKey)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if leftToken != rightToken {
 		t.Fatalf("peers derived different tokens %q %q", leftToken, rightToken)
 	}
-	if !validRelayToken(leftToken) {
+	if !transportadapters.ValidRelayToken(leftToken) {
 		t.Fatalf("token %q", leftToken)
 	}
 
 	var leftHeader, rightHeader bytes.Buffer
-	if err := writeRelayHeader(&leftHeader, leftToken); err != nil {
+	if err := transportadapters.WriteRelayHeader(&leftHeader, leftToken); err != nil {
 		t.Fatal(err)
 	}
-	if err := writeRelayHeader(&rightHeader, rightToken); err != nil {
+	if err := transportadapters.WriteRelayHeader(&rightHeader, rightToken); err != nil {
 		t.Fatal(err)
 	}
 	if bytes.Contains(leftHeader.Bytes(), []byte(id)) || bytes.Contains(rightHeader.Bytes(), []byte(id)) {
@@ -229,17 +209,17 @@ func TestRelayHeaderHidesRequestID(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = right.Close() })
-	if err := writeRelayHeader(left, leftToken); err != nil {
+	if err := transportadapters.WriteRelayHeader(left, leftToken); err != nil {
 		t.Fatal(err)
 	}
-	if err := writeRelayHeader(right, rightToken); err != nil {
+	if err := transportadapters.WriteRelayHeader(right, rightToken); err != nil {
 		t.Fatal(err)
 	}
-	if err := writePrefix(left, []byte("paired")); err != nil {
+	if err := transportadapters.WritePrefix(left, []byte("paired")); err != nil {
 		t.Fatal(err)
 	}
 	_ = right.SetReadDeadline(time.Now().Add(2 * time.Second))
-	got, err := readPrefix(bufio.NewReader(right))
+	got, err := transportadapters.ReadPrefix(bufio.NewReader(right))
 	if err != nil || string(got) != "paired" {
 		t.Fatalf("pair %q %v", got, err)
 	}
@@ -251,7 +231,7 @@ func TestRelayHeaderHidesRequestID(t *testing.T) {
 func TestRelayHeaderRejectsV1AndMalformed(t *testing.T) {
 	const id = "11111111-1111-1111-1111-111111111111"
 	caller, _, callerKey, targetKey := relayTestKeys(t)
-	token, err := deriveRelayToken(caller, targetKey, id, callerKey, targetKey)
+	token, err := conv.DeriveRelayToken(caller, targetKey, id, callerKey, targetKey)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -267,11 +247,11 @@ func TestRelayHeaderRejectsV1AndMalformed(t *testing.T) {
 		"surface-relay-v3\n" + token + "\n",
 	}
 	for _, header := range cases {
-		if _, err := readRelayHeader(bufio.NewReader(strings.NewReader(header))); err == nil {
+		if _, err := transportadapters.ReadRelayHeader(bufio.NewReader(strings.NewReader(header))); err == nil {
 			t.Fatalf("accepted %q", header)
 		}
 	}
-	if err := writeRelayHeader(io.Discard, id); err == nil {
+	if err := transportadapters.WriteRelayHeader(io.Discard, id); err == nil {
 		t.Fatal("wrote request id as token")
 	}
 }
@@ -311,11 +291,11 @@ func TestRelayReadStopsOnCancel(t *testing.T) {
 	server := <-accepted
 	t.Cleanup(func() { _ = server.Close() })
 
-	link := newRelayLink(client)
+	link := transportadapters.NewRelay(client)
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	errc := make(chan error, 1)
 	go func() {
-		_, _, err := link.Read(ctx)
+		_, err := link.Read(ctx)
 		errc <- err
 	}()
 	time.Sleep(30 * time.Millisecond)
@@ -372,11 +352,11 @@ func TestRelayWriteStopsOnCancel(t *testing.T) {
 	t.Cleanup(func() { _ = server.Close() })
 	fillTCPWrite(t, client)
 
-	link := newRelayLink(client)
+	link := transportadapters.NewRelay(client)
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	errc := make(chan error, 1)
 	go func() {
-		errc <- link.Write(ctx, 0, []byte{7})
+		errc <- link.Write(ctx, []byte{7})
 	}()
 	time.Sleep(30 * time.Millisecond)
 	started := time.Now()
@@ -442,7 +422,7 @@ func serveSplice(ln net.Listener, out *lockedBuffer) {
 		}
 		go func(conn net.Conn) {
 			reader := bufio.NewReader(conn)
-			id, err := readRelayHeader(reader)
+			id, err := transportadapters.ReadRelayHeader(reader)
 			if err != nil {
 				_ = conn.Close()
 				return

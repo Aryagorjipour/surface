@@ -4,60 +4,12 @@ import (
 	"context"
 	"errors"
 	"os"
-	"sync"
 	"testing"
 	"time"
 
 	"github.com/Aryagorjipour/surface/pkg/session"
-	"github.com/coder/websocket"
+	"github.com/Aryagorjipour/surface/pkg/transport"
 )
-
-type pipeConn struct {
-	in     chan []byte
-	closed chan struct{}
-	once   sync.Once
-	peer   *pipeConn
-}
-
-func pipePair() (*pipeConn, *pipeConn) {
-	a := &pipeConn{in: make(chan []byte, 8), closed: make(chan struct{})}
-	b := &pipeConn{in: make(chan []byte, 8), closed: make(chan struct{})}
-	a.peer, b.peer = b, a
-	return a, b
-}
-
-func (p *pipeConn) Read(ctx context.Context) (websocket.MessageType, []byte, error) {
-	select {
-	case <-ctx.Done():
-		return 0, nil, ctx.Err()
-	case <-p.closed:
-		return 0, nil, errors.New("closed")
-	case b := <-p.in:
-		return websocket.MessageBinary, b, nil
-	}
-}
-
-func (p *pipeConn) Write(ctx context.Context, _ websocket.MessageType, data []byte) error {
-	select {
-	case <-ctx.Done():
-		return ctx.Err()
-	case <-p.closed:
-		return errors.New("closed")
-	case <-p.peer.closed:
-		return errors.New("closed")
-	case p.peer.in <- append([]byte(nil), data...):
-		return nil
-	}
-}
-
-func (p *pipeConn) Close(websocket.StatusCode, string) error {
-	p.once.Do(func() { close(p.closed) })
-	return nil
-}
-
-func (p *pipeConn) CloseNow() error {
-	return p.Close(0, "")
-}
 
 func testRegistry(t *testing.T, max int) *Registry {
 	t.Helper()
@@ -69,10 +21,10 @@ func testRegistry(t *testing.T, max int) *Registry {
 func attachPipe(t *testing.T, r *Registry, id ConvID, peer string) *Conversation {
 	t.Helper()
 	dialer, _ := admittedPair(t)
-	conn, other := pipePair()
+	conn, other := transport.Pipe()
 	t.Cleanup(func() {
-		_ = conn.CloseNow()
-		_ = other.CloseNow()
+		_ = conn.Close()
+		_ = other.Close()
 	})
 	c, err := r.Attach(AttachReq{ID: id, Peer: peer, Sess: dialer, Conn: conn})
 	if err != nil {
@@ -135,10 +87,10 @@ func TestSetMaxKeepsOpenChats(t *testing.T) {
 		t.Fatal("SetMax removed an open chat")
 	}
 	dialer, _ := admittedPair(t)
-	conn, other := pipePair()
+	conn, other := transport.Pipe()
 	t.Cleanup(func() {
-		_ = conn.CloseNow()
-		_ = other.CloseNow()
+		_ = conn.Close()
+		_ = other.Close()
 	})
 	_, err := r.Attach(AttachReq{ID: "req-c", Peer: "carol", Sess: dialer, Conn: conn})
 	if !errors.Is(err, ErrAtCapacity) {
@@ -158,10 +110,10 @@ func TestRegistryCapRefuseLeavesFirstLive(t *testing.T) {
 	r := testRegistry(t, 1)
 	first := attachPipe(t, r, "req-a", "alice")
 	dialer, _ := admittedPair(t)
-	conn, other := pipePair()
+	conn, other := transport.Pipe()
 	t.Cleanup(func() {
-		_ = conn.CloseNow()
-		_ = other.CloseNow()
+		_ = conn.Close()
+		_ = other.Close()
 	})
 	_, err := r.Attach(AttachReq{ID: "req-b", Peer: "bob", Sess: dialer, Conn: conn})
 	if !errors.Is(err, ErrAtCapacity) {
@@ -178,13 +130,13 @@ func TestRegistryCapRefuseLeavesFirstLive(t *testing.T) {
 
 func TestRegistryResumeDoesNotStealFocus(t *testing.T) {
 	r := testRegistry(t, 4)
-	aLeft, aRight := pipePair()
-	bLeft, bRight := pipePair()
+	aLeft, aRight := transport.Pipe()
+	bLeft, bRight := transport.Pipe()
 	t.Cleanup(func() {
-		_ = aLeft.CloseNow()
-		_ = aRight.CloseNow()
-		_ = bLeft.CloseNow()
-		_ = bRight.CloseNow()
+		_ = aLeft.Close()
+		_ = aRight.Close()
+		_ = bLeft.Close()
+		_ = bRight.Close()
 	})
 	sessA, _ := admittedPair(t)
 	sessB, _ := admittedPair(t)
@@ -194,12 +146,12 @@ func TestRegistryResumeDoesNotStealFocus(t *testing.T) {
 	if _, err := r.Attach(AttachReq{ID: "req-b", Peer: "bob", Sess: sessB, Conn: bLeft}); err != nil {
 		t.Fatal(err)
 	}
-	_ = aLeft.CloseNow()
+	_ = aLeft.Close()
 	waitConvEvent(t, r.Events(), EvBroke, "req-a")
-	resumeLeft, resumeRight := pipePair()
+	resumeLeft, resumeRight := transport.Pipe()
 	t.Cleanup(func() {
-		_ = resumeLeft.CloseNow()
-		_ = resumeRight.CloseNow()
+		_ = resumeLeft.Close()
+		_ = resumeRight.Close()
 	})
 	if err := r.DeliverResume("req-a", resumeLeft, sessA); err != nil {
 		t.Fatal(err)
@@ -323,7 +275,7 @@ func TestDroppedFrameKeepsChatLive(t *testing.T) {
 	if _, err := right.Attach(AttachReq{ID: "req-open", Peer: "left", Sess: listener, Conn: server}); err != nil {
 		t.Fatal(err)
 	}
-	if err := client.Write(context.Background(), websocket.MessageBinary, foreign); err != nil {
+	if err := client.Write(context.Background(), foreign); err != nil {
 		t.Fatal(err)
 	}
 	if err := left.Focus("req-open"); err != nil {
@@ -354,12 +306,12 @@ func TestNetworkCloseStillResumes(t *testing.T) {
 	if _, err := r.Attach(AttachReq{ID: "req-net", Peer: "peer", Sess: dialer, Conn: client, Dialer: true}); err != nil {
 		t.Fatal(err)
 	}
-	_ = server.Close(websocket.StatusGoingAway, "")
+	_ = server.Close()
 	waitConvEvent(t, r.Events(), EvBroke, "req-net")
 	if !r.Has("req-net") || session.Finished(dialer) {
 		t.Fatal("network close finished the session")
 	}
-	if !r.expectingResume() {
+	if !r.ExpectingResume() {
 		t.Fatal("network close did not arm resume")
 	}
 }

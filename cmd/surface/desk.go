@@ -112,7 +112,7 @@ func (a *app) acceptRequest(id string) error {
 	callerID := ident
 	targetID := session.PublicText(a.identity.PublicKey())
 	a.saveHandshakeIDs(id, callerID, targetID)
-	a.gate.remember(id, from, a.peerKey(), callerID, targetID, key)
+	a.gate.Remember(id, from, a.peerKey(), callerID, targetID, key)
 	a.say("accepted — waiting for peer to dial")
 	a.note(note{kind: noteClear, id: id})
 	go func() {
