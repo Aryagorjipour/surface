@@ -1,4 +1,4 @@
-package mailbox
+package mailboxclient
 
 import (
 	"encoding/base64"
@@ -35,6 +35,7 @@ func DecodeStage(body []byte) (Slot, Ciphertext, error) {
 	return slot, Ciphertext{raw: raw}, nil
 }
 
+// EncodeStage returns {"slot","body"} for one sealed drop.
 func EncodeStage(slot Slot, body Ciphertext) ([]byte, error) {
 	if len(body.raw) < headerLen || len(body.raw) > MaxBytes {
 		return nil, ErrTooBig
@@ -58,6 +59,7 @@ func EncodePull(rows []Stored) ([]byte, error) {
 	return json.Marshal(out)
 }
 
+// DecodePull parses a JSON array of {"id","body"} shelf rows.
 func DecodePull(body []byte) ([]Stored, error) {
 	var items []pullWire
 	if err := json.Unmarshal(body, &items); err != nil {

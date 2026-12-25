@@ -3,10 +3,12 @@ package connector
 import (
 	"context"
 	"crypto/subtle"
+	"errors"
 	"net/http"
 	"time"
 
 	"github.com/Aryagorjipour/surface/internal/mailbox"
+	"github.com/Aryagorjipour/surface/pkg/mailboxclient"
 )
 
 // MountMailbox installs the drop routes when ttl is positive.
@@ -14,11 +16,11 @@ import (
 // The returned function waits until expiry has stopped. It is nil when ttl is not positive.
 func (h *Handlers) MountMailbox(ctx context.Context, mux *http.ServeMux, ttl, every time.Duration) (func(), error) {
 	if h == nil || h.store == nil || mux == nil {
-		return nil, mailbox.ErrInvalid
+		return nil, mailboxclient.ErrInvalid
 	}
 	s := h.store
 	if s.db == nil {
-		return nil, mailbox.ErrInvalid
+		return nil, mailboxclient.ErrInvalid
 	}
 	if ctx == nil {
 		ctx = context.Background()
@@ -42,7 +44,7 @@ func (h *Handlers) MountMailbox(ctx context.Context, mux *http.ServeMux, ttl, ev
 	return shelf.RunExpire(ctx, every), nil
 }
 
-func (h *Handlers) requireMailboxOwner(w http.ResponseWriter, r *http.Request, op string, slot mailbox.Slot) bool {
+func (h *Handlers) requireMailboxOwner(w http.ResponseWriter, r *http.Request, op string, slot mailboxclient.Slot) bool {
 	_, mailboxKey, ok := h.sessionMailbox(r)
 	if !ok {
 		h.reject(w, http.StatusUnauthorized, op, "unauthorized")
@@ -52,13 +54,13 @@ func (h *Handlers) requireMailboxOwner(w http.ResponseWriter, r *http.Request, o
 		h.reject(w, http.StatusForbidden, op, "forbidden")
 		return false
 	}
-	owner, err := mailbox.ParseRecipientKey(mailboxKey)
-	if err != nil || mailbox.SlotOf(owner) != slot {
+	owner, err := mailboxclient.ParseRecipientKey(mailboxKey)
+	if err != nil || mailboxclient.SlotOf(owner) != slot {
 		h.reject(w, http.StatusForbidden, op, "forbidden")
 		return false
 	}
 	if header := r.Header.Get(MailboxKeyHeader); header != "" {
-		presented, err := mailbox.ParseRecipientKey(header)
+		presented, err := mailboxclient.ParseRecipientKey(header)
 		if err != nil || presented.String() != owner.String() {
 			h.reject(w, http.StatusForbidden, op, "forbidden")
 			return false
@@ -78,7 +80,7 @@ func (h *Handlers) stageDrop(shelf *mailbox.Shelf) http.HandlerFunc {
 			h.reject(w, http.StatusForbidden, "stage", "forbidden")
 			return
 		}
-		sender, err := mailbox.ParseRecipientKey(mailboxKey)
+		sender, err := mailboxclient.ParseRecipientKey(mailboxKey)
 		if err != nil {
 			h.reject(w, http.StatusForbidden, "stage", "forbidden")
 			return
@@ -91,24 +93,24 @@ func (h *Handlers) stageDrop(shelf *mailbox.Shelf) http.HandlerFunc {
 		if !ok {
 			return
 		}
-		id, err := mailbox.ParseDropID(r.PathValue("id"))
+		id, err := mailboxclient.ParseDropID(r.PathValue("id"))
 		if err != nil {
-			h.reject(w, mailbox.Status(err), "stage", mailbox.Class(err))
+			h.reject(w, mailboxHTTPStatus(err), "stage", mailboxclient.Class(err))
 			return
 		}
-		slot, blob, err := mailbox.DecodeStage(body)
+		slot, blob, err := mailboxclient.DecodeStage(body)
 		if err != nil {
-			h.reject(w, mailbox.Status(err), "stage", mailbox.Class(err))
+			h.reject(w, mailboxHTTPStatus(err), "stage", mailboxclient.Class(err))
 			return
 		}
-		fp, valid := mailbox.BlobFingerprint(blob)
-		want := mailbox.FingerprintOf(sender)
+		fp, valid := mailboxclient.BlobFingerprint(blob)
+		want := mailboxclient.FingerprintOf(sender)
 		if !valid || subtle.ConstantTimeCompare(fp[:], want[:]) != 1 {
 			h.reject(w, http.StatusForbidden, "stage", "forbidden")
 			return
 		}
 		if err := shelf.Stage(r.Context(), id, slot, blob); err != nil {
-			h.reject(w, mailbox.Status(err), "stage", mailbox.Class(err))
+			h.reject(w, mailboxHTTPStatus(err), "stage", mailboxclient.Class(err))
 			return
 		}
 		w.WriteHeader(http.StatusOK)
@@ -117,9 +119,9 @@ func (h *Handlers) stageDrop(shelf *mailbox.Shelf) http.HandlerFunc {
 
 func (h *Handlers) pullSlot(shelf *mailbox.Shelf) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		slot, err := mailbox.ParseSlot(r.PathValue("slot"))
+		slot, err := mailboxclient.ParseSlot(r.PathValue("slot"))
 		if err != nil {
-			h.reject(w, mailbox.Status(err), "pull", mailbox.Class(err))
+			h.reject(w, mailboxHTTPStatus(err), "pull", mailboxclient.Class(err))
 			return
 		}
 		if !h.requireMailboxOwner(w, r, "pull", slot) {
@@ -127,10 +129,10 @@ func (h *Handlers) pullSlot(shelf *mailbox.Shelf) http.HandlerFunc {
 		}
 		rows, err := shelf.Pull(r.Context(), slot, h.clock())
 		if err != nil {
-			h.reject(w, mailbox.Status(err), "pull", mailbox.Class(err))
+			h.reject(w, mailboxHTTPStatus(err), "pull", mailboxclient.Class(err))
 			return
 		}
-		out, err := mailbox.EncodePull(rows)
+		out, err := mailboxclient.EncodePull(rows)
 		if err != nil {
 			h.reject(w, http.StatusInternalServerError, "pull", "unavailable")
 			return
@@ -143,9 +145,9 @@ func (h *Handlers) pullSlot(shelf *mailbox.Shelf) http.HandlerFunc {
 
 func (h *Handlers) deleteDrop(shelf *mailbox.Shelf) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		id, err := mailbox.ParseDropID(r.PathValue("id"))
+		id, err := mailboxclient.ParseDropID(r.PathValue("id"))
 		if err != nil {
-			h.reject(w, mailbox.Status(err), "delete", mailbox.Class(err))
+			h.reject(w, mailboxHTTPStatus(err), "delete", mailboxclient.Class(err))
 			return
 		}
 		slot, err := shelf.SlotOfID(r.Context(), id)
@@ -154,7 +156,7 @@ func (h *Handlers) deleteDrop(shelf *mailbox.Shelf) http.HandlerFunc {
 				return
 			}
 			if err := shelf.Delete(r.Context(), id); err != nil {
-				h.reject(w, mailbox.Status(err), "delete", mailbox.Class(err))
+				h.reject(w, mailboxHTTPStatus(err), "delete", mailboxclient.Class(err))
 				return
 			}
 			w.WriteHeader(http.StatusOK)
@@ -164,9 +166,30 @@ func (h *Handlers) deleteDrop(shelf *mailbox.Shelf) http.HandlerFunc {
 			return
 		}
 		if err := shelf.Delete(r.Context(), id); err != nil {
-			h.reject(w, mailbox.Status(err), "delete", mailbox.Class(err))
+			h.reject(w, mailboxHTTPStatus(err), "delete", mailboxclient.Class(err))
 			return
 		}
 		w.WriteHeader(http.StatusOK)
+	}
+}
+
+// mailboxHTTPStatus maps mailbox domain errors to HTTP status codes.
+// Mapping stays in the connector. Domain packages return sentinel errors.
+func mailboxHTTPStatus(err error) int {
+	switch {
+	case err == nil:
+		return http.StatusOK
+	case errors.Is(err, mailboxclient.ErrConflict):
+		return http.StatusConflict
+	case errors.Is(err, mailboxclient.ErrOff),
+		errors.Is(err, mailboxclient.ErrNoKey),
+		errors.Is(err, mailboxclient.ErrBusy),
+		errors.Is(err, mailboxclient.ErrHeld),
+		errors.Is(err, mailboxclient.ErrTooBig),
+		errors.Is(err, mailboxclient.ErrInvalid),
+		errors.Is(err, mailboxclient.ErrUnauth):
+		return http.StatusBadRequest
+	default:
+		return http.StatusInternalServerError
 	}
 }
