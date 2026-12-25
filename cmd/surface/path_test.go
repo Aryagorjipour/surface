@@ -312,7 +312,7 @@ func startPathConnector(t *testing.T) (string, *connector.Handlers) {
 	}
 	t.Cleanup(func() { _ = store.Close() })
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	h := connector.NewHandlers(store, nil, logger)
+	h := connector.NewHandlers(store, nil, logger, nil)
 	h.SetBearer("dev")
 	cfg := connector.DefaultConfig()
 	cfg.SourceAllowance = 100000

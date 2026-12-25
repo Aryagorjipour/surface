@@ -177,6 +177,11 @@ func openRequest(key, blob []byte) (string, error) {
 	return plain, nil
 }
 
+// Load returns stored requests for restore. A nil cache returns no records.
+func (r *RedisCache) Load(ctx context.Context) ([]storedRequest, int, error) {
+	return r.fetchStored(ctx)
+}
+
 func (r *RedisCache) fetchStored(ctx context.Context) ([]storedRequest, int, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, 0, err

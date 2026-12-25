@@ -66,6 +66,7 @@ First public release.
 
 ### Added
 
+- Connector handlers take `Presence` and `RequestLog` instead of `*Store` and `*RedisCache`. Redis stays optional. Tracing uses an injected tracer provider. Accept and reject return domain errors; HTTP mapping stays in the handlers.
 - `pkg/conv` holds the conversation loop, registry, handshake gate, and connect-attempt orchestration. It speaks in `pkg/transport.Transport` and takes dialers, timings, and a tracer provider through config. WebSocket, UDP punch, and relay carriers live in `internal/transportadapters`. These packages are a pre-release internal API and are not tagged.
 - `pkg/mailboxclient` holds the client mailbox: local box, sealing, and opening. `pkg/connectorclient` is the Connector HTTP client, including proof-of-possession session tokens. Both packages return domain sentinel errors. These packages are a pre-release internal API and are not tagged.
 - `pkg/session` holds the direct-chat codec. Handshake state is the exported `Handshake` type, and `ErrRefused` and `ErrFinished` are exported. `pkg/transport` defines a WebSocket-free `Transport` and an in-memory `Pipe`. These packages are a pre-release internal API and are not tagged.

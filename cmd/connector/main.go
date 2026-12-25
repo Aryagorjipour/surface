@@ -20,6 +20,7 @@ import (
 
 	"github.com/Aryagorjipour/surface/internal/connector"
 	"github.com/Aryagorjipour/surface/internal/shared"
+	"go.opentelemetry.io/otel"
 )
 
 // installTracer starts the shared exporter. Setup failure is logged and the
@@ -95,7 +96,11 @@ func run(args []string, lookup func(string) (string, bool), logger *slog.Logger,
 		logger.Info("redis connected")
 	}
 
-	h := connector.NewHandlers(store, cache, logger)
+	var requests connector.RequestLog
+	if cache != nil {
+		requests = cache
+	}
+	h := connector.NewHandlers(store, requests, logger, otel.GetTracerProvider())
 	h.SetBearer(secrets.ConnectorToken)
 	h.SetCensus(op.Census)
 	h.SetLimits(connector.NewLimits(op.Limits))
