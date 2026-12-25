@@ -48,7 +48,7 @@ The mailbox stays off unless `SURFACE_MAILBOX` is a positive duration on the con
 
 On the connector, a positive duration creates the SQLite table `mailbox` and mounts the mailbox routes. The columns are `id`, `slot`, `body`, and `expires_at`. A missing or empty duration leaves the mailbox off. The connector then drops the table and mounts nothing. A duration that is set and not positive is refused at startup.
 
-`slot` is the SHA-256 of the recipient public key. `body` is the sealed blob. The table has no column for a peer name or a public key. The blob header still contains a SHA-256 fingerprint of the sender public key and an ephemeral X25519 public key. The sender name and the line are inside the AES-GCM ciphertext.
+`slot` is the SHA-256 of the recipient public key. `body` is the sealed blob. The table has no column for a peer name or a public key. The blob format version is 2. The blob header still contains a SHA-256 fingerprint of the sender public key and an ephemeral X25519 public key. The sealing key mixes the ephemeral-recipient X25519 secret with the sender-recipient static X25519 secret, so a blob that only claims a sender fingerprint cannot open. The sender name and the line are inside the AES-GCM ciphertext. Version 1 blobs are rejected.
 
 `Leave` stages one line. The line is at most 1024 bytes.
 

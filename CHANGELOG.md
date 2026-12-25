@@ -64,6 +64,10 @@ First public release.
 
 ## [Unreleased]
 
+### Fixed
+
+- Mailbox drops authenticate the sender by mixing the sender-recipient X25519 shared secret into the sealing key. Format version 2 rejects version 1 blobs.
+
 v0.2.0 is the current tag.
 
 [Unreleased]: https://github.com/Aryagorjipour/surface/compare/v0.2.0...HEAD

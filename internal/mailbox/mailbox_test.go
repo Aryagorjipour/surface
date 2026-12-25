@@ -3,7 +3,13 @@ package mailbox
 import (
 	"bytes"
 	"context"
+	"crypto/aes"
+	"crypto/cipher"
+	"crypto/ecdh"
+	"crypto/rand"
+	"crypto/sha256"
 	"database/sql"
+	"encoding/binary"
 	"errors"
 	"io"
 	"net/http"
@@ -110,6 +116,142 @@ func TestSealRoundTrip(t *testing.T) {
 	if _, err := unseal(bob, Held{name: mustPeer(t, "ally"), key: alice.Public()}, id, ct); !errors.Is(err, ErrUnauth) {
 		t.Fatalf("name: %v", err)
 	}
+	if ct.raw[0] != versionByte {
+		t.Fatalf("version %d", ct.raw[0])
+	}
+}
+
+func TestSealAuthenticatesSender(t *testing.T) {
+	alice, err := newIdentity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	bob, err := newIdentity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	mallory, err := newIdentity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	from := mustPeer(t, "alice")
+	to := Held{name: mustPeer(t, "bob"), key: bob.Public()}
+	id := mustID(t)
+	ct, err := seal(alice, from, to, id, mustLine(t, "meet at the dock"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	opened, err := unseal(bob, Held{name: from, key: alice.Public()}, id, ct)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if opened.From.String() != "alice" || opened.Text != "meet at the dock" || opened.ID != id {
+		t.Fatalf("%+v", opened)
+	}
+
+	claimed := Held{name: from, key: alice.Public()}
+	forgedStatic, err := forgeMailbox(t, mallory, alice.Public(), bob.Public(), from, id, "forged line", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := unseal(bob, claimed, id, forgedStatic); !errors.Is(err, ErrUnauth) {
+		t.Fatalf("forged with attacker static key: %v", err)
+	}
+	forgedEph, err := forgeMailbox(t, Identity{}, alice.Public(), bob.Public(), from, id, "forged line", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := unseal(bob, claimed, id, forgedEph); !errors.Is(err, ErrUnauth) {
+		t.Fatalf("forged without sender private key: %v", err)
+	}
+	if _, err := unseal(bob, Held{name: from, key: mallory.Public()}, id, ct); !errors.Is(err, ErrUnauth) {
+		t.Fatalf("wrong sender key: %v", err)
+	}
+}
+
+func TestSealRejectsOldVersion(t *testing.T) {
+	alice, err := newIdentity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	bob, err := newIdentity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	from := mustPeer(t, "alice")
+	id := mustID(t)
+	ct, err := seal(alice, from, Held{name: mustPeer(t, "bob"), key: bob.Public()}, id, mustLine(t, "meet at the dock"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	held := Held{name: from, key: alice.Public()}
+	for _, old := range []byte{0, 1, 3} {
+		rewritten := Ciphertext{raw: append([]byte(nil), ct.raw...)}
+		rewritten.raw[0] = old
+		if _, err := unseal(bob, held, id, rewritten); !errors.Is(err, ErrUnauth) {
+			t.Fatalf("version %d: %v", old, err)
+		}
+		if _, ok := bodyFingerprint(rewritten); ok {
+			t.Fatalf("version %d fingerprint accepted", old)
+		}
+	}
+}
+
+// forgeMailbox builds a version-2 blob that claims claimedPub's fingerprint.
+// mixStatic uses forger's private key; otherwise the static secret is omitted.
+func forgeMailbox(t *testing.T, forger Identity, claimedPub, recipPub RecipientKey, from PeerName, id DropID, text string, mixStatic bool) (Ciphertext, error) {
+	t.Helper()
+	name := []byte(from.s)
+	plain := make([]byte, 2+len(name)+len(text))
+	binary.BigEndian.PutUint16(plain[:2], uint16(len(name)))
+	copy(plain[2:], name)
+	copy(plain[2+len(name):], text)
+
+	eph, err := ecdh.X25519().GenerateKey(rand.Reader)
+	if err != nil {
+		return Ciphertext{}, err
+	}
+	ephPub := eph.PublicKey().Bytes()
+	ephShared, err := eph.ECDH(recipPub.pub)
+	if err != nil {
+		return Ciphertext{}, err
+	}
+	defer clear(ephShared)
+	staticShared := make([]byte, pubLen)
+	if mixStatic {
+		staticShared, err = forger.priv.ECDH(recipPub.pub)
+		if err != nil {
+			return Ciphertext{}, err
+		}
+	}
+	defer clear(staticShared)
+	key, err := mailboxKey(ephShared, staticShared, ephPub, recipPub.pub.Bytes())
+	if err != nil {
+		return Ciphertext{}, err
+	}
+	defer clear(key)
+	block, err := aes.NewCipher(key)
+	if err != nil {
+		return Ciphertext{}, err
+	}
+	gcm, err := cipher.NewGCM(block)
+	if err != nil {
+		return Ciphertext{}, err
+	}
+	nonce := make([]byte, nonceLen)
+	if _, err := randRead(nonce); err != nil {
+		return Ciphertext{}, err
+	}
+	fp := sha256.Sum256(claimedPub.pub.Bytes())
+	aad := append(append([]byte{}, id.b[:]...), fp[:]...)
+	sealed := gcm.Seal(nil, nonce, plain, aad)
+	out := make([]byte, 0, headerLen+len(sealed))
+	out = append(out, versionByte)
+	out = append(out, fp[:]...)
+	out = append(out, ephPub...)
+	out = append(out, nonce...)
+	out = append(out, sealed...)
+	return Ciphertext{raw: out}, nil
 }
 
 func TestSealMaxPlain(t *testing.T) {
