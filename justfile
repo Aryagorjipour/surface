@@ -16,9 +16,8 @@ help:
     @echo '    Environment: dev.'
     @echo '    Directory: deployments/.'
     @echo '    Starts: docker compose up, using deployments/docker-compose.yml only.'
-    @echo '    That stack is the Connector, the cache, and the dev Vault.'
-    @echo '    The dev token, the dev encryption key, and the dev Vault root'
-    @echo '    token are for this local stack only.'
+    @echo '    That stack is the Connector and the cache.'
+    @echo '    The dev token and the dev encryption key are for this local stack only.'
     @echo '    This stack allows 240 requests per source per minute so two'
     @echo '    Surfaces on one machine can poll, connect, and accept.'
     @echo '    Refuses: a second compose file, and it does not start a client.'
@@ -26,15 +25,17 @@ help:
     @echo 'just server-stage'
     @echo '    Environment: stage.'
     @echo '    Directory: the repository root.'
-    @echo '    Requires: VAULT_ADDR and VAULT_TOKEN in the environment.'
-    @echo '    If either is missing, empty, or whitespace, the recipe exits'
-    @echo '    before a container starts and names the variable. It does not'
-    @echo '    print the value.'
+    @echo '    Requires: SURFACE_TURSO_URL, SURFACE_TURSO_TOKEN,'
+    @echo '    SURFACE_ENCRYPTION_KEY, and SURFACE_CONNECTOR_TOKEN, or the'
+    @echo '    matching *_FILE variables, in the environment.'
+    @echo '    If a required secret is missing, empty, or whitespace, the'
+    @echo '    recipe exits before a container starts and names the variable.'
+    @echo '    It does not print the value.'
     @echo '    Starts: the Connector image from deployments/Dockerfile.connector.'
     @echo '    Publishes TCP 8080 and TCP 8081. Punch listens on UDP :8081.'
     @echo '    This recipe does not publish that UDP port.'
-    @echo '    Does not start Vault dev mode. Does not use the local-stack token,'
-    @echo '    encryption key, or Vault root token. Does not create a git branch.'
+    @echo '    Does not use the local-stack token or encryption key. Does not'
+    @echo '    create a git branch.'
     @echo '    If server-dev already holds 8080 or 8081, this start fails and'
     @echo '    leaves that stack running.'
     @echo ''
@@ -55,15 +56,15 @@ help:
     @echo 'punch, relay, or these recipes change, update this guide, the README'
     @echo 'run section, and deployments/README.md in the same change.'
 
-# Start the local Connector, cache, and dev Vault.
+# Start the local Connector and cache.
 server-dev:
     cd "{{justfile_directory()}}/deployments" && docker compose up
 
-# Start the stage Connector. Requires VAULT_ADDR and VAULT_TOKEN.
+# Start the stage Connector. Requires the SURFACE_* connector secrets.
 server-stage:
     @just --quiet server-image stage
 
-# Start the production Connector. Requires VAULT_ADDR and VAULT_TOKEN.
+# Start the production Connector. Requires the SURFACE_* connector secrets.
 server-production:
     @just --quiet server-image production
 
@@ -85,20 +86,32 @@ server-image env:
     set -euo pipefail
     name="{{env}}"
     missing=0
-    addr="${VAULT_ADDR-}"
-    token="${VAULT_TOKEN-}"
-    addr="${addr#"${addr%%[![:space:]]*}"}"
-    addr="${addr%"${addr##*[![:space:]]}"}"
-    token="${token#"${token%%[![:space:]]*}"}"
-    token="${token%"${token##*[![:space:]]}"}"
-    if [ -z "$addr" ]; then
-        printf '%s: VAULT_ADDR is required\n' "$name" >&2
-        missing=1
-    fi
-    if [ -z "$token" ]; then
-        printf '%s: VAULT_TOKEN is required\n' "$name" >&2
-        missing=1
-    fi
+    trim() {
+        local value="$1"
+        value="${value#"${value%%[![:space:]]*}"}"
+        value="${value%"${value##*[![:space:]]}"}"
+        printf '%s' "$value"
+    }
+    require_secret() {
+        local var="$1"
+        local file_var="${var}_FILE"
+        local value file
+        value="$(trim "${!var-}")"
+        file="$(trim "${!file_var-}")"
+        if [ -n "$value" ] && [ -n "$file" ]; then
+            printf '%s: %s and %s cannot both be set\n' "$name" "$var" "$file_var" >&2
+            missing=1
+            return
+        fi
+        if [ -z "$value" ] && [ -z "$file" ]; then
+            printf '%s: %s is required\n' "$name" "$var" >&2
+            missing=1
+        fi
+    }
+    require_secret SURFACE_TURSO_URL
+    require_secret SURFACE_TURSO_TOKEN
+    require_secret SURFACE_ENCRYPTION_KEY
+    require_secret SURFACE_CONNECTOR_TOKEN
     if [ "$missing" -ne 0 ]; then
         exit 1
     fi
@@ -106,7 +119,17 @@ server-image env:
     docker build -f "$root/deployments/Dockerfile.connector" -t "surface-connector:$name" "$root"
     docker run --rm --name "surface-connector-$name" \
         -p 8080:8080 -p 8081:8081 \
-        -e VAULT_ADDR \
-        -e VAULT_TOKEN \
+        -e SURFACE_TURSO_URL \
+        -e SURFACE_TURSO_URL_FILE \
+        -e SURFACE_TURSO_TOKEN \
+        -e SURFACE_TURSO_TOKEN_FILE \
+        -e SURFACE_ENCRYPTION_KEY \
+        -e SURFACE_ENCRYPTION_KEY_FILE \
+        -e SURFACE_CONNECTOR_TOKEN \
+        -e SURFACE_CONNECTOR_TOKEN_FILE \
+        -e SURFACE_REDIS_ADDR \
+        -e SURFACE_REDIS_ADDR_FILE \
+        -e SURFACE_REDIS_PASSWORD \
+        -e SURFACE_REDIS_PASSWORD_FILE \
         -e SURFACE_PUNCH_ADDR=:8081 \
         "surface-connector:$name"

@@ -132,7 +132,6 @@ func TestConnectorHelp(t *testing.T) {
 		"--max-id-chars", "64",
 		"--max-body-bytes", "8192",
 		"--cache-addr",
-		"--secret-store-addr",
 		"--trace-endpoint",
 		"--config",
 	} {

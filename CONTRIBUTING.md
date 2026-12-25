@@ -14,7 +14,7 @@ release build, govulncheck, and lint.
 
 ## Local checks
 
-Run these from the repository root. CI uses Go 1.27.4 from `go.mod`.
+Run these from the repository root. CI uses Go 1.27.5 from `go.mod`.
 
 ```sh
 go vet ./...

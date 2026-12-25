@@ -66,11 +66,7 @@ func run(args []string, lookup func(string) (string, bool), logger *slog.Logger,
 			}
 		}()
 	}
-	vaultAddr := ""
-	if op.SecretStoreSet {
-		vaultAddr = op.SecretStoreAddr
-	}
-	secrets, err := connector.Load(ctx, vaultAddr)
+	secrets, err := connector.Load(lookup)
 	if err != nil {
 		logger.Error("failed to load secrets", "err", err)
 		os.Exit(1)

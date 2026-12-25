@@ -2,59 +2,170 @@ package connector
 
 import (
 	"encoding/base64"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
 
-func TestRequireString(t *testing.T) {
-	data := map[string]interface{}{
-		"ok":    "value",
-		"empty": "",
-	}
-
-	if _, err := requireString(data, "missing"); err == nil {
-		t.Error("expected error for missing key")
-	}
-	if _, err := requireString(data, "empty"); err == nil {
-		t.Error("expected error for empty value")
-	}
-	v, err := requireString(data, "ok")
-	if err != nil || v != "value" {
-		t.Errorf("got %q, %v", v, err)
-	}
-}
-
-func TestSecretsRejectMissingConnectorToken(t *testing.T) {
+func TestLoadFromEnv(t *testing.T) {
 	key := base64.StdEncoding.EncodeToString(make([]byte, 32))
-	const tursoToken = "turso-token-sentinel"
-	base := map[string]any{
-		"turso_url":      "libsql://example",
-		"turso_token":    tursoToken,
-		"encryption_key": key,
-	}
-	_, err := secretsFromMap(base)
-	if err == nil || !strings.Contains(err.Error(), "connector_token") || strings.Contains(err.Error(), tursoToken) || strings.Contains(err.Error(), key) {
-		t.Fatalf("missing token: %v", err)
-	}
-	empty := map[string]any{}
-	for k, v := range base {
-		empty[k] = v
-	}
-	empty["connector_token"] = ""
-	_, err = secretsFromMap(empty)
-	if err == nil || !strings.Contains(err.Error(), "connector_token") || strings.Contains(err.Error(), tursoToken) || strings.Contains(err.Error(), key) {
-		t.Fatalf("empty token: %v", err)
-	}
-	full := map[string]any{}
-	for k, v := range base {
-		full[k] = v
-	}
-	full["connector_token"] = "deploy-credential"
-	got, err := secretsFromMap(full)
+	env := requiredSecrets(key)
+	env["SURFACE_REDIS_ADDR"] = "cache:6379"
+	env["SURFACE_REDIS_PASSWORD"] = "redis-secret"
+	got, err := Load(mapLookup(env))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got.ConnectorToken != "deploy-credential" || got.TursoURL == "" || got.TursoToken != tursoToken || len(got.EncryptionKey) != 32 {
+	if got.TursoURL != "libsql://example" || got.TursoToken != "turso-token-sentinel" {
+		t.Fatalf("turso %+v", got)
+	}
+	if got.ConnectorToken != "deploy-credential" || len(got.EncryptionKey) != 32 {
 		t.Fatalf("parsed %+v", got)
+	}
+	if got.RedisAddr != "cache:6379" || got.RedisPassword != "redis-secret" {
+		t.Fatalf("redis %+v", got)
+	}
+}
+
+func TestLoadFromFileVariants(t *testing.T) {
+	key := base64.StdEncoding.EncodeToString(make([]byte, 32))
+	dir := t.TempDir()
+	env := map[string]string{}
+	for name, value := range requiredSecrets(key) {
+		path := filepath.Join(dir, name)
+		if err := os.WriteFile(path, []byte("  "+value+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		env[name+"_FILE"] = "  " + path + "  "
+	}
+	got, err := Load(mapLookup(env))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.TursoURL != "libsql://example" || got.TursoToken != "turso-token-sentinel" || got.ConnectorToken != "deploy-credential" || len(got.EncryptionKey) != 32 {
+		t.Fatalf("parsed %+v", got)
+	}
+	if got.RedisAddr != "" || got.RedisPassword != "" {
+		t.Fatalf("optional redis %+v", got)
+	}
+}
+
+func TestLoadMissingRequiredSecrets(t *testing.T) {
+	key := base64.StdEncoding.EncodeToString(make([]byte, 32))
+	const tursoToken = "turso-token-sentinel"
+	for _, missing := range []string{
+		"SURFACE_TURSO_URL",
+		"SURFACE_TURSO_TOKEN",
+		"SURFACE_ENCRYPTION_KEY",
+		"SURFACE_CONNECTOR_TOKEN",
+	} {
+		env := requiredSecrets(key)
+		delete(env, missing)
+		_, err := Load(mapLookup(env))
+		if err == nil || !strings.Contains(err.Error(), missing) {
+			t.Fatalf("%s: %v", missing, err)
+		}
+		if strings.Contains(err.Error(), tursoToken) || strings.Contains(err.Error(), key) || strings.Contains(err.Error(), "deploy-credential") {
+			t.Fatalf("%s leaked a secret: %v", missing, err)
+		}
+	}
+
+	env := requiredSecrets(key)
+	env["SURFACE_CONNECTOR_TOKEN"] = "  "
+	_, err := Load(mapLookup(env))
+	if err == nil || !strings.Contains(err.Error(), "SURFACE_CONNECTOR_TOKEN") || strings.Contains(err.Error(), tursoToken) {
+		t.Fatalf("empty token: %v", err)
+	}
+}
+
+func TestLoadFileTursoStillRequiresToken(t *testing.T) {
+	key := base64.StdEncoding.EncodeToString(make([]byte, 32))
+	env := requiredSecrets(key)
+	env["SURFACE_TURSO_URL"] = "file:/tmp/surface.db"
+	delete(env, "SURFACE_TURSO_TOKEN")
+	_, err := Load(mapLookup(env))
+	if err == nil || !strings.Contains(err.Error(), "SURFACE_TURSO_TOKEN") {
+		t.Fatalf("file db without token: %v", err)
+	}
+}
+
+func TestLoadRejectsInvalidEncryptionKey(t *testing.T) {
+	key := base64.StdEncoding.EncodeToString(make([]byte, 32))
+	env := requiredSecrets(key)
+	env["SURFACE_ENCRYPTION_KEY"] = "not-a-32-byte-key"
+	_, err := Load(mapLookup(env))
+	if err == nil || !strings.Contains(err.Error(), "SURFACE_ENCRYPTION_KEY") || strings.Contains(err.Error(), "not-a-32-byte-key") {
+		t.Fatalf("bad key: %v", err)
+	}
+
+	env["SURFACE_ENCRYPTION_KEY"] = base64.StdEncoding.EncodeToString([]byte("short"))
+	_, err = Load(mapLookup(env))
+	if err == nil || !strings.Contains(err.Error(), "SURFACE_ENCRYPTION_KEY") {
+		t.Fatalf("short key: %v", err)
+	}
+}
+
+func TestLoadSecretConflictsAndFileErrors(t *testing.T) {
+	key := base64.StdEncoding.EncodeToString(make([]byte, 32))
+	dir := t.TempDir()
+	path := filepath.Join(dir, "token")
+	if err := os.WriteFile(path, []byte("from-file\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	env := requiredSecrets(key)
+	env["SURFACE_CONNECTOR_TOKEN_FILE"] = path
+	_, err := Load(mapLookup(env))
+	if err == nil || !strings.Contains(err.Error(), "SURFACE_CONNECTOR_TOKEN") || !strings.Contains(err.Error(), "SURFACE_CONNECTOR_TOKEN_FILE") {
+		t.Fatalf("conflict: %v", err)
+	}
+	if strings.Contains(err.Error(), "deploy-credential") || strings.Contains(err.Error(), "from-file") {
+		t.Fatalf("conflict leaked a secret: %v", err)
+	}
+
+	env = requiredSecrets(key)
+	delete(env, "SURFACE_CONNECTOR_TOKEN")
+	env["SURFACE_CONNECTOR_TOKEN_FILE"] = filepath.Join(dir, "missing")
+	_, err = Load(mapLookup(env))
+	if err == nil || !strings.Contains(err.Error(), "SURFACE_CONNECTOR_TOKEN_FILE") {
+		t.Fatalf("missing file: %v", err)
+	}
+
+	empty := filepath.Join(dir, "empty")
+	if err := os.WriteFile(empty, []byte(" \n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	env["SURFACE_CONNECTOR_TOKEN_FILE"] = empty
+	_, err = Load(mapLookup(env))
+	if err == nil || !strings.Contains(err.Error(), "SURFACE_CONNECTOR_TOKEN") {
+		t.Fatalf("empty file: %v", err)
+	}
+
+	env = requiredSecrets(key)
+	env["SURFACE_CONNECTOR_TOKEN"] = ""
+	env["SURFACE_CONNECTOR_TOKEN_FILE"] = path
+	got, err := Load(mapLookup(env))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.ConnectorToken != "from-file" {
+		t.Fatalf("empty env should use file, got %q", got.ConnectorToken)
+	}
+}
+
+func requiredSecrets(key string) map[string]string {
+	return map[string]string{
+		"SURFACE_TURSO_URL":       "libsql://example",
+		"SURFACE_TURSO_TOKEN":     "turso-token-sentinel",
+		"SURFACE_ENCRYPTION_KEY":  key,
+		"SURFACE_CONNECTOR_TOKEN": "deploy-credential",
+	}
+}
+
+func mapLookup(env map[string]string) func(string) (string, bool) {
+	return func(name string) (string, bool) {
+		v, ok := env[name]
+		return v, ok
 	}
 }
