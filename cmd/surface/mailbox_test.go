@@ -208,7 +208,7 @@ func TestHeartbeatCollectsWhenOpen(t *testing.T) {
 	}))
 	defer srv.Close()
 	a := &app{
-		base: srv.URL, myKey: "alice", token: "tok", ctx: context.Background(), presence: "available",
+		base: srv.URL, myKey: "alice", token: "tok", ctx: context.Background(), presence: "available", pinsRoot: t.TempDir(),
 	}
 	if err := a.heartbeatOnce(); err != nil {
 		t.Fatal(err)

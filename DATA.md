@@ -90,6 +90,14 @@ If `SURFACE_IDENTITY_SEED` is set to a non-blank value, it must be base64 of 32 
 
 If the variable is unset or blank, `surface` uses `surface-identity/<my-key>`. A missing file is created with 32 random bytes, mode 0600. The directory mode is 0700. The key argument must be one path segment.
 
+## Peer pins
+
+`surface` keeps `surface-peers/<my-key>/pins.json` in its working directory. The file mode is 0600. The directory mode is 0700. The connector does not read this file.
+
+The file stores pinned peer public keys and local display labels. Peers are identified by the unpadded base64url public key. Labels stay local to the client.
+
+The first time a peer key or local label is seen, `surface` records that public key. A later lookup, connect, accept, or label bind that presents a different identity key does not overwrite the pin. The client prints both fingerprints and waits for `trust`. `fingerprint` prints a short grouped hash of a public key.
+
 ## Connector token
 
 The connector reads secrets from the environment at startup.

@@ -86,7 +86,16 @@ func (a *app) acceptRequest(id string) error {
 		a.println("accept error:", err)
 		return err
 	}
-	pub, err := session.ParsePublic(a.peerPublic(id))
+	from := a.callerFor(id)
+	ident := a.peerPublic(id)
+	if ident == "" {
+		ident = from
+	}
+	if err := a.checkPeerPin(from, ident); err != nil {
+		a.println("accept error:", err)
+		return err
+	}
+	pub, err := session.ParsePublic(ident)
 	if err != nil {
 		a.println("accept error:", err)
 		return err
@@ -100,8 +109,7 @@ func (a *app) acceptRequest(id string) error {
 		a.println("accept error:", err)
 		return err
 	}
-	from := a.callerFor(id)
-	callerID := a.peerPublic(id)
+	callerID := ident
 	targetID := session.PublicText(a.identity.PublicKey())
 	a.saveHandshakeIDs(id, callerID, targetID)
 	a.gate.remember(id, from, a.peerKey(), callerID, targetID, key)

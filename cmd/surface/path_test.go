@@ -437,6 +437,7 @@ func startPathSurface(t *testing.T, base, token, key, punch, relay, bind string)
 		relayAddr:    relay,
 		out:          buf,
 		maxChats:     4,
+		pinsRoot:     t.TempDir(),
 	}
 	a.initRegistry()
 	a.gate.readable = a.requestReadable

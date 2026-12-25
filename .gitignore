@@ -36,6 +36,7 @@ go.work.sum
 data/
 surface-identity/
 surface-limits/
+surface-peers/
 *.enc
 .env
 bin/

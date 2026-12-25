@@ -66,6 +66,7 @@ First public release.
 
 ### Added
 
+- `surface` pins peer identity keys on first use in `surface-peers/<my-key>/pins.json`. A changed key for a known label or peer prints both fingerprints and keeps the old pin until `trust`. `fingerprint` shows the short hash, and `label` stores a local display name.
 - User routes require a short-lived per-identity session token. Pending lists, connect, accept, reject, request status, punch, lookup, and mailbox calls are limited to the matching identity or request parties.
 - `SURFACE_CONNECTOR_TOKEN` is an optional network-join token. When it is unset, the connector runs as an open public network and still requires per-identity session tokens.
 - Public-network rate-limit defaults remain 60 requests per source host and 60 requests per identity key in a 60 second window, including auth, registration, lookup, and punch.
