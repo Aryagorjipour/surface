@@ -79,21 +79,27 @@ listens for punch on UDP `:8081`. They refuse the local-stack token,
 Turso token, Redis password, and encryption key before a container
 starts. They do not create a `staging` or `production` git branch.
 
-Each recipe reads `SURFACE_TURSO_URL`, `SURFACE_TURSO_TOKEN`,
-`SURFACE_ENCRYPTION_KEY`, and `SURFACE_CONNECTOR_TOKEN` from the
-environment. Each of those names may instead be set as `NAME_FILE`,
-whose value is a path the Connector can read. `SURFACE_REDIS_ADDR` and
-`SURFACE_REDIS_PASSWORD` are optional and use the same `_FILE` form.
+Each recipe reads `SURFACE_TURSO_URL`, `SURFACE_TURSO_TOKEN`, and
+`SURFACE_ENCRYPTION_KEY` from the environment. Each of those names may
+instead be set as `NAME_FILE`, whose value is a path the Connector can
+read. `SURFACE_CONNECTOR_TOKEN` is an optional network-join token.
+`SURFACE_REDIS_ADDR` and `SURFACE_REDIS_PASSWORD` are optional and use
+the same `_FILE` form.
 
 If a required variable is missing, empty, or whitespace, the recipe
 exits non-zero before a container starts. The message names the
 variable and does not print the value.
 
-If `SURFACE_CONNECTOR_TOKEN` is `dev`, `SURFACE_TURSO_TOKEN` is `dev`,
-`SURFACE_REDIS_PASSWORD` is `dev-redis`, or `SURFACE_ENCRYPTION_KEY` is
-the local-stack key, the recipe exits non-zero before a container
-starts. The message names the variable and does not print the value.
-The same check applies to a `*_FILE` value.
+If `SURFACE_CONNECTOR_TOKEN` is set to `dev`, `SURFACE_TURSO_TOKEN` is
+`dev`, `SURFACE_REDIS_PASSWORD` is `dev-redis`, or
+`SURFACE_ENCRYPTION_KEY` is the local-stack key, the recipe exits
+non-zero before a container starts. The message names the variable and
+does not print the value. The same check applies to a `*_FILE` value.
+An omitted join token leaves the connector in open public mode.
+
+The public-network rate-limit defaults are 60 requests per source host
+and 60 requests per identity key in a 60 second window. Those limits
+cover auth, registration, lookup, and punch.
 
 ```sh
 export SURFACE_TURSO_URL=libsql://example
@@ -124,10 +130,11 @@ Set these required variables:
 - `SURFACE_TURSO_URL`
 - `SURFACE_TURSO_TOKEN`
 - `SURFACE_ENCRYPTION_KEY` as base64 of 32 bytes
-- `SURFACE_CONNECTOR_TOKEN`
 
 Each of those names also accepts a `_FILE` variant. `SURFACE_TURSO_TOKEN`
 is required even when the URL is a `file:` database.
+`SURFACE_CONNECTOR_TOKEN` is an optional join token. Leave it unset for
+an open public network.
 
 `SURFACE_REDIS_ADDR` and `SURFACE_REDIS_PASSWORD` are optional. Leave
 `SURFACE_REDIS_ADDR` empty, or set it to `redis:6379`, to leave Redis
@@ -141,7 +148,7 @@ describes. Then run `just server-production`. `just server-stage` uses
 the same Dockerfile, ports, and flags.
 
 The recipe builds `deployments/Dockerfile.connector`. The build stage
-uses `golang:1.27.5-alpine`. The recipe requires the four
+uses `golang:1.27.5-alpine`. The recipe requires the three
 `SURFACE_*` secrets above. It sets `SURFACE_PUNCH_ADDR=:8081`. It
 publishes 8080 and 8081 with
 `-p 8080:8080 -p 8081:8081/udp`.
@@ -196,7 +203,7 @@ The listen address is the address the other peer dials. Use
 default when you omit the listen address. A person on another machine
 needs an address that machine can reach.
 
-`SURFACE_CONNECTOR_TOKEN` is required.
+`SURFACE_CONNECTOR_TOKEN` is required only when the operator set a join token.
 
 After the program starts, use the commands in the dev client section.
 A terminal opens the keyboard UI. A pipe keeps the line commands.

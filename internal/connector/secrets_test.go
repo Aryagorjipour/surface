@@ -58,7 +58,6 @@ func TestLoadMissingRequiredSecrets(t *testing.T) {
 		"SURFACE_TURSO_URL",
 		"SURFACE_TURSO_TOKEN",
 		"SURFACE_ENCRYPTION_KEY",
-		"SURFACE_CONNECTOR_TOKEN",
 	} {
 		env := requiredSecrets(key)
 		delete(env, missing)
@@ -72,10 +71,22 @@ func TestLoadMissingRequiredSecrets(t *testing.T) {
 	}
 
 	env := requiredSecrets(key)
+	delete(env, "SURFACE_CONNECTOR_TOKEN")
+	got, err := Load(mapLookup(env))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.ConnectorToken != "" {
+		t.Fatalf("omitted join token: %q", got.ConnectorToken)
+	}
+
 	env["SURFACE_CONNECTOR_TOKEN"] = "  "
-	_, err := Load(mapLookup(env))
-	if err == nil || !strings.Contains(err.Error(), "SURFACE_CONNECTOR_TOKEN") || strings.Contains(err.Error(), tursoToken) {
-		t.Fatalf("empty token: %v", err)
+	got, err = Load(mapLookup(env))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.ConnectorToken != "" {
+		t.Fatalf("blank join token: %q", got.ConnectorToken)
 	}
 }
 
@@ -137,15 +148,18 @@ func TestLoadSecretConflictsAndFileErrors(t *testing.T) {
 		t.Fatal(err)
 	}
 	env["SURFACE_CONNECTOR_TOKEN_FILE"] = empty
-	_, err = Load(mapLookup(env))
-	if err == nil || !strings.Contains(err.Error(), "SURFACE_CONNECTOR_TOKEN") {
-		t.Fatalf("empty file: %v", err)
+	got, err := Load(mapLookup(env))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.ConnectorToken != "" {
+		t.Fatalf("empty join token file: %q", got.ConnectorToken)
 	}
 
 	env = requiredSecrets(key)
 	env["SURFACE_CONNECTOR_TOKEN"] = ""
 	env["SURFACE_CONNECTOR_TOKEN_FILE"] = path
-	got, err := Load(mapLookup(env))
+	got, err = Load(mapLookup(env))
 	if err != nil {
 		t.Fatal(err)
 	}

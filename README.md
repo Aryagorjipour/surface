@@ -10,7 +10,7 @@ The release is [v0.2.0](https://github.com/Aryagorjipour/surface/releases/tag/v0
 
 Two people can chat in a terminal after the connector introduces them. One `surface` can keep several direct chats open. The limit commands are in [CHANGELOG.md](CHANGELOG.md). Punch and the relay are optional. The mailbox stays off unless `SURFACE_MAILBOX` is a positive duration on the connector and on `surface`.
 
-Every caller uses one shared token. The connector does not keep user accounts. This repository does not publish a connector address. You get the URL and the token from the operator.
+Each caller proves possession of its identity key and uses a short-lived session token. The connector may also require an optional network-join token. This repository does not publish a connector address. You get the URL, and the join token when one is set, from the operator.
 
 The connector speaks cleartext unless `--tls-cert` and `--tls-key` are both set. A non-loopback listen without those flags is refused unless `--insecure` or `SURFACE_INSECURE` is set. Loopback listens stay available for local dev. A direct socket uses `ws` unless you set `--direct-cert` and `--direct-key`. With both set, the socket uses `wss`. The same non-loopback rule applies to that listen address. Do not put a cleartext connector on a public address. The network can read peer addresses, peer keys, and the connector token.
 

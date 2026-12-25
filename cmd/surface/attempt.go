@@ -295,7 +295,12 @@ func (a *app) postDone(id string) {
 	if err != nil {
 		return
 	}
-	req.Header.Set("Authorization", "Bearer "+a.token)
+	if a.token != "" {
+		req.Header.Set("Authorization", "Bearer "+a.token)
+	}
+	if session, err := a.ensureSession(); err == nil && session != "" {
+		req.Header.Set("X-Surface-Session", session)
+	}
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
@@ -310,7 +315,12 @@ func (a *app) postTicket(ctx context.Context, id, ticket string) string {
 	if err != nil {
 		return ""
 	}
-	req.Header.Set("Authorization", "Bearer "+a.token)
+	if a.token != "" {
+		req.Header.Set("Authorization", "Bearer "+a.token)
+	}
+	if session, err := a.ensureSession(); err == nil && session != "" {
+		req.Header.Set("X-Surface-Session", session)
+	}
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {

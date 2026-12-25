@@ -14,7 +14,7 @@ Prune deletes a row whose `last_seen` is strictly older than now minus the silen
 
 The connector process can read every column. Anyone who can read the database file can read the plaintext columns. Reading `address` also needs `encryption_key`.
 
-A caller with the connector token can look up a peer. The response includes `key`, `address`, `state`, and `identity`.
+A caller with a valid per-identity session token can look up a peer. When a join token is configured, that token is also required. The response includes `key`, `address`, `state`, and `identity`.
 
 `turso_url` accepts a local libSQL `file:` URL or a hosted libSQL URL. A Turso cloud account is not required. The dev stack uses `file:/app/data/surface.db`.
 
@@ -42,7 +42,7 @@ The TTL is the request lifetime. The default is 10 minutes.
 
 `byID` keeps those same request fields for the request lifetime. `byToKey` keeps the ids for each target. A restart drops this memory. With Redis off, the memory is the only copy of a pending request.
 
-The rate limiter also keeps request times in the process. The default allowance is 60 requests per source host in a 60 second window. The dev compose file sets `SURFACE_SOURCE_ALLOWANCE` to 240.
+The rate limiter also keeps request times in the process. Redis is not required for these limits. The public-network defaults are 60 requests per source host and 60 requests per identity key in a 60 second window. Those allowances cover `POST /auth/challenge`, `POST /auth/verify`, `POST /peers`, `GET /peers/{key}`, punch HTTP routes, and UDP punch ticket observations. The dev compose file sets `SURFACE_SOURCE_ALLOWANCE` to 240.
 
 Proof-of-possession challenges stay in process memory. Each challenge holds an id, a nonce, the client public key, and an ephemeral X25519 private key. A challenge is single-use and expires after 60 seconds. The map holds at most 4096 live challenges. A restart drops every challenge.
 
@@ -60,7 +60,7 @@ On the connector, a positive duration creates the SQLite table `mailbox` and mou
 
 `expires_at` is the stage time plus the connector duration. A maintenance pass deletes the row once `expires_at` has passed. The default pass interval is 1 second.
 
-A caller with the connector token can read the stored blob. Opening the line needs the recipient mailbox private key and the sender public key in that client's mailbox book.
+A caller with a valid session token can reach the mailbox routes. The recipient mailbox public key must match the slot to fetch or acknowledge a drop. The sender mailbox public key must match the blob fingerprint when posting. Opening the line needs the recipient mailbox private key and the sender public key in that client's mailbox book.
 
 ## Mailbox files on the surface machine
 
@@ -74,7 +74,7 @@ This mailbox key is separate from the chat identity in the Identity seed section
 
 Census is off unless you set `--census` or a true `SURFACE_CENSUS` value. True values are `1`, `true`, and `t`, in any letter case. `0`, `false`, `f`, and a blank value stay off. Any other value is refused at startup.
 
-`GET /operator/peers` and `GET /operator/pending` go through the bearer check. A missing or wrong token is rejected before the census setting is consulted. With a valid token, census off returns 404. With a valid token, census on returns a JSON count. The responses do not list peers.
+`GET /operator/peers` and `GET /operator/pending` require the join token. A missing or wrong token is rejected before the census setting is consulted. When no join token is configured, those operator routes stay unauthorized. With a valid token, census off returns 404. With a valid token, census on returns a JSON count. The responses do not list peers.
 
 ## Chat limit file
 
@@ -94,15 +94,15 @@ If the variable is unset or blank, `surface` uses `surface-identity/<my-key>`. A
 
 The connector reads secrets from the environment at startup.
 
-The required variables are `SURFACE_TURSO_URL`, `SURFACE_TURSO_TOKEN`, `SURFACE_ENCRYPTION_KEY`, and `SURFACE_CONNECTOR_TOKEN`. `SURFACE_ENCRYPTION_KEY` is base64 of 32 bytes. `SURFACE_TURSO_TOKEN` is required even when `SURFACE_TURSO_URL` is a `file:` database. The optional variables are `SURFACE_REDIS_ADDR` and `SURFACE_REDIS_PASSWORD`. Each of these names also accepts a `_FILE` variant whose value is a path; the file contents are trimmed.
+The required variables are `SURFACE_TURSO_URL`, `SURFACE_TURSO_TOKEN`, and `SURFACE_ENCRYPTION_KEY`. `SURFACE_ENCRYPTION_KEY` is base64 of 32 bytes. `SURFACE_TURSO_TOKEN` is required even when `SURFACE_TURSO_URL` is a `file:` database. The optional variables are `SURFACE_CONNECTOR_TOKEN`, `SURFACE_REDIS_ADDR`, and `SURFACE_REDIS_PASSWORD`. Each of these names also accepts a `_FILE` variant whose value is a path; the file contents are trimmed.
 
 A missing required secret fails startup. The error names the variable and does not print the value.
 
-`surface` requires `SURFACE_CONNECTOR_TOKEN`. It sends that value as `Authorization: Bearer`. Every route except `GET /health` requires a match. `GET /health` returns a body that starts with `ok` and does not check the token.
+`SURFACE_CONNECTOR_TOKEN` is an optional network-join token. When it is set, `surface` sends that value as `Authorization: Bearer`, and every route except `GET /health` requires a match. When it is unset or empty, the connector runs as an open public network and does not require a join token. `GET /health` returns a body that starts with `ok` and does not check the token.
 
-The token is shared. It is not a separate account per person. Every route except `GET /health` still requires that bearer.
+User actions still require a short-lived per-identity session token in `X-Surface-Session`. The client obtains that token from `POST /auth/challenge` and `POST /auth/verify`. The verify proof is an HMAC under a key derived from X25519 of the client identity and the server ephemeral key. A missing, wrong, replayed, or expired proof is `403 Forbidden` and does not change the peer row. Only the holder of key `K` can create or update `K`.
 
-`POST /peers` also requires a session token for the same public key. The client obtains that token from `POST /auth/challenge` and `POST /auth/verify`. The verify proof is an HMAC under a key derived from X25519 of the client identity and the server ephemeral key. A missing, wrong, replayed, or expired proof is `403 Forbidden` and does not change the peer row. Only the holder of key `K` can create or update `K`.
+`GET /pending` lists requests only for the session identity. `POST /connect` requires the caller key to match that identity. Only the request target may accept or reject. `GET /requests/{id}` and punch routes are limited to the two request parties. A different identity receives `403 Forbidden`.
 
 The connector does not register or resolve unique display names. A client may keep a local label. Peers are reached by public key.
 

@@ -18,7 +18,7 @@ func TestSameDisplayLabelRegistersDistinctPublicKeys(t *testing.T) {
 		t.Fatalf("keys %s %s", first.app.peerKey(), second.app.peerKey())
 	}
 	for _, key := range []string{first.app.peerKey(), second.app.peerKey()} {
-		body := getPath(t, base, "dev", "/peers/"+key)
+		body := getPath(t, first.app, "/peers/"+key)
 		var peer struct {
 			Key      string `json:"key"`
 			Identity string `json:"identity"`

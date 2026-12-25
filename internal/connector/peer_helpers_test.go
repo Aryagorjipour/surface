@@ -223,6 +223,14 @@ func mintTestSession(mux *http.ServeMux, key string) string {
 	if h == nil {
 		return ""
 	}
+	if key == "" {
+		key = testPeerKey("lookup-caller")
+	} else if !session.ValidPublic(key) {
+		key = testPeerKey(key)
+	}
+	if !session.ValidPublic(key) {
+		key = testPeerKey("lookup-caller")
+	}
 	h.ensureAuth()
 	return issueSessionToken(h.sessionSecret, key, h.clock().Add(sessionTTL))
 }

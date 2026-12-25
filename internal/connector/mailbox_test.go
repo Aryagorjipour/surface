@@ -3,6 +3,8 @@ package connector
 import (
 	"bytes"
 	"context"
+	"crypto/ecdh"
+	"crypto/rand"
 	"database/sql"
 	"encoding/base64"
 	"encoding/json"
@@ -18,6 +20,7 @@ import (
 	"time"
 
 	"github.com/Aryagorjipour/surface/internal/mailbox"
+	"github.com/Aryagorjipour/surface/internal/session"
 )
 
 func TestMailboxUnset(t *testing.T) {
@@ -87,6 +90,8 @@ func TestMailboxRoundTrip(t *testing.T) {
 		t.Fatal(err)
 	}
 	req.Header.Set("Authorization", "Bearer "+testBearer)
+	req.Header.Set(SessionHeader, mailboxChatSession(t, srv.URL))
+	req.Header.Set(MailboxKeyHeader, bob.Public().String())
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
 		t.Fatal(err)
@@ -277,18 +282,28 @@ func TestMailboxStageReplayAndDelete(t *testing.T) {
 	if bare.Code != http.StatusUnauthorized {
 		t.Fatalf("bearer %d", bare.Code)
 	}
-	bad := callMux(mux, http.MethodPut, "/mailbox/"+strings.Repeat("ab", 16), `{"slot":"nope","body":"@@"}`, "")
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+	alice := openTestBox(t, filepath.Join(t.TempDir(), "alice"), "alice", srv.URL)
+	bob := openTestBox(t, filepath.Join(t.TempDir(), "bob"), "bob", srv.URL)
+	if err := alice.Hold("bob", bob.Public().String()); err != nil {
+		t.Fatal(err)
+	}
+	bad := callMuxMailbox(mux, http.MethodPut, "/mailbox/"+strings.Repeat("ab", 16), `{"slot":"nope","body":"@@"}`, alice.Public().String())
 	if bad.Code != http.StatusBadRequest {
 		t.Fatalf("bad body %d", bad.Code)
 	}
-	id := strings.Repeat("cd", 16)
-	slot := strings.Repeat("ef", 32)
-	raw := bytes.Repeat([]byte{7}, 80)
-	payload := `{"slot":"` + slot + `","body":"` + base64.StdEncoding.EncodeToString(raw) + `"}`
-	first := callMux(mux, http.MethodPut, "/mailbox/"+id, payload, "")
-	if first.Code != http.StatusOK {
-		t.Fatalf("stage %d %s", first.Code, first.Body.String())
+	drop, err := alice.Leave(ctx, "bob", "stage-once")
+	if err != nil {
+		t.Fatal(err)
 	}
+	id := drop.String()
+	var slot string
+	var raw []byte
+	if err := store.db.QueryRowContext(ctx, `SELECT slot, body FROM mailbox WHERE id = ?`, id).Scan(&slot, &raw); err != nil {
+		t.Fatal(err)
+	}
+	payload := `{"slot":"` + slot + `","body":"` + base64.StdEncoding.EncodeToString(raw) + `"}`
 	var exp int64
 	if err := store.db.QueryRowContext(ctx, `SELECT expires_at FROM mailbox WHERE id = ?`, id).Scan(&exp); err != nil {
 		t.Fatal(err)
@@ -297,7 +312,7 @@ func TestMailboxStageReplayAndDelete(t *testing.T) {
 		t.Fatalf("expires %d", exp)
 	}
 	now = now.Add(5 * time.Hour)
-	second := callMux(mux, http.MethodPut, "/mailbox/"+id, payload, "")
+	second := callMuxMailbox(mux, http.MethodPut, "/mailbox/"+id, payload, alice.Public().String())
 	if second.Code != http.StatusOK {
 		t.Fatalf("replay %d", second.Code)
 	}
@@ -310,17 +325,17 @@ func TestMailboxStageReplayAndDelete(t *testing.T) {
 		t.Fatalf("replay rows %d expires %d", n, exp2)
 	}
 	other := append([]byte(nil), raw...)
-	other[0] ^= 0xff
+	other[len(other)-1] ^= 0xff
 	changed := `{"slot":"` + slot + `","body":"` + base64.StdEncoding.EncodeToString(other) + `"}`
-	conflict := callMux(mux, http.MethodPut, "/mailbox/"+id, changed, "")
+	conflict := callMuxMailbox(mux, http.MethodPut, "/mailbox/"+id, changed, alice.Public().String())
 	if conflict.Code != http.StatusConflict {
 		t.Fatalf("conflict %d", conflict.Code)
 	}
-	missing := callMux(mux, http.MethodDelete, "/mailbox/"+strings.Repeat("12", 16), "", "")
+	missing := callMuxMailbox(mux, http.MethodDelete, "/mailbox/"+strings.Repeat("12", 16), "", bob.Public().String())
 	if missing.Code != http.StatusOK {
 		t.Fatalf("delete missing %d", missing.Code)
 	}
-	gone := callMux(mux, http.MethodDelete, "/mailbox/"+id, "", "")
+	gone := callMuxMailbox(mux, http.MethodDelete, "/mailbox/"+id, "", bob.Public().String())
 	if gone.Code != http.StatusOK {
 		t.Fatalf("delete %d", gone.Code)
 	}
@@ -379,6 +394,7 @@ func TestMailboxExpireBeforeCollect(t *testing.T) {
 	if mailboxCount(t, store) != 0 {
 		t.Fatal("expire left the row")
 	}
+	bob.SetSession(mailboxChatSession(t, srv.URL))
 	var shown int
 	if err := bob.Collect(ctx, func(mailbox.Delivered) error {
 		shown++
@@ -413,6 +429,76 @@ func mountMailboxServer(t *testing.T, ttl time.Duration) (*Store, *httptest.Serv
 	}
 }
 
+func callMuxMailbox(mux *http.ServeMux, method, target, body, mailboxKey string) *httptest.ResponseRecorder {
+	target = rewriteTestTarget(target)
+	recReq := httptest.NewRequest(method, target, strings.NewReader(body))
+	recReq.Header.Set("Authorization", "Bearer "+testBearer)
+	recReq.Header.Set(SessionHeader, mintTestSession(mux, testPeerKey("lookup-caller")))
+	if mailboxKey != "" {
+		recReq.Header.Set(MailboxKeyHeader, mailboxKey)
+	}
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, recReq)
+	return rec
+}
+
+func mailboxChatSession(t *testing.T, endpoint string) string {
+	t.Helper()
+	priv, err := ecdh.X25519().GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pub := session.PublicText(priv.PublicKey())
+	chalBody, err := json.Marshal(map[string]string{"public_key": pub})
+	if err != nil {
+		t.Fatal(err)
+	}
+	req, err := http.NewRequest(http.MethodPost, endpoint+"/auth/challenge", strings.NewReader(string(chalBody)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Authorization", "Bearer "+testBearer)
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var chal challengeResponse
+	if err := json.NewDecoder(resp.Body).Decode(&chal); err != nil {
+		_ = resp.Body.Close()
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	proof, err := session.ProveChallenge(priv, chal.ServerPublicKey, chal.ChallengeID, chal.Nonce, pub)
+	if err != nil {
+		t.Fatal(err)
+	}
+	verifyBody, err := json.Marshal(map[string]string{"challenge_id": chal.ChallengeID, "public_key": pub, "proof": proof})
+	if err != nil {
+		t.Fatal(err)
+	}
+	req, err = http.NewRequest(http.MethodPost, endpoint+"/auth/verify", strings.NewReader(string(verifyBody)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Authorization", "Bearer "+testBearer)
+	req.Header.Set("Content-Type", "application/json")
+	resp, err = http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var verified verifyResponse
+	if err := json.NewDecoder(resp.Body).Decode(&verified); err != nil {
+		_ = resp.Body.Close()
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	if verified.SessionToken == "" {
+		t.Fatal("empty mailbox session")
+	}
+	return verified.SessionToken
+}
+
 func openTestBox(t *testing.T, dir, me, endpoint string) *mailbox.Box {
 	t.Helper()
 	return openTestBoxBusyFunc(t, dir, me, endpoint, func(string) bool { return false })
@@ -431,6 +517,7 @@ func openTestBoxBusyFunc(t *testing.T, dir, me, endpoint string, busy func(strin
 		TTL:      time.Hour,
 		Endpoint: endpoint,
 		Bearer:   testBearer,
+		Session:  mailboxChatSession(t, endpoint),
 		Busy:     busy,
 	})
 	if err != nil {

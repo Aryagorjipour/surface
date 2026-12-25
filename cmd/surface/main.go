@@ -120,9 +120,7 @@ func run(args []string, lookup func(string) (string, bool), logger *slog.Logger,
 		return errors.New("usage: surface <connector-url> <my-key> [listen-addr]")
 	}
 	token, _ := lookup("SURFACE_CONNECTOR_TOKEN")
-	if token == "" {
-		return errors.New("SURFACE_CONNECTOR_TOKEN is required")
-	}
+	token = strings.TrimSpace(token)
 	rawListen := "127.0.0.1:9001"
 	if len(cfg.rest) > 2 {
 		rawListen = cfg.rest[2]
@@ -188,6 +186,7 @@ func run(args []string, lookup func(string) (string, bool), logger *slog.Logger,
 	if err := a.register("available"); err != nil {
 		return err
 	}
+	a.syncBoxSession()
 	logger.Info("registered")
 	if stdinTerminal(stdin) {
 		a.deskCh = make(chan tea.Msg, 256)
@@ -455,19 +454,55 @@ func (a *app) drain(body io.ReadCloser) {
 }
 
 func (a *app) do(method, url string, body []byte) (*http.Response, error) {
+	return a.doAuth(method, url, body, true)
+}
+
+func (a *app) doAuth(method, url string, body []byte, retry bool) (*http.Response, error) {
+	authPath := strings.Contains(url, "/auth/challenge") || strings.Contains(url, "/auth/verify")
+	session := ""
+	if !authPath {
+		token, err := a.ensureSession()
+		if err != nil {
+			return nil, err
+		}
+		session = token
+	}
 	var reader io.Reader
 	if body != nil {
 		reader = bytes.NewReader(body)
 	}
-	req, err := http.NewRequestWithContext(a.ctx, method, url, reader)
+	ctx := context.Background()
+	if a != nil && a.ctx != nil {
+		ctx = a.ctx
+	}
+	req, err := http.NewRequestWithContext(ctx, method, url, reader)
 	if err != nil {
 		return nil, err
 	}
-	req.Header.Set("Authorization", "Bearer "+a.token)
+	if a.token != "" {
+		req.Header.Set("Authorization", "Bearer "+a.token)
+	}
+	if session != "" {
+		req.Header.Set("X-Surface-Session", session)
+		if a.box != nil {
+			a.box.SetSession(session)
+		}
+	}
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
-	return http.DefaultClient.Do(req)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	if retry && !authPath && resp.StatusCode == http.StatusUnauthorized {
+		a.drain(resp.Body)
+		if _, err := a.refreshSession(); err != nil {
+			return nil, err
+		}
+		return a.doAuth(method, url, body, false)
+	}
+	return resp, nil
 }
 
 func (a *app) register(state string) error {
@@ -497,7 +532,7 @@ func (a *app) registerAt(state, address string) error {
 	if err != nil {
 		return err
 	}
-	if resp.StatusCode == http.StatusForbidden {
+	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
 		a.drain(resp.Body)
 		token, err = a.refreshSession()
 		if err != nil {
@@ -544,6 +579,7 @@ func (a *app) openBox(ttl time.Duration) error {
 		TTL:      ttl,
 		Endpoint: a.base,
 		Bearer:   a.token,
+		Session:  a.sessionToken,
 		Busy:     func(peer string) bool { return a.registry.Owns(peer) },
 	})
 	if err != nil {
@@ -599,6 +635,7 @@ func (a *app) handleMailbox(verb string, rest []string) error {
 			a.println("leave refused", mailbox.Class(mailbox.ErrInvalid))
 			return nil
 		}
+		a.syncBoxSession()
 		_, err := a.box.Leave(a.ctx, rest[0], strings.Join(rest[1:], " "))
 		if err != nil {
 			a.println("leave refused", mailbox.Class(err))
@@ -609,10 +646,22 @@ func (a *app) handleMailbox(verb string, rest []string) error {
 	return nil
 }
 
+func (a *app) syncBoxSession() {
+	if a == nil || a.box == nil {
+		return
+	}
+	token, err := a.ensureSession()
+	if err != nil {
+		return
+	}
+	a.box.SetSession(token)
+}
+
 func (a *app) collect() {
 	if a == nil || a.box == nil {
 		return
 	}
+	a.syncBoxSession()
 	ctx := a.ctx
 	if ctx == nil {
 		ctx = context.Background()

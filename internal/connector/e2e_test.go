@@ -55,6 +55,7 @@ func TestE2E(t *testing.T) {
 	var requestID string
 	callerPriv, callerPub := testIdentity(t)
 	calleePriv, calleePub := testIdentity(t)
+	e2eCallerPub, e2eCalleePub = callerPub, calleePub
 	wsMux := http.NewServeMux()
 	wsMux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		c, err := websocket.Accept(w, r, nil)
@@ -239,6 +240,7 @@ func TestOpenChatSurvivesExpiry(t *testing.T) {
 	var requestID string
 	callerPriv, callerPub := testIdentity(t)
 	calleePriv, calleePub := testIdentity(t)
+	e2eCallerPub, e2eCalleePub = callerPub, calleePub
 	wsMux := http.NewServeMux()
 	wsMux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		c, err := websocket.Accept(w, r, nil)
@@ -447,6 +449,38 @@ func getJSON(ctx context.Context, url string, want int, out any) error {
 	return doJSON(ctx, http.MethodGet, url, nil, want, out)
 }
 
+var (
+	e2eCallerPub string
+	e2eCalleePub string
+)
+
+func e2eSessionHint(method, rawURL string, in any) string {
+	switch {
+	case strings.Contains(rawURL, "/auth/"):
+		return ""
+	case strings.Contains(rawURL, "/pending?key="):
+		_, key, _ := strings.Cut(rawURL, "key=")
+		return e2eSession(key)
+	case strings.Contains(rawURL, "/connect"):
+		body, _ := in.(map[string]string)
+		return e2eSession(body["from_key"])
+	case strings.Contains(rawURL, "/accept") || strings.Contains(rawURL, "/reject"):
+		return e2eSession(e2eCalleePub)
+	case method == http.MethodGet && strings.Contains(rawURL, "/requests/"):
+		if token := e2eSession(e2eCallerPub); token != "" {
+			return token
+		}
+		return e2eSession(e2eCalleePub)
+	case strings.Contains(rawURL, "/peers/"):
+		if token := e2eSession(e2eCallerPub); token != "" {
+			return token
+		}
+		return e2eSession(e2eCalleePub)
+	default:
+		return ""
+	}
+}
+
 func doJSON(ctx context.Context, method, url string, in any, want int, out any) (err error) {
 	var body io.Reader
 	if in != nil {
@@ -462,6 +496,9 @@ func doJSON(ctx context.Context, method, url string, in any, want int, out any) 
 		return err
 	}
 	req.Header.Set("Authorization", "Bearer "+testBearer)
+	if session := e2eSessionHint(method, url, in); session != "" {
+		req.Header.Set(SessionHeader, session)
+	}
 	if in != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}

@@ -54,7 +54,7 @@ func Load(lookup func(string) (string, bool)) (*Secrets, error) {
 	}
 	s.EncryptionKey = key
 
-	s.ConnectorToken, err = requireSecret(lookup, envConnectorToken)
+	s.ConnectorToken, err = optionalSecret(lookup, envConnectorToken)
 	if err != nil {
 		return nil, err
 	}

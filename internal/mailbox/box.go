@@ -15,6 +15,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -32,20 +33,22 @@ type Config struct {
 	TTL      time.Duration
 	Endpoint string
 	Bearer   string
+	Session  string
 	Busy     func(peer string) bool
 	HTTP     *http.Client
 }
 
 type Box struct {
-	mu   sync.Mutex
-	dir  string
-	me   PeerName
-	id   Identity
-	busy func(string) bool
-	http *http.Client
-	base string
-	auth string
-	held []Held
+	mu      sync.Mutex
+	dir     string
+	me      PeerName
+	id      Identity
+	busy    func(string) bool
+	http    *http.Client
+	base    string
+	auth    string
+	session atomic.Value
+	held    []Held
 }
 
 // Open loads or creates the identity file and the book.
@@ -86,7 +89,7 @@ func Open(cfg Config) (*Box, error) {
 	if client == nil {
 		client = http.DefaultClient
 	}
-	return &Box{
+	box := &Box{
 		dir:  cfg.Dir,
 		me:   me,
 		id:   id,
@@ -95,7 +98,25 @@ func Open(cfg Config) (*Box, error) {
 		base: strings.TrimRight(cfg.Endpoint, "/"),
 		auth: cfg.Bearer,
 		held: held,
-	}, nil
+	}
+	box.session.Store(cfg.Session)
+	return box, nil
+}
+
+// SetSession replaces the per-identity session token sent on mailbox calls.
+func (b *Box) SetSession(token string) {
+	if b == nil {
+		return
+	}
+	b.session.Store(token)
+}
+
+func (b *Box) sessionToken() string {
+	if b == nil {
+		return ""
+	}
+	token, _ := b.session.Load().(string)
+	return token
 }
 
 func (b *Box) Public() RecipientKey {
@@ -406,6 +427,12 @@ func (b *Box) exchange(ctx context.Context, method, url string, body []byte) (in
 	}
 	if b.auth != "" {
 		req.Header.Set("Authorization", "Bearer "+b.auth)
+	}
+	if session := b.sessionToken(); session != "" {
+		req.Header.Set("X-Surface-Session", session)
+	}
+	if pub := b.Public().String(); pub != "" {
+		req.Header.Set("X-Surface-Mailbox-Key", pub)
 	}
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")

@@ -42,6 +42,9 @@ func (h *Handlers) NotePunch(payload []byte, addr string) {
 	if addr == "" {
 		return
 	}
+	if !h.lim().AllowSource(SourceHost(addr)) {
+		return
+	}
 	key := hex.EncodeToString(payload)
 	h.punchMu.Lock()
 	defer h.punchMu.Unlock()
@@ -100,14 +103,28 @@ func (h *Handlers) handlePunch(w http.ResponseWriter, r *http.Request) {
 		h.reject(w, fault.Status, "punch", fault.Phrase)
 		return
 	}
+	identity, ok := h.requireSession(w, r, "punch")
+	if !ok {
+		return
+	}
+	if !h.lim().AllowKey(identity) {
+		h.reject(w, http.StatusTooManyRequests, "punch", "too many requests")
+		return
+	}
 	h.mu.Lock()
 	cr, ok := h.byID[id]
 	readable := ok && cr != nil && RequestReadable(h.clock(), cr.expiresAt)
 	status := ""
+	fromKey, toKey := "", ""
 	if readable {
 		status = cr.Status
+		fromKey, toKey = cr.FromKey, cr.ToKey
 	}
 	h.mu.Unlock()
+	if readable && identity != fromKey && identity != toKey {
+		h.reject(w, http.StatusForbidden, "punch", "forbidden")
+		return
+	}
 	if !readable {
 		h.clearPunch(id)
 		http.Error(w, "request not found", http.StatusNotFound)

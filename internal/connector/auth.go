@@ -23,6 +23,10 @@ const (
 	maxChallenges   = 4096
 	sessionMACLabel = "surface-session-v1"
 	sessionTokenSep = "."
+	// SessionHeader carries the short-lived per-identity session token.
+	SessionHeader = "X-Surface-Session"
+	// MailboxKeyHeader carries the mailbox public key that owns a slot or drop.
+	MailboxKeyHeader = "X-Surface-Mailbox-Key"
 )
 
 type challenge struct {
@@ -149,35 +153,38 @@ func sessionMAC(secret []byte, payload string) []byte {
 	return m.Sum(nil)
 }
 
-func parseSessionToken(secret []byte, token, wantPub string, now time.Time) bool {
-	if len(secret) == 0 || token == "" || wantPub == "" {
-		return false
+func sessionIdentity(secret []byte, token string, now time.Time) (string, bool) {
+	if len(secret) == 0 || token == "" {
+		return "", false
 	}
 	payloadB64, macB64, ok := strings.Cut(token, sessionTokenSep)
 	if !ok || payloadB64 == "" || macB64 == "" || strings.Contains(macB64, sessionTokenSep) {
-		return false
+		return "", false
 	}
 	payload, err := base64.RawURLEncoding.DecodeString(payloadB64)
 	if err != nil {
-		return false
+		return "", false
 	}
 	gotMAC, err := base64.RawURLEncoding.DecodeString(macB64)
 	if err != nil || len(gotMAC) != sha256.Size {
-		return false
+		return "", false
 	}
 	wantMAC := sessionMAC(secret, string(payload))
 	if !hmac.Equal(wantMAC, gotMAC) {
-		return false
+		return "", false
 	}
 	pub, expText, ok := strings.Cut(string(payload), sessionTokenSep)
-	if !ok || pub != wantPub {
-		return false
+	if !ok || pub == "" || !session.ValidPublic(pub) {
+		return "", false
 	}
 	expUnix, err := strconv.ParseInt(expText, 10, 64)
 	if err != nil {
-		return false
+		return "", false
 	}
-	return now.Before(time.Unix(expUnix, 0))
+	if !now.Before(time.Unix(expUnix, 0)) {
+		return "", false
+	}
+	return pub, true
 }
 
 type challengeRequest struct {
@@ -237,6 +244,10 @@ func (h *Handlers) handleChallenge(w http.ResponseWriter, r *http.Request) {
 		h.reject(w, http.StatusBadRequest, "challenge", "invalid key")
 		return
 	}
+	if !h.lim().AllowKey(req.PublicKey) {
+		h.reject(w, http.StatusTooManyRequests, "challenge", "too many requests")
+		return
+	}
 	h.ensureAuth()
 	ch, err := h.challenges.issue(req.PublicKey)
 	if err != nil {
@@ -276,6 +287,10 @@ func (h *Handlers) handleVerify(w http.ResponseWriter, r *http.Request) {
 		h.reject(w, http.StatusBadRequest, "verify", "invalid key")
 		return
 	}
+	if !h.lim().AllowKey(req.PublicKey) {
+		h.reject(w, http.StatusTooManyRequests, "verify", "too many requests")
+		return
+	}
 	h.ensureAuth()
 	ch := h.challenges.take(req.ChallengeID)
 	if ch == nil || ch.clientPub != req.PublicKey || !session.CheckChallenge(ch.priv, req.PublicKey, ch.id, ch.nonce, req.Proof) {
@@ -291,7 +306,35 @@ func (h *Handlers) handleVerify(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-func (h *Handlers) sessionOK(token, clientPub string) bool {
+func (h *Handlers) requestSession(r *http.Request) string {
+	if r == nil {
+		return ""
+	}
+	return strings.TrimSpace(r.Header.Get(SessionHeader))
+}
+
+func (h *Handlers) sessionFromRequest(r *http.Request) (string, bool) {
 	h.ensureAuth()
-	return parseSessionToken(h.sessionSecret, token, clientPub, h.clock())
+	return sessionIdentity(h.sessionSecret, h.requestSession(r), h.clock())
+}
+
+func (h *Handlers) requireSession(w http.ResponseWriter, r *http.Request, op string) (string, bool) {
+	id, ok := h.sessionFromRequest(r)
+	if !ok {
+		h.reject(w, http.StatusUnauthorized, op, "unauthorized")
+		return "", false
+	}
+	return id, true
+}
+
+func (h *Handlers) requireIdentity(w http.ResponseWriter, r *http.Request, op, want string) (string, bool) {
+	id, ok := h.requireSession(w, r, op)
+	if !ok {
+		return "", false
+	}
+	if want == "" || id != want {
+		h.reject(w, http.StatusForbidden, op, "forbidden")
+		return "", false
+	}
+	return id, true
 }

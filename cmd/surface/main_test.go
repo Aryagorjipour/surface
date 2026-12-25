@@ -64,9 +64,9 @@ func TestSurfaceHelp(t *testing.T) {
 	}
 }
 
-func TestSurfaceExitsWithoutToken(t *testing.T) {
+func TestSurfaceJoinTokenOptional(t *testing.T) {
 	var posts int
-	var gotAuth string
+	var gotAuth, gotSession string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if replyMockAuth(w, r) {
 			return
@@ -74,6 +74,7 @@ func TestSurfaceExitsWithoutToken(t *testing.T) {
 		if r.Method == http.MethodPost && r.URL.Path == "/peers" {
 			posts++
 			gotAuth = r.Header.Get("Authorization")
+			gotSession = r.Header.Get("X-Surface-Session")
 		}
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{"ok":true}`))
@@ -81,13 +82,20 @@ func TestSurfaceExitsWithoutToken(t *testing.T) {
 	defer srv.Close()
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	err := run([]string{srv.URL, "peer-key", "127.0.0.1:0"}, func(string) (string, bool) { return "", false }, logger, strings.NewReader(""))
-	if err == nil || err.Error() != "SURFACE_CONNECTOR_TOKEN is required" {
-		t.Fatalf("empty token: %v", err)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if posts != 0 {
-		t.Fatalf("empty token posted %d", posts)
+	if posts != 1 {
+		t.Fatalf("open network posts %d", posts)
+	}
+	if gotAuth != "" {
+		t.Fatalf("open network auth %q", gotAuth)
+	}
+	if gotSession == "" {
+		t.Fatal("open network missing session")
 	}
 
+	posts = 0
 	err = run([]string{srv.URL, "peer-key", "127.0.0.1:0"}, func(k string) (string, bool) {
 		if k == "SURFACE_CONNECTOR_TOKEN" {
 			return "surface-test-bearer", true
@@ -102,6 +110,9 @@ func TestSurfaceExitsWithoutToken(t *testing.T) {
 	}
 	if gotAuth != "Bearer surface-test-bearer" {
 		t.Fatalf("auth %q", gotAuth)
+	}
+	if gotSession == "" {
+		t.Fatal("join token missing session")
 	}
 }
 
@@ -235,6 +246,9 @@ func TestRequestReadableFollowsStatus(t *testing.T) {
 	var status int
 	var body string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if replyMockAuth(w, r) {
+			return
+		}
 		if r.URL.Path != "/requests/req-1" {
 			t.Errorf("path %s", r.URL.Path)
 		}
@@ -246,11 +260,16 @@ func TestRequestReadableFollowsStatus(t *testing.T) {
 	}))
 	defer srv.Close()
 	var buf bytes.Buffer
+	priv, err := ecdh.X25519().GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
 	a := &app{
-		base:   srv.URL,
-		token:  "surface-test-bearer",
-		ctx:    context.Background(),
-		logger: slog.New(slog.NewTextHandler(&buf, nil)),
+		base:     srv.URL,
+		token:    "surface-test-bearer",
+		ctx:      context.Background(),
+		logger:   slog.New(slog.NewTextHandler(&buf, nil)),
+		identity: priv,
 	}
 	status = http.StatusNotFound
 	body = "request not found\n"
@@ -460,6 +479,9 @@ func TestAcceptWhileFocusedHitsConnector(t *testing.T) {
 	pub := session.PublicText(priv.PublicKey())
 	var accepts int
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if replyMockAuth(w, r) {
+			return
+		}
 		if strings.HasSuffix(r.URL.Path, "/accept") {
 			accepts++
 		}
@@ -511,6 +533,9 @@ func TestConnectReportsRateLimit(t *testing.T) {
 	t.Cleanup(func() { setAcceptPoll(prev) })
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if replyMockAuth(w, r) {
+			return
+		}
 		switch {
 		case r.Method == http.MethodGet && r.URL.Path == "/peers/alice":
 			w.Header().Set("Content-Type", "application/json")
@@ -525,14 +550,19 @@ func TestConnectReportsRateLimit(t *testing.T) {
 	}))
 	defer srv.Close()
 
+	priv, err := ecdh.X25519().GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
 	a := &app{
 		base:       srv.URL,
 		myKey:      "bob",
 		listenAddr: mustAddr(t, "127.0.0.1:9002"),
 		token:      "dev",
 		ctx:        context.Background(),
+		identity:   priv,
 	}
-	err := a.doConnect("alice")
+	err = a.doConnect("alice")
 	if err == nil || err.Error() != "too many requests" {
 		t.Fatalf("connect: %v", err)
 	}
@@ -540,10 +570,17 @@ func TestConnectReportsRateLimit(t *testing.T) {
 
 func TestAcceptReportsRateLimit(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if replyMockAuth(w, r) {
+			return
+		}
 		http.Error(w, "too many requests", http.StatusTooManyRequests)
 	}))
 	defer srv.Close()
-	a := &app{base: srv.URL, token: "dev", ctx: context.Background()}
+	priv, err := ecdh.X25519().GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := &app{base: srv.URL, token: "dev", ctx: context.Background(), identity: priv}
 	if err := a.postAction("req-1", "accept"); err == nil || err.Error() != "too many requests" {
 		t.Fatalf("accept: %v", err)
 	}
@@ -551,11 +588,18 @@ func TestAcceptReportsRateLimit(t *testing.T) {
 
 func TestPendingRateLimitIsNotADecodeError(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if replyMockAuth(w, r) {
+			return
+		}
 		http.Error(w, "too many requests", http.StatusTooManyRequests)
 	}))
 	defer srv.Close()
 	var buf lockedBuffer
 	ctx, cancel := context.WithCancel(context.Background())
+	priv, err := ecdh.X25519().GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
 	a := &app{
 		base:        srv.URL,
 		myKey:       "alice",
@@ -563,6 +607,7 @@ func TestPendingRateLimitIsNotADecodeError(t *testing.T) {
 		pendingPoll: 5 * time.Millisecond,
 		logger:      slog.New(slog.NewTextHandler(&buf, nil)),
 		ctx:         ctx,
+		identity:    priv,
 	}
 	go a.pollPending()
 	deadline := time.Now().Add(time.Second)

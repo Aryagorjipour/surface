@@ -281,7 +281,7 @@ func offerAgain(t *testing.T, dialer, listener *app, id string) error {
 	var body struct {
 		Identity string `json:"identity"`
 	}
-	if err := json.Unmarshal(getPath(t, dialer.base, dialer.token, "/peers/"+listener.peerKey()), &body); err != nil {
+	if err := json.Unmarshal(getPath(t, dialer, "/peers/"+listener.peerKey()), &body); err != nil {
 		t.Fatal(err)
 	}
 	pub, err := session.ParsePublic(body.Identity)
