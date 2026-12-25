@@ -64,6 +64,8 @@ First public release.
 
 ## [Unreleased]
 
+- Session frames carry wire version 2. A bad or unauthenticated frame is dropped and the chat stays open. Replay tracking keeps a frame hash instead of the line.
+
 ### Changed
 
 - Compose, the just recipes, and the connector image publish punch as UDP 8081.
