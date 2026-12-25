@@ -53,14 +53,19 @@ func seal(me Identity, from PeerName, to Held, id DropID, line Line) (Ciphertext
 		return Ciphertext{}, err
 	}
 	ephPub := append([]byte(nil), eph.PublicKey().Bytes()...)
-	shared, err := eph.ECDH(to.key.pub)
+	ephShared, err := eph.ECDH(to.key.pub)
 	if err != nil {
 		return Ciphertext{}, ErrInvalid
 	}
-	defer clear(shared)
+	defer clear(ephShared)
+	staticShared, err := me.priv.ECDH(to.key.pub)
+	if err != nil {
+		return Ciphertext{}, ErrInvalid
+	}
+	defer clear(staticShared)
 
 	fp := sha256.Sum256(me.Public().pub.Bytes())
-	out, err := sealBox(shared, ephPub, to.key.pub.Bytes(), fp, id, plain)
+	out, err := sealBox(ephShared, staticShared, ephPub, to.key.pub.Bytes(), fp, id, plain)
 	if err != nil {
 		return Ciphertext{}, err
 	}
@@ -70,11 +75,19 @@ func seal(me Identity, from PeerName, to Held, id DropID, line Line) (Ciphertext
 	return Ciphertext{raw: out}, nil
 }
 
-func sealBox(shared, ephPub, recipPub []byte, fp [fpLen]byte, id DropID, plain []byte) ([]byte, error) {
+func mailboxKey(ephShared, staticShared, ephPub, recipPub []byte) ([]byte, error) {
+	ikm := make([]byte, 0, len(ephShared)+len(staticShared))
+	ikm = append(ikm, ephShared...)
+	ikm = append(ikm, staticShared...)
+	defer clear(ikm)
 	salt := make([]byte, 0, len(ephPub)+len(recipPub))
 	salt = append(salt, ephPub...)
 	salt = append(salt, recipPub...)
-	key, err := hkdf.Key(sha256.New, shared, salt, sealInfo, 32)
+	return hkdf.Key(sha256.New, ikm, salt, sealInfo, 32)
+}
+
+func sealBox(ephShared, staticShared, ephPub, recipPub []byte, fp [fpLen]byte, id DropID, plain []byte) ([]byte, error) {
+	key, err := mailboxKey(ephShared, staticShared, ephPub, recipPub)
 	if err != nil {
 		return nil, err
 	}
@@ -123,16 +136,18 @@ func unseal(me Identity, from Held, id DropID, body Ciphertext) (Delivered, erro
 	if err != nil {
 		return Delivered{}, ErrUnauth
 	}
-	shared, err := me.priv.ECDH(eph)
+	ephShared, err := me.priv.ECDH(eph)
 	if err != nil {
 		return Delivered{}, ErrUnauth
 	}
-	defer clear(shared)
+	defer clear(ephShared)
+	staticShared, err := me.priv.ECDH(from.key.pub)
+	if err != nil {
+		return Delivered{}, ErrUnauth
+	}
+	defer clear(staticShared)
 	recip := me.priv.PublicKey().Bytes()
-	salt := make([]byte, 0, len(ephPub)+len(recip))
-	salt = append(salt, ephPub...)
-	salt = append(salt, recip...)
-	key, err := hkdf.Key(sha256.New, shared, salt, sealInfo, 32)
+	key, err := mailboxKey(ephShared, staticShared, ephPub, recip)
 	if err != nil {
 		return Delivered{}, ErrUnauth
 	}

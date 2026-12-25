@@ -15,7 +15,7 @@ import (
 )
 
 const (
-	versionByte  = 1
+	versionByte  = 2
 	idLen        = 16
 	fpLen        = 32
 	pubLen       = 32
@@ -29,7 +29,7 @@ const (
 	MaxBytes  = headerLen + 2 + maxNameBytes + MaxPlain + tagLen
 	pullLimit = 32
 	keyPrefix = "x25519:"
-	sealInfo  = "surface-mailbox-v1"
+	sealInfo  = "surface-mailbox-v2"
 )
 
 var (
