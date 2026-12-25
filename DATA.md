@@ -1,12 +1,12 @@
-# What v0.2.0 stores
+# What v0.3.0 stores
 
-This page lists stored data for v0.2.0. Run steps are in [deployments/README.md](deployments/README.md).
+This page lists stored data for v0.3.0. Run steps are in [deployments/README.md](deployments/README.md).
 
 ## Peer rows
 
 The connector stores peers in the SQLite table `peers`.
 
-`key`, `state`, `last_seen`, and `identity` are plaintext. `key` is the unpadded base64url text of the peer X25519 public key (43 characters). `identity` is the same public key. `address` is AES-GCM ciphertext in `address_enc`, with the nonce in `address_nonce`. The key is `SURFACE_ENCRYPTION_KEY`.
+`key`, `state`, `last_seen`, `identity`, and `mailbox_key` are plaintext. `key` is the unpadded base64url text of the peer X25519 public key (43 characters). `identity` is the same public key. `mailbox_key` is the mailbox public key bound at register, or empty when the mailbox is off. `address` is AES-GCM ciphertext in `address_enc`, with the nonce in `address_nonce`. The key is `SURFACE_ENCRYPTION_KEY`.
 
 On open, the connector drops any `peers` row whose `key` is not a canonical unpadded base64url 32-byte public key. Display labels are not stored.
 
@@ -46,7 +46,7 @@ The rate limiter also keeps request times in the process. Redis is not required 
 
 Proof-of-possession challenges stay in process memory. Each challenge holds an id, a nonce, the client public key, and an ephemeral X25519 private key. A challenge is single-use and expires after 60 seconds. The map holds at most 4096 live challenges. A restart drops every challenge.
 
-A successful verify issues a short-lived session token bound to that public key. The token is an HMAC over the public key and expiry. The HMAC secret is process-local. A restart invalidates outstanding tokens. Tokens last 10 minutes.
+A successful verify issues a short-lived session token bound to that public key, and to the mailbox key when verify included one. The token is an HMAC over the public key, the expiry, and that mailbox key. The HMAC secret is process-local. A restart invalidates outstanding tokens. Tokens last 10 minutes.
 
 ## Mailbox table
 
@@ -60,7 +60,7 @@ On the connector, a positive duration creates the SQLite table `mailbox` and mou
 
 `expires_at` is the stage time plus the connector duration. A maintenance pass deletes the row once `expires_at` has passed. The default pass interval is 1 second.
 
-A caller proves possession of its mailbox private key during `/auth/verify`. The issued session token binds that verified mailbox key. `PUT /mailbox` requires that verified key and a matching sender fingerprint. `GET` and `DELETE` allow only the slot of the verified mailbox key. Knowing another peer's mailbox public key is not enough. Opening the line needs the recipient mailbox private key and the sender public key in that client's mailbox book.
+A caller proves possession of its mailbox private key during `/auth/verify`. The issued session token binds that verified mailbox key. `PUT /mailbox/{id}` requires that verified key and a matching sender fingerprint. `GET /mailbox/{slot}` and `DELETE /mailbox/{id}` allow only the slot of the verified mailbox key. Knowing another peer's mailbox public key is not enough. Opening the line needs the recipient mailbox private key and the sender public key in that client's mailbox book.
 
 ## Mailbox files on the surface machine
 

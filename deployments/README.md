@@ -49,13 +49,23 @@ just surface bob 127.0.0.1:9002
 ```
 
 `just surface` runs `go run ./cmd/surface` against
-`http://127.0.0.1:8080`. The peer key is required. The listen address
-defaults to `127.0.0.1:9001`. The recipe passes the documented
-local-stack connector token. It does not build or run a `surface`
-binary. There is no stage client and no production client.
+`http://127.0.0.1:8080`. The local identity file name is required.
+`alice` and `bob` in the example are those local names. They are not
+connector usernames. The listen address defaults to `127.0.0.1:9001`.
+The recipe passes the documented local-stack connector token. It does
+not build or run a `surface` binary. There is no stage client and no
+production client.
 
-On the caller: `lookup <key>`, then `connect <key>`. On the other side:
-`accept` and the printed id. `/quit` leaves the chat. `quit` exits.
+The connector peer key is the unpadded base64url X25519 public key.
+After start, `lookup alice` on the first client prints that client's
+public key. `lookup bob` on the second client does the same. Share
+those 43-character keys out of band. `fingerprint` prints a short hash
+of this client's key. `fingerprint <key>` prints the hash of another
+public key. On the caller: `lookup <key>`, then `connect <key>`. A
+local label bound with `label <name> <key>` also works in those
+commands. On the other side: `accept` and the printed id. `trust
+<name>` accepts a changed pin after a key-change warning. `/quit`
+leaves the chat. `quit` exits.
 
 When stdin is a terminal, Surface opens a keyboard UI instead of the
 line prompt. The left pane lists peers learned from lookup and from
@@ -168,8 +178,8 @@ Do not put a cleartext connector on a public address. The network can
 read peer addresses, peer keys, and the connector token.
 
 When TLS is unset and `SURFACE_INSECURE` is set, tell guests to use
-`http` on port 8080. Give them that URL and the connector token.
-`GET /health` on that URL returns a body that starts with `ok`. That
+`http` on port 8080. Give them that URL and the join token when one is
+set. `GET /health` on that URL returns a body that starts with `ok`. That
 route does not use the token. When TLS is set, guests use `https`.
 
 Tell each guest to pass a listen address the other peer can dial.
@@ -182,9 +192,9 @@ This recipe does not set a certificate.
 
 ## Point surface at a connector
 
-Use this when an operator gave you a connector URL and a token.
+Use this when an operator gave you a connector URL, and a join token when one is set.
 
-Download the v0.2.0 `surface` binary for your machine. Check it with
+Download the v0.3.0 `surface` binary for your machine. Check it with
 [Verify a release](../README.md#verify-a-release).
 
 Do not use `just surface` for that connector. `just surface` is a dev
@@ -193,10 +203,11 @@ and defaults the token to `dev`.
 
 ```sh
 export SURFACE_CONNECTOR_TOKEN=<token from the operator>
-./surface_v0.2.0_linux_amd64 <connector-url> <my-key> <listen-addr>
+./surface_v0.3.0_linux_amd64 <connector-url> <my-key> <listen-addr>
 ```
 
 Use the file name you downloaded. Windows names end in `.exe`.
+`<my-key>` is the local identity file name. It is one path segment.
 
 The listen address is the address the other peer dials. Use
 `127.0.0.1:9001` when both clients are on one machine. That is the

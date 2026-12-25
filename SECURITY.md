@@ -19,7 +19,7 @@ This path is not for conduct reports. Conduct reports are described in
 
 ## Supported release
 
-v0.2.0 is the supported release. v0.1.1 and v0.1.0 are older tags.
+v0.3.0 is the supported release. v0.2.0, v0.1.1, and v0.1.0 are older tags. v0.2.0 clients do not interoperate with v0.3.0.
 
 ## In scope
 
@@ -39,6 +39,6 @@ A relay the operator runs can see the size and the timing of each write. The soc
 
 ## Join token and session tokens
 
-The optional connector join token is not per-user authentication. User actions require a per-identity session token. [DATA.md](DATA.md) lists the fields those calls return.
+The optional connector join token is not per-user authentication. User actions require a per-identity session token from `POST /auth/challenge` and `POST /auth/verify`. The client sends that token in `X-Surface-Session`. Peers are the unpadded base64url X25519 public key. `surface` pins a peer key on first use. A changed key stays refused until `trust`. [DATA.md](DATA.md) lists the fields those calls return.
 
-The connector speaks cleartext unless `--tls-cert` and `--tls-key` are both set. A non-loopback listen without those flags is refused unless `--insecure` or `SURFACE_INSECURE` is set. When both TLS flags are unset, register and lookup send peer keys, addresses, identities, the session token, and any join token in cleartext.
+The connector speaks cleartext unless `--tls-cert` and `--tls-key` are both set. A non-loopback listen, including `0.0.0.0`, without those flags is refused unless `--insecure` or `SURFACE_INSECURE` is set. When both TLS flags are unset, register and lookup send peer keys, addresses, identities, the session token, and any join token in cleartext.
