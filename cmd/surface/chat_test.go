@@ -32,7 +32,7 @@ func TestWebsocketAcceptSpan(t *testing.T) {
 	ctx := context.Background()
 
 	g := &Gate{}
-	g.remember("req-ok", caller, target, raw)
+	g.remember("req-ok", caller, target, "caller-id", "target-id", raw)
 	client, server := wsPair(t)
 	errCh := make(chan error, 1)
 	readySpans := make(chan int, 1)
@@ -44,7 +44,7 @@ func TestWebsocketAcceptSpan(t *testing.T) {
 			})
 			errCh <- err
 		}()
-		dialer, err := g.dialAdmitted(ctx, client, "req-ok", caller, target, raw)
+		dialer, err := g.dialAdmitted(ctx, client, "req-ok", caller, target, "caller-id", "target-id", raw)
 		if err != nil {
 			t.Errorf("dial %v", err)
 			return
@@ -77,7 +77,7 @@ func TestWebsocketAcceptSpan(t *testing.T) {
 	assertSpanClean(t, rec.Ended()[0], raw, text, caller, addr)
 
 	bad, _ := testHandshake(t)
-	g.remember("req-bad", caller, target, bad)
+	g.remember("req-bad", caller, target, "caller-id", "target-id", bad)
 	client, server = wsPair(t)
 	refusedOut := captureStdout(t, func() {
 		errCh = make(chan error, 1)
@@ -88,7 +88,7 @@ func TestWebsocketAcceptSpan(t *testing.T) {
 			})
 			errCh <- err
 		}()
-		_, _ = g.dialAdmitted(ctx, client, "req-bad", caller, target, raw)
+		_, _ = g.dialAdmitted(ctx, client, "req-bad", caller, target, "caller-id", "target-id", raw)
 		<-errCh
 	})
 	if exactLine(refusedOut, connectedPrompt(true)) || exactLine(refusedOut, connectedPrompt(false)) {
@@ -102,7 +102,7 @@ func TestWebsocketAcceptSpan(t *testing.T) {
 
 	client, server = wsPair(t)
 	var zero session.HandshakeKey
-	missing, _, err := session.Offer("req-miss", caller, target, zero)
+	missing, _, err := session.Offer("req-miss", caller, target, "caller-id", "target-id", zero)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -130,14 +130,14 @@ func TestWebsocketAcceptSpan(t *testing.T) {
 	}
 	assertWebsocketSpan(t, rec.Ended()[2], "refused")
 
-	g.remember("req-later", caller, target, raw)
+	g.remember("req-later", caller, target, "caller-id", "target-id", raw)
 	client, server = wsPair(t)
 	later := make(chan error, 1)
 	go func() {
 		_, err := g.take(ctx, server, time.Now(), time.Time{}, func(*session.Session) {})
 		later <- err
 	}()
-	if _, err := g.dialAdmitted(ctx, client, "req-later", caller, target, raw); err != nil {
+	if _, err := g.dialAdmitted(ctx, client, "req-later", caller, target, "caller-id", "target-id", raw); err != nil {
 		t.Fatal(err)
 	}
 	if err := <-later; err != nil {
@@ -232,12 +232,12 @@ func TestAdmitPrintsConnectedLines(t *testing.T) {
 	out := captureStdout(t, func() {
 		errCh := make(chan error, 1)
 		go func() {
-			errCh <- g.acceptAdmitted(ctx, server, id, caller, target, raw, func(s *session.Session) {
+			errCh <- g.acceptAdmitted(ctx, server, id, caller, target, "caller-id", "target-id", raw, func(s *session.Session) {
 				ready = s
 				_ = connectedPrompt(false)
 			})
 		}()
-		dialer, err := g.dialAdmitted(ctx, client, id, caller, target, raw)
+		dialer, err := g.dialAdmitted(ctx, client, id, caller, target, "caller-id", "target-id", raw)
 		if err != nil {
 			t.Error(err)
 		}
@@ -265,11 +265,11 @@ func TestAdmitPrintsConnectedLines(t *testing.T) {
 	called := false
 	errCh := make(chan error, 1)
 	go func() {
-		errCh <- g.acceptAdmitted(ctx, server, id, caller, target, bad, func(*session.Session) {
+		errCh <- g.acceptAdmitted(ctx, server, id, caller, target, "caller-id", "target-id", bad, func(*session.Session) {
 			called = true
 		})
 	}()
-	_, err := g.dialAdmitted(ctx, client, id, caller, target, raw)
+	_, err := g.dialAdmitted(ctx, client, id, caller, target, "caller-id", "target-id", raw)
 	if err == nil {
 		t.Fatal("wrong proof dialed")
 	}
@@ -287,9 +287,9 @@ func TestAdmitPrintsConnectedLines(t *testing.T) {
 	client, server = wsPair(t)
 	errCh = make(chan error, 1)
 	go func() {
-		errCh <- g.acceptAdmitted(ctx, server, id, caller, target, raw, func(*session.Session) {})
+		errCh <- g.acceptAdmitted(ctx, server, id, caller, target, "caller-id", "target-id", raw, func(*session.Session) {})
 	}()
-	_, dialErr := g.dialAdmitted(ctx, client, id, caller, target, raw)
+	_, dialErr := g.dialAdmitted(ctx, client, id, caller, target, "caller-id", "target-id", raw)
 	if err := <-errCh; err == nil && dialErr == nil {
 		t.Fatal("second admit succeeded")
 	}
@@ -306,7 +306,7 @@ func TestChatResumeSkipsPrompt(t *testing.T) {
 		target = "target"
 	)
 	g := &Gate{}
-	g.remember(id, caller, target, raw)
+	g.remember(id, caller, target, "caller-id", "target-id", raw)
 	client, server := wsPair(t)
 	ctx := context.Background()
 	readyN := 0
@@ -317,7 +317,7 @@ func TestChatResumeSkipsPrompt(t *testing.T) {
 		})
 		errCh <- err
 	}()
-	dialer, err := g.dialAdmitted(ctx, client, id, caller, target, raw)
+	dialer, err := g.dialAdmitted(ctx, client, id, caller, target, "caller-id", "target-id", raw)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -389,7 +389,7 @@ func TestHandshakeRefusesUnreadableRequest(t *testing.T) {
 		checked = true
 		return false
 	}
-	g.remember(id, caller, target, raw)
+	g.remember(id, caller, target, "caller-id", "target-id", raw)
 	client, server := wsPair(t)
 	ready := false
 	errCh := make(chan error, 1)
@@ -399,7 +399,7 @@ func TestHandshakeRefusesUnreadableRequest(t *testing.T) {
 		})
 		errCh <- err
 	}()
-	_, dialErr := g.dialAdmitted(ctx, client, id, caller, target, raw)
+	_, dialErr := g.dialAdmitted(ctx, client, id, caller, target, "caller-id", "target-id", raw)
 	if dialErr == nil {
 		t.Fatal("expired request completed the handshake")
 	}
@@ -415,14 +415,14 @@ func TestHandshakeRefusesUnreadableRequest(t *testing.T) {
 
 	g = &Gate{}
 	g.readable = func(string) bool { return true }
-	g.remember(id, caller, target, raw)
+	g.remember(id, caller, target, "caller-id", "target-id", raw)
 	client, server = wsPair(t)
 	errCh = make(chan error, 1)
 	go func() {
 		_, err := g.take(ctx, server, time.Time{}, time.Time{}, func(*session.Session) {})
 		errCh <- err
 	}()
-	if _, err := g.dialAdmitted(ctx, client, id, caller, target, raw); err != nil {
+	if _, err := g.dialAdmitted(ctx, client, id, caller, target, "caller-id", "target-id", raw); err != nil {
 		t.Fatal(err)
 	}
 	if err := <-errCh; err != nil || g.session(id) == nil {
@@ -440,7 +440,7 @@ func TestHandshakeRefusesUnreadableRequest(t *testing.T) {
 		_, err := revived.take(ctx, server, time.Time{}, time.Time{}, func(*session.Session) {})
 		errCh <- err
 	}()
-	if _, err := revived.dialAdmitted(ctx, client, id, caller, target, raw); err == nil {
+	if _, err := revived.dialAdmitted(ctx, client, id, caller, target, "caller-id", "target-id", raw); err == nil {
 		t.Fatal("restarted listener admitted the old proof")
 	}
 	if err := <-errCh; err == nil || revived.session(id) != nil {
@@ -464,7 +464,7 @@ func handshakePair(t *testing.T, id string) (*session.Session, *session.Session,
 		target = "target"
 	)
 	g := &Gate{}
-	g.remember(id, caller, target, raw)
+	g.remember(id, caller, target, "caller-id", "target-id", raw)
 	client, server := wsPair(t)
 	ctx := context.Background()
 	errCh := make(chan error, 1)
@@ -472,7 +472,7 @@ func handshakePair(t *testing.T, id string) (*session.Session, *session.Session,
 		_, err := g.take(ctx, server, time.Time{}, time.Time{}, func(*session.Session) {})
 		errCh <- err
 	}()
-	dialer, err := g.dialAdmitted(ctx, client, id, caller, target, raw)
+	dialer, err := g.dialAdmitted(ctx, client, id, caller, target, "caller-id", "target-id", raw)
 	if err != nil {
 		t.Fatal(err)
 	}

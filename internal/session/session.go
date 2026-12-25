@@ -96,6 +96,8 @@ type offerState struct {
 	requestID string
 	callerKey string
 	targetKey string
+	callerID  string
+	targetID  string
 	key       HandshakeKey
 	priv      *ecdh.PrivateKey
 	eph       []byte
@@ -125,16 +127,18 @@ type Session struct {
 	notice   []byte
 }
 
-func Offer(requestID, callerKey, targetKey string, key HandshakeKey) ([]byte, *offerState, error) {
+func Offer(requestID, callerKey, targetKey, callerID, targetID string, key HandshakeKey) ([]byte, *offerState, error) {
 	priv, eph, err := newEph()
 	if err != nil {
 		return nil, nil, err
 	}
-	msg := handshake(typeOffer, requestID, callerKey, eph, nil, key)
+	msg := handshake(typeOffer, requestID, callerKey, targetKey, callerID, targetID, eph, nil, key)
 	st := &offerState{
 		requestID: requestID,
 		callerKey: callerKey,
 		targetKey: targetKey,
+		callerID:  callerID,
+		targetID:  targetID,
 		key:       key,
 		priv:      priv,
 		eph:       eph,
@@ -142,12 +146,12 @@ func Offer(requestID, callerKey, targetKey string, key HandshakeKey) ([]byte, *o
 	return msg, st, nil
 }
 
-func AcceptOffer(msg []byte, requestID, callerKey, targetKey string, key HandshakeKey, alreadyAdmitted bool) ([]byte, *Session, error) {
+func AcceptOffer(msg []byte, requestID, callerKey, targetKey, callerID, targetID string, key HandshakeKey, alreadyAdmitted bool) ([]byte, *Session, error) {
 	eph, mac, err := splitOffer(msg)
 	if err != nil {
 		return nil, nil, err
 	}
-	input := macInput(typeOffer, requestID, callerKey, eph, nil)
+	input := macInput(typeOffer, requestID, callerKey, targetKey, callerID, targetID, eph, nil)
 	sum := proofMAC(key[:], input)
 	if !hmac.Equal(sum, mac) {
 		return nil, nil, errRefused
@@ -167,7 +171,7 @@ func AcceptOffer(msg []byte, requestID, callerKey, targetKey string, key Handsha
 	if err != nil {
 		return nil, nil, err
 	}
-	reply := handshake(typeReply, requestID, callerKey, eph, mine, key)
+	reply := handshake(typeReply, requestID, callerKey, targetKey, callerID, targetID, eph, mine, key)
 	return reply, sess, nil
 }
 
@@ -180,7 +184,7 @@ func FinishOffer(reply []byte, state *offerState) (*Session, error) {
 	if err != nil {
 		return nil, err
 	}
-	input := macInput(typeReply, state.requestID, state.callerKey, state.eph, mine)
+	input := macInput(typeReply, state.requestID, state.callerKey, state.targetKey, state.callerID, state.targetID, state.eph, mine)
 	sum := proofMAC(state.key[:], input)
 	if !hmac.Equal(sum, mac) {
 		return nil, errRefused
@@ -237,7 +241,6 @@ func Open(sess *Session, frame []byte) (plaintext string, display bool, err erro
 	if perr != nil {
 		return "", false, perr
 	}
-	sess.applyAck(ack)
 	if typ != typeChat && typ != typeEnd {
 		return "", false, errRefused
 	}
@@ -249,11 +252,12 @@ func Open(sess *Session, frame []byte) (plaintext string, display bool, err erro
 	}
 	mk, next := chainStep(sess.recv)
 	defer clear(mk)
-	plain, oerr := openGCM(mk, otherDir(sess.sendDir), seq, ct)
+	plain, oerr := openGCM(mk, otherDir(sess.sendDir), seq, ct, frame[:chatHeader])
 	if oerr != nil {
 		clear(next)
 		return "", false, errRefused
 	}
+	sess.applyAck(ack)
 	if typ == typeEnd {
 		if plain != "" {
 			clear(next)
@@ -419,18 +423,24 @@ func (s *Session) sealLocked(typ byte, plaintext string, ack uint64) ([]byte, er
 	seq := s.nextSend
 	mk, next := chainStep(s.send)
 	defer clear(mk)
-	ct, err := sealGCM(mk, s.sendDir, seq, []byte(plaintext))
+	plain := []byte(plaintext)
+	gcm, err := gcmOf(mk)
 	if err != nil {
 		clear(next)
 		return nil, err
 	}
-	frame := make([]byte, chatHeader+len(ct))
-	frame[0] = typ
-	frame[1] = WireVersion
-	binary.BigEndian.PutUint64(frame[2:10], seq)
-	binary.BigEndian.PutUint64(frame[10:18], ack)
-	binary.BigEndian.PutUint32(frame[18:22], uint32(len(ct)))
-	copy(frame[chatHeader:], ct)
+	header := make([]byte, chatHeader)
+	header[0] = typ
+	header[1] = WireVersion
+	binary.BigEndian.PutUint64(header[2:10], seq)
+	binary.BigEndian.PutUint64(header[10:18], ack)
+	binary.BigEndian.PutUint32(header[18:22], uint32(len(plain)+gcm.Overhead()))
+	ct, err := sealGCM(mk, s.sendDir, seq, plain, header)
+	if err != nil {
+		clear(next)
+		return nil, err
+	}
+	frame := append(header, ct...)
 	if s.sent == nil {
 		s.sent = make(map[uint64][]byte)
 	}
@@ -501,7 +511,15 @@ func chainStep(chain []byte) (messageKey, next []byte) {
 }
 
 func derive(shared, proof []byte, caller, target, label string) ([]byte, error) {
-	return hkdf.Key(sha256.New, shared, proof, label+caller+target, chainBytes)
+	return hkdf.Key(sha256.New, shared, proof, string(deriveInfo(label, caller, target)), chainBytes)
+}
+
+func deriveInfo(label, caller, target string) []byte {
+	var out []byte
+	out = appendLen(out, []byte(label))
+	out = appendLen(out, []byte(caller))
+	out = appendLen(out, []byte(target))
+	return out
 }
 
 func newEph() (*ecdh.PrivateKey, []byte, error) {
@@ -527,7 +545,7 @@ func sharedSecret(priv *ecdh.PrivateKey, raw []byte) ([]byte, error) {
 	return priv.ECDH(remote)
 }
 
-func handshake(typ byte, requestID, callerKey string, dialerEph, listenerEph []byte, key HandshakeKey) []byte {
+func handshake(typ byte, requestID, callerKey, targetKey, callerID, targetID string, dialerEph, listenerEph []byte, key HandshakeKey) []byte {
 	var body []byte
 	if typ == typeOffer {
 		body = append([]byte{typ, WireVersion}, u16(requestID)...)
@@ -536,17 +554,29 @@ func handshake(typ byte, requestID, callerKey string, dialerEph, listenerEph []b
 	} else {
 		body = append([]byte{typ, WireVersion}, listenerEph...)
 	}
-	mac := proofMAC(key[:], macInput(typ, requestID, callerKey, dialerEph, listenerEph))
+	mac := proofMAC(key[:], macInput(typ, requestID, callerKey, targetKey, callerID, targetID, dialerEph, listenerEph))
 	return append(body, mac...)
 }
 
-func macInput(typ byte, requestID, callerKey string, dialerEph, listenerEph []byte) []byte {
-	out := []byte{typ, WireVersion}
-	out = append(out, requestID...)
-	out = append(out, callerKey...)
-	out = append(out, dialerEph...)
-	out = append(out, listenerEph...)
+func macInput(typ byte, requestID, callerKey, targetKey, callerID, targetID string, dialerEph, listenerEph []byte) []byte {
+	var out []byte
+	out = appendLen(out, []byte{typ})
+	out = appendLen(out, []byte{WireVersion})
+	out = appendLen(out, []byte(requestID))
+	out = appendLen(out, []byte(callerKey))
+	out = appendLen(out, []byte(targetKey))
+	out = appendLen(out, []byte(callerID))
+	out = appendLen(out, []byte(targetID))
+	out = appendLen(out, dialerEph)
+	out = appendLen(out, listenerEph)
 	return out
+}
+
+func appendLen(dst, field []byte) []byte {
+	var n [4]byte
+	binary.BigEndian.PutUint32(n[:], uint32(len(field)))
+	dst = append(dst, n[:]...)
+	return append(dst, field...)
 }
 
 func proofMAC(key, input []byte) []byte {
@@ -669,20 +699,20 @@ func splitResume(msg []byte) (id string, next, highest uint64, mac []byte, err e
 	return id, next, highest, mac, nil
 }
 
-func sealGCM(key []byte, dir byte, seq uint64, plain []byte) ([]byte, error) {
+func sealGCM(key []byte, dir byte, seq uint64, plain, aad []byte) ([]byte, error) {
 	gcm, err := gcmOf(key)
 	if err != nil {
 		return nil, err
 	}
-	return gcm.Seal(nil, nonce(dir, seq), plain, nil), nil
+	return gcm.Seal(nil, nonce(dir, seq), plain, aad), nil
 }
 
-func openGCM(key []byte, dir byte, seq uint64, ct []byte) (string, error) {
+func openGCM(key []byte, dir byte, seq uint64, ct, aad []byte) (string, error) {
 	gcm, err := gcmOf(key)
 	if err != nil {
 		return "", err
 	}
-	plain, err := gcm.Open(nil, nonce(dir, seq), ct, nil)
+	plain, err := gcm.Open(nil, nonce(dir, seq), ct, aad)
 	if err != nil {
 		return "", errRefused
 	}
