@@ -19,12 +19,17 @@ Working directory for the stack is `deployments/`. The recipe runs
 That starts the Connector and the cache, with the local-stack secrets
 in the compose environment. The Connector listens on TCP port 8080. The
 process listens for punch on UDP port 8081. Compose publishes
-`8081:8081` as TCP, so that UDP port is not published to the host.
+`8081:8081/udp`.
 `GET /health` answers `ok` when it is up, and the compose
 healthcheck runs `connector --ready`.
 
+The connector process listens on `:8080` inside the container, which is
+not a loopback address. This local stack sets `SURFACE_INSECURE` so that
+cleartext bind is allowed. That setting is for this local stack only.
+
 The dev token and the dev encryption key are for this local stack only.
-Do not use them for stage or production.
+Do not use them for stage or production. Stage and production recipes
+refuse those values before a container starts.
 
 This stack sets the source allowance to 240. Two Surfaces on one machine
 share one source. Their pending polls, heartbeats, lookup, connect, and
@@ -69,10 +74,10 @@ just server-production
 ```
 
 Both recipes build the image from `deployments/Dockerfile.connector`
-and run that image. They publish TCP 8080 and TCP 8081. The process
-listens for punch on UDP `:8081`. This recipe does not publish that
-UDP port. They do not use the local-stack token or the dev encryption
-key. They do not create a `staging` or `production` git branch.
+and run that image. They publish TCP 8080 and UDP 8081. The process
+listens for punch on UDP `:8081`. They refuse the local-stack token,
+Turso token, Redis password, and encryption key before a container
+starts. They do not create a `staging` or `production` git branch.
 
 Each recipe reads `SURFACE_TURSO_URL`, `SURFACE_TURSO_TOKEN`,
 `SURFACE_ENCRYPTION_KEY`, and `SURFACE_CONNECTOR_TOKEN` from the
@@ -83,6 +88,12 @@ whose value is a path the Connector can read. `SURFACE_REDIS_ADDR` and
 If a required variable is missing, empty, or whitespace, the recipe
 exits non-zero before a container starts. The message names the
 variable and does not print the value.
+
+If `SURFACE_CONNECTOR_TOKEN` is `dev`, `SURFACE_TURSO_TOKEN` is `dev`,
+`SURFACE_REDIS_PASSWORD` is `dev-redis`, or `SURFACE_ENCRYPTION_KEY` is
+the local-stack key, the recipe exits non-zero before a container
+starts. The message names the variable and does not print the value.
+The same check applies to a `*_FILE` value.
 
 ```sh
 export SURFACE_TURSO_URL=libsql://example
@@ -133,25 +144,26 @@ The recipe builds `deployments/Dockerfile.connector`. The build stage
 uses `golang:1.27.5-alpine`. The recipe requires the four
 `SURFACE_*` secrets above. It sets `SURFACE_PUNCH_ADDR=:8081`. It
 publishes 8080 and 8081 with
-`-p 8080:8080 -p 8081:8081`.
+`-p 8080:8080 -p 8081:8081/udp`.
 
-Those flags publish TCP. Punch listens on UDP. This recipe does not
-publish punch to other machines. Two people who cannot dial each
-other's listen address need a relay. Each `surface` sets `--relay` or
-`SURFACE_RELAY`. This recipe does not run a relay.
+Punch listens on UDP 8081 and is published to the host. Two people who
+cannot dial each other's listen address still need a relay when punch
+fails. Each `surface` sets `--relay` or `SURFACE_RELAY`. This recipe
+does not run a relay.
 
-The recipe does not mount TLS files. It does not create a DNS name.
-It does not pass `--tls-cert` or `--tls-key`. When both flags are
-unset, the connector speaks cleartext.
+The connector default listen is `:8080`, which is not loopback. Without
+TLS the process refuses to start unless `SURFACE_INSECURE` is `1` or
+`true`. The recipe forwards `SURFACE_INSECURE`, `SURFACE_TLS_CERT`, and
+`SURFACE_TLS_KEY`. It does not mount TLS files. It does not create a
+DNS name.
 
 Do not put a cleartext connector on a public address. The network can
-read peer addresses, peer keys, and the connector token. Use this
-recipe on a private network.
+read peer addresses, peer keys, and the connector token.
 
-Tell guests to use `http` on port 8080. This recipe does not enable
-TLS. Give them that URL and the `connector_token` value. `GET /health`
-on that URL returns a body that starts with `ok`. That route does not
-use the token.
+When TLS is unset and `SURFACE_INSECURE` is set, tell guests to use
+`http` on port 8080. Give them that URL and the connector token.
+`GET /health` on that URL returns a body that starts with `ok`. That
+route does not use the token. When TLS is set, guests use `https`.
 
 Tell each guest to pass a listen address the other peer can dial.
 `127.0.0.1` works only for two clients on one machine. The guest
@@ -190,7 +202,10 @@ After the program starts, use the commands in the dev client section.
 A terminal opens the keyboard UI. A pipe keeps the line commands.
 
 Direct sockets stay cleartext unless you pass `--direct-cert` and
-`--direct-key`. The just recipes do not pass those flags.
+`--direct-key`. A non-loopback listen address without those flags is
+refused unless you pass `--insecure` or set `SURFACE_INSECURE`. The
+just recipes do not pass those flags. The default listen address is
+loopback.
 
 ## When these pages change
 

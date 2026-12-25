@@ -16,7 +16,7 @@ services:
       dockerfile: deployments/Dockerfile.connector
     ports:
       - "8080:8080"
-      - "8081:8081"
+      - "8081:8081/udp"
     environment:
       SURFACE_TURSO_URL: file:/app/data/surface.db
       SURFACE_TURSO_TOKEN: dev
@@ -25,6 +25,9 @@ services:
       SURFACE_REDIS_ADDR: cache:6379
       SURFACE_REDIS_PASSWORD: dev-redis
       SURFACE_PUNCH_ADDR: ":8081"
+      # Local dev only. The connector listens on :8080 without TLS inside
+      # the container, which is a non-loopback bind.
+      SURFACE_INSECURE: "true"
       # Two Surfaces on this machine share one source. 240 covers their
       # pending polls, heartbeats, and one accept. The product default stays 60.
       SURFACE_SOURCE_ALLOWANCE: "240"

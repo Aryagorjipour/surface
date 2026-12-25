@@ -122,6 +122,9 @@ func run(args []string, lookup func(string) (string, bool), logger *slog.Logger,
 	if err != nil {
 		return err
 	}
+	if err := shared.RequireListenTLS(listenAddr.String(), cfg.direct, cfg.insecure); err != nil {
+		return err
+	}
 	identity, err := loadIdentity(lookup, cfg.rest[1])
 	if err != nil {
 		return err

@@ -64,6 +64,12 @@ First public release.
 
 ## [Unreleased]
 
+### Changed
+
+- Compose, the just recipes, and the connector image publish punch as UDP 8081.
+- A connector or Surface listen that is not loopback refuses to start without TLS unless `--insecure` or `SURFACE_INSECURE` is set. Loopback listens stay available for local dev.
+- Stage and production just recipes refuse the local-stack token, Turso token, Redis password, and encryption key before a container starts.
+
 v0.2.0 is the current tag.
 
 [Unreleased]: https://github.com/Aryagorjipour/surface/compare/v0.2.0...HEAD

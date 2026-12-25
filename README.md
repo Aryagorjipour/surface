@@ -12,7 +12,7 @@ Two people can chat in a terminal after the connector introduces them. One `surf
 
 Every caller uses one shared token. The connector does not keep user accounts. This repository does not publish a connector address. You get the URL and the token from the operator.
 
-The connector speaks cleartext unless `--tls-cert` and `--tls-key` are both set. A direct socket uses `ws` unless you set `--direct-cert` and `--direct-key`. With both set, the socket uses `wss`. Do not put a cleartext connector on a public address. The network can read peer addresses, peer keys, and the connector token.
+The connector speaks cleartext unless `--tls-cert` and `--tls-key` are both set. A non-loopback listen without those flags is refused unless `--insecure` or `SURFACE_INSECURE` is set. Loopback listens stay available for local dev. A direct socket uses `ws` unless you set `--direct-cert` and `--direct-key`. With both set, the socket uses `wss`. The same non-loopback rule applies to that listen address. Do not put a cleartext connector on a public address. The network can read peer addresses, peer keys, and the connector token.
 
 The relay is temporary and optional. Stored fields are in [DATA.md](DATA.md). The run book is [deployments/README.md](deployments/README.md). The release notes are in [CHANGELOG.md](CHANGELOG.md). The license is [MIT](LICENSE).
 

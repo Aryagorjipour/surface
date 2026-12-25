@@ -29,6 +29,10 @@ func TestComposeStack(t *testing.T) {
 		"/app/connector --ready",
 		"SURFACE_PUNCH_ADDR",
 		":8081",
+		"\"8081:8081/udp\"",
+		"SURFACE_INSECURE",
+		"\"true\"",
+		"Local dev only",
 		"SURFACE_SOURCE_ALLOWANCE",
 		"\"240\"",
 		"deployments/Dockerfile.connector",
@@ -37,10 +41,22 @@ func TestComposeStack(t *testing.T) {
 			t.Fatalf("compose missing %q", want)
 		}
 	}
+	if strings.Contains(text, "\"8081:8081\"") {
+		t.Fatal("compose publishes punch as TCP")
+	}
 	if strings.Contains(text, "redis:6379") {
 		t.Fatal("compose sets redis_addr to redis:6379")
 	}
 	if strings.Contains(text, "hashicorp/") || strings.Contains(text, "8200") {
 		t.Fatal("compose still starts a secret-store service")
+	}
+
+	image, err := os.ReadFile("../../deployments/Dockerfile.connector")
+	if err != nil {
+		t.Fatal(err)
+	}
+	docker := string(image)
+	if !strings.Contains(docker, "EXPOSE 8080") || !strings.Contains(docker, "EXPOSE 8081/udp") {
+		t.Fatalf("Dockerfile expose:\n%s", docker)
 	}
 }

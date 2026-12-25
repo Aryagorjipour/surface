@@ -28,6 +28,7 @@ type surfaceConfig struct {
 	mailbox   time.Duration
 	direct    shared.CertPair
 	directCA  string
+	insecure  bool
 	rest      []string
 }
 
@@ -53,6 +54,8 @@ func surfaceHelp() string {
         direct tls private key (default unset)
   --direct-ca path
         direct tls root (default the system pool)
+  --insecure
+        allow a non-loopback listen without TLS (default off)
   --config path
         config file (default unset)
   --help
@@ -117,6 +120,7 @@ func parseSurface(args []string, lookup func(string) (string, bool)) (surfaceCon
 	directCert := fs.String("direct-cert", "", "direct tls certificate")
 	directKey := fs.String("direct-key", "", "direct tls private key")
 	directCA := fs.String("direct-ca", "", "direct tls root")
+	insecureFlag := fs.Bool("insecure", false, "allow cleartext on a non-loopback listen")
 	configPath := fs.String("config", "", "config file")
 	if err := fs.Parse(args); err != nil {
 		return surfaceConfig{}, err
@@ -208,6 +212,10 @@ func parseSurface(args []string, lookup func(string) (string, bool)) (surfaceCon
 	if err != nil {
 		return surfaceConfig{}, err
 	}
+	insecure, err := resolveSurfaceInsecure(set["insecure"], *insecureFlag, lookup)
+	if err != nil {
+		return surfaceConfig{}, err
+	}
 	return surfaceConfig{
 		heartbeat: hb,
 		resume:    window,
@@ -219,8 +227,19 @@ func parseSurface(args []string, lookup func(string) (string, bool)) (surfaceCon
 		mailbox:   mailboxTTL,
 		direct:    pair,
 		directCA:  caPath,
+		insecure:  insecure,
 		rest:      fs.Args(),
 	}, nil
+}
+
+func resolveSurfaceInsecure(flagSet, flagVal bool, lookup func(string) (string, bool)) (bool, error) {
+	if flagSet {
+		return flagVal, nil
+	}
+	if raw, ok := lookup("SURFACE_INSECURE"); ok {
+		return shared.ParseBoolSetting("SURFACE_INSECURE", raw)
+	}
+	return false, nil
 }
 
 func mailboxDuration(flagSet bool, flagVal string, lookup func(string) (string, bool), file map[string]string) (time.Duration, error) {

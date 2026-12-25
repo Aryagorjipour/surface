@@ -45,6 +45,7 @@ func TestSurfaceHelp(t *testing.T) {
 		"--resume-window", "60s",
 		"--pending-poll", "2s",
 		"--max-chats", "4",
+		"--insecure",
 	} {
 		if !strings.Contains(text, want) {
 			t.Fatalf("help missing %q\n%s", want, text)
@@ -174,7 +175,7 @@ func TestLogsOmitKeyAndAddress(t *testing.T) {
 
 	var buf lockedBuffer
 	logger := slog.New(slog.NewTextHandler(&buf, nil))
-	err := run([]string{srv.URL, key, addr}, func(k string) (string, bool) {
+	err := run([]string{"--insecure", srv.URL, key, addr}, func(k string) (string, bool) {
 		if k == "SURFACE_CONNECTOR_TOKEN" {
 			return token, true
 		}
@@ -694,5 +695,85 @@ func TestLimitLaunchAndAudit(t *testing.T) {
 	}
 	if mine.limitWarn != "open chats stay open; new chats are blocked" {
 		t.Fatalf("warning %q", mine.limitWarn)
+	}
+}
+
+func TestSurfaceListenTLS(t *testing.T) {
+	var posts int
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost && r.URL.Path == "/peers" {
+			posts++
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"ok":true}`))
+	}))
+	defer srv.Close()
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	token := func(k string) (string, bool) {
+		if k == "SURFACE_CONNECTOR_TOKEN" {
+			return "surface-test-bearer", true
+		}
+		return "", false
+	}
+
+	err := run([]string{srv.URL, "peer-key", "0.0.0.0:0"}, token, logger, strings.NewReader(""))
+	if err == nil || !strings.Contains(err.Error(), "0.0.0.0:0") || !strings.Contains(err.Error(), "--insecure") {
+		t.Fatalf("public cleartext: %v", err)
+	}
+	if posts != 0 {
+		t.Fatalf("public cleartext posted %d", posts)
+	}
+
+	err = run([]string{srv.URL, "peer-key", ":0"}, token, logger, strings.NewReader(""))
+	if err == nil || !strings.Contains(err.Error(), "--insecure") {
+		t.Fatalf("empty host: %v", err)
+	}
+
+	err = run([]string{"--insecure", srv.URL, "peer-key", "0.0.0.0:0"}, token, logger, strings.NewReader(""))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if posts != 1 {
+		t.Fatalf("insecure posts %d", posts)
+	}
+
+	posts = 0
+	err = run([]string{srv.URL, "peer-key", "0.0.0.0:0"}, func(k string) (string, bool) {
+		if k == "SURFACE_CONNECTOR_TOKEN" {
+			return "surface-test-bearer", true
+		}
+		if k == "SURFACE_INSECURE" {
+			return "1", true
+		}
+		return "", false
+	}, logger, strings.NewReader(""))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if posts != 1 {
+		t.Fatalf("env insecure posts %d", posts)
+	}
+
+	posts = 0
+	err = run([]string{srv.URL, "peer-key", "127.0.0.1:0"}, token, logger, strings.NewReader(""))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if posts != 1 {
+		t.Fatalf("loopback posts %d", posts)
+	}
+
+	posts = 0
+	err = run([]string{srv.URL, "peer-key", "[::1]:0"}, token, logger, strings.NewReader(""))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if posts != 1 {
+		t.Fatalf("ipv6 loopback posts %d", posts)
+	}
+
+	cfg, err := parseSurface([]string{"--insecure", "http://127.0.0.1:8080", "alice"}, nil)
+	if err != nil || !cfg.insecure {
+		t.Fatalf("parse insecure %+v %v", cfg.insecure, err)
 	}
 }
