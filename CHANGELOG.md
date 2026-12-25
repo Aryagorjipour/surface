@@ -74,6 +74,7 @@ First public release.
 
 ### Changed
 
+- The relay header is `surface-relay-v2` plus an HMAC token derived from the two identity keys and the request id. The request id is not written on that header. A `surface-relay-v1` header is refused.
 - `session.PublicText` and `session.ParsePublic` use unpadded base64url. On store open, name-keyed `peers` rows are dropped.
 
 ### Fixed
