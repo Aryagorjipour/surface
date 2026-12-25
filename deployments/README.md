@@ -16,15 +16,15 @@ just server-dev
 
 Working directory for the stack is `deployments/`. The recipe runs
 `docker compose up` and reads `deployments/docker-compose.yml` only.
-That starts the Connector, the cache, and the dev Vault, then loads the
-local-stack secrets. The Connector listens on TCP port 8080. The
+That starts the Connector and the cache, with the local-stack secrets
+in the compose environment. The Connector listens on TCP port 8080. The
 process listens for punch on UDP port 8081. Compose publishes
 `8081:8081` as TCP, so that UDP port is not published to the host.
 `GET /health` answers `ok` when it is up, and the compose
 healthcheck runs `connector --ready`.
 
-The dev token, the dev encryption key, and the dev Vault root token are
-for this local stack only. Do not use them for stage or production.
+The dev token and the dev encryption key are for this local stack only.
+Do not use them for stage or production.
 
 This stack sets the source allowance to 240. Two Surfaces on one machine
 share one source. Their pending polls, heartbeats, lookup, connect, and
@@ -71,26 +71,28 @@ just server-production
 Both recipes build the image from `deployments/Dockerfile.connector`
 and run that image. They publish TCP 8080 and TCP 8081. The process
 listens for punch on UDP `:8081`. This recipe does not publish that
-UDP port. They do not start Vault dev mode. They do not use the
-local-stack token, the dev encryption key, or the dev Vault root token.
-They do not create a `staging` or `production` git branch.
+UDP port. They do not use the local-stack token or the dev encryption
+key. They do not create a `staging` or `production` git branch.
 
-Each recipe reads `VAULT_ADDR` and `VAULT_TOKEN` from the environment.
-The address must be reachable from inside the container. The token is
-the token for that environment's Vault. The Connector still reads
-`secret/data/surface/connector` at startup.
+Each recipe reads `SURFACE_TURSO_URL`, `SURFACE_TURSO_TOKEN`,
+`SURFACE_ENCRYPTION_KEY`, and `SURFACE_CONNECTOR_TOKEN` from the
+environment. Each of those names may instead be set as `NAME_FILE`,
+whose value is a path the Connector can read. `SURFACE_REDIS_ADDR` and
+`SURFACE_REDIS_PASSWORD` are optional and use the same `_FILE` form.
 
-If either variable is missing, empty, or whitespace, the recipe exits
-non-zero before a container starts. The message names the variable and
-does not print the value.
+If a required variable is missing, empty, or whitespace, the recipe
+exits non-zero before a container starts. The message names the
+variable and does not print the value.
 
 ```sh
-export VAULT_ADDR=https://vault.example
-export VAULT_TOKEN=...
+export SURFACE_TURSO_URL=libsql://example
+export SURFACE_TURSO_TOKEN=...
+export SURFACE_ENCRYPTION_KEY=...
+export SURFACE_CONNECTOR_TOKEN=...
 just server-stage
 ```
 
-Do not put the token in the command line. The recipe forwards the two
+Do not put the secrets in the command line. The recipe forwards the
 variables into the container without printing them.
 
 `server-dev` already binds 8080 and 8081. Starting stage or production
@@ -104,31 +106,33 @@ Ctrl+C stops the container. The recipe removes it on exit.
 Use this when people on other machines will use the connector this
 machine starts.
 
-Put the connector secrets in Vault at `secret/data/surface/connector`
-before you start.
+Set the connector secrets in the environment before you start.
 
-Set these required keys:
+Set these required variables:
 
-- `turso_url`
-- `turso_token`
-- `encryption_key` as base64 of 32 bytes
-- `connector_token`
+- `SURFACE_TURSO_URL`
+- `SURFACE_TURSO_TOKEN`
+- `SURFACE_ENCRYPTION_KEY` as base64 of 32 bytes
+- `SURFACE_CONNECTOR_TOKEN`
 
-`redis_addr` and `redis_password` are optional. Leave `redis_addr`
-empty, or set it to `redis:6379`, to leave Redis off. Any other
-address requires `redis_password`.
+Each of those names also accepts a `_FILE` variant. `SURFACE_TURSO_TOKEN`
+is required even when the URL is a `file:` database.
 
-Do not copy the local-stack token, encryption key, or Vault root
-token. [DATA.md](../DATA.md) lists those values.
+`SURFACE_REDIS_ADDR` and `SURFACE_REDIS_PASSWORD` are optional. Leave
+`SURFACE_REDIS_ADDR` empty, or set it to `redis:6379`, to leave Redis
+off. Any other address requires `SURFACE_REDIS_PASSWORD`.
 
-Set `VAULT_ADDR` and `VAULT_TOKEN` as the stage and production section
+Do not copy the local-stack token or encryption key.
+[DATA.md](../DATA.md) lists those values.
+
+Set the required variables as the stage and production section
 describes. Then run `just server-production`. `just server-stage` uses
 the same Dockerfile, ports, and flags.
 
 The recipe builds `deployments/Dockerfile.connector`. The build stage
-uses `golang:1.27.4-alpine`. The recipe requires `VAULT_ADDR` and
-`VAULT_TOKEN`. It sets `SURFACE_PUNCH_ADDR=:8081`. It publishes 8080
-and 8081 with
+uses `golang:1.27.5-alpine`. The recipe requires the four
+`SURFACE_*` secrets above. It sets `SURFACE_PUNCH_ADDR=:8081`. It
+publishes 8080 and 8081 with
 `-p 8080:8080 -p 8081:8081`.
 
 Those flags publish TCP. Punch listens on UDP. This recipe does not
@@ -196,10 +200,10 @@ this file in the same change when any of these change:
 - Connector or Surface invocation, including flags, environment names,
   config-file keys, defaults, the listen address, `GET /health`, or
   `connector --ready`
-- Compose services, images, published ports, the bootstrap secret path,
-  or the local-stack credential
-- Which environment may use Vault dev mode, the dev token, or
-  `redis:6379` as the disabled cache address
+- Compose services, images, published ports, or the local-stack
+  credential
+- Which environment may use the dev token, or `redis:6379` as the
+  disabled cache address
 - Punch or relay settings a person must set in order to run
 - The set of just recipes, their names, or their arguments
 
