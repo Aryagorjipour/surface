@@ -20,7 +20,7 @@ func TestOperatorPrecedence(t *testing.T) {
 		def.Limits.MaxAddressChars != 256 || def.Limits.MaxIDChars != 64 || def.Limits.MaxBodyBytes != 8192 {
 		t.Fatalf("limit defaults %+v", def.Limits)
 	}
-	if def.CacheSet || def.SecretStoreSet || def.TraceSet {
+	if def.CacheSet || def.TraceSet {
 		t.Fatalf("unset addresses were set: %+v", def)
 	}
 
@@ -83,8 +83,10 @@ func TestOperatorPrecedence(t *testing.T) {
 
 	const sentinel = "SENTINEL-SECRET-VALUE"
 	for _, name := range []string{
-		"connector_token", "VAULT_TOKEN", "TURSO_TOKEN", "turso_token", "ENCRYPTION_KEY", "encryption_key",
+		"connector_token", "TURSO_TOKEN", "turso_token", "ENCRYPTION_KEY", "encryption_key",
 		"REDIS_PASSWORD", "redis_password", "TURSO_URL", "turso_url", "SURFACE_CONNECTOR_TOKEN", "CONNECTOR_TOKEN",
+		"SURFACE_TURSO_URL", "SURFACE_TURSO_TOKEN", "SURFACE_ENCRYPTION_KEY", "SURFACE_REDIS_PASSWORD",
+		"SURFACE_TURSO_URL_FILE", "SURFACE_ENCRYPTION_KEY_FILE", "SURFACE_CONNECTOR_TOKEN_FILE",
 	} {
 		secretPath := filepath.Join(dir, name+".env")
 		if err := os.WriteFile(secretPath, []byte(name+"="+sentinel+"\n"), 0o644); err != nil {

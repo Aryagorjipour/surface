@@ -18,16 +18,12 @@ func TestComposeStack(t *testing.T) {
 		"\"6379:6379\"",
 		"redis-cli",
 		"ping",
-		"vault status",
-		"http://127.0.0.1:8200",
-		"vault kv put",
-		"secret/surface/connector",
-		"turso_url=file:/app/data/surface.db",
-		"turso_token=dev",
-		"encryption_key=ZGV2LXN1cmZhY2Uta2V5LWRldi1zdXJmYWNlLWtleSE=",
-		"connector_token=dev",
-		"redis_addr=cache:6379",
-		"redis_password=dev-redis",
+		"SURFACE_TURSO_URL: file:/app/data/surface.db",
+		"SURFACE_TURSO_TOKEN: dev",
+		"SURFACE_ENCRYPTION_KEY: ZGV2LXN1cmZhY2Uta2V5LWRldi1zdXJmYWNlLWtleSE=",
+		"SURFACE_CONNECTOR_TOKEN: dev",
+		"SURFACE_REDIS_ADDR: cache:6379",
+		"SURFACE_REDIS_PASSWORD: dev-redis",
 		"--requirepass",
 		"dev-redis",
 		"/app/connector --ready",
@@ -43,5 +39,8 @@ func TestComposeStack(t *testing.T) {
 	}
 	if strings.Contains(text, "redis:6379") {
 		t.Fatal("compose sets redis_addr to redis:6379")
+	}
+	if strings.Contains(text, "hashicorp/") || strings.Contains(text, "8200") {
+		t.Fatal("compose still starts a secret-store service")
 	}
 }

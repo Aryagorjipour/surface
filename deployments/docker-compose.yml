@@ -10,34 +10,6 @@ services:
       timeout: 3s
       retries: 5
 
-  vault:
-    image: hashicorp/vault:1.17
-    ports:
-      - "8200:8200"
-    environment:
-      VAULT_DEV_ROOT_TOKEN_ID: root
-      VAULT_DEV_LISTEN_ADDRESS: 0.0.0.0:8200
-      VAULT_ADDR: http://127.0.0.1:8200
-    cap_add:
-      - IPC_LOCK
-    command: server -dev
-    healthcheck:
-      test: vault status
-      interval: 5s
-      timeout: 3s
-      retries: 10
-
-  bootstrap:
-    image: hashicorp/vault:1.17
-    restart: "no"
-    depends_on:
-      vault:
-        condition: service_healthy
-    environment:
-      VAULT_ADDR: http://vault:8200
-      VAULT_TOKEN: root
-    command: vault kv put secret/surface/connector turso_url=file:/app/data/surface.db turso_token=dev encryption_key=ZGV2LXN1cmZhY2Uta2V5LWRldi1zdXJmYWNlLWtleSE= connector_token=dev redis_addr=cache:6379 redis_password=dev-redis
-
   connector:
     build:
       context: ..
@@ -46,8 +18,12 @@ services:
       - "8080:8080"
       - "8081:8081"
     environment:
-      VAULT_ADDR: http://vault:8200
-      VAULT_TOKEN: root
+      SURFACE_TURSO_URL: file:/app/data/surface.db
+      SURFACE_TURSO_TOKEN: dev
+      SURFACE_ENCRYPTION_KEY: ZGV2LXN1cmZhY2Uta2V5LWRldi1zdXJmYWNlLWtleSE=
+      SURFACE_CONNECTOR_TOKEN: dev
+      SURFACE_REDIS_ADDR: cache:6379
+      SURFACE_REDIS_PASSWORD: dev-redis
       SURFACE_PUNCH_ADDR: ":8081"
       # Two Surfaces on this machine share one source. 240 covers their
       # pending polls, heartbeats, and one accept. The product default stays 60.
@@ -57,10 +33,6 @@ services:
     depends_on:
       cache:
         condition: service_healthy
-      vault:
-        condition: service_healthy
-      bootstrap:
-        condition: service_completed_successfully
     healthcheck:
       test: /app/connector --ready
       interval: 5s

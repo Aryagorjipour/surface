@@ -24,8 +24,6 @@ type Operator struct {
 	Limits          Config
 	CacheAddr       string
 	CacheSet        bool
-	SecretStoreAddr string
-	SecretStoreSet  bool
 	TraceEndpoint   string
 	TraceSet        bool
 	Punch           string
@@ -60,8 +58,6 @@ func ConnectorHelp() string {
         max body bytes (default 8192)
   --cache-addr address
         cache address (default unset)
-  --secret-store-addr address
-        secret store address (default the Vault client address)
   --trace-endpoint endpoint
         trace endpoint (default unset)
   --punch address
@@ -95,7 +91,6 @@ var connectorFileKeys = map[string]struct{}{
 	"SURFACE_MAX_ID_CHARS":         {},
 	"SURFACE_MAX_BODY_BYTES":       {},
 	"SURFACE_CACHE_ADDR":           {},
-	"VAULT_ADDR":                   {},
 	"OTEL_EXPORTER_OTLP_ENDPOINT":  {},
 	"SURFACE_PUNCH_ADDR":           {},
 	"SURFACE_MAILBOX":              {},
@@ -106,19 +101,29 @@ var connectorFileKeys = map[string]struct{}{
 }
 
 var secretFileNames = map[string]struct{}{
-	"TURSO_URL":               {},
-	"turso_url":               {},
-	"TURSO_TOKEN":             {},
-	"turso_token":             {},
-	"ENCRYPTION_KEY":          {},
-	"encryption_key":          {},
-	"REDIS_PASSWORD":          {},
-	"redis_password":          {},
-	"CONNECTOR_TOKEN":         {},
-	"connector_token":         {},
-	"VAULT_TOKEN":             {},
-	"SURFACE_CONNECTOR_TOKEN": {},
-	"SURFACE_IDENTITY_SEED":   {},
+	"TURSO_URL":                    {},
+	"turso_url":                    {},
+	"TURSO_TOKEN":                  {},
+	"turso_token":                  {},
+	"ENCRYPTION_KEY":               {},
+	"encryption_key":               {},
+	"REDIS_PASSWORD":               {},
+	"redis_password":               {},
+	"CONNECTOR_TOKEN":              {},
+	"connector_token":              {},
+	"SURFACE_TURSO_URL":            {},
+	"SURFACE_TURSO_URL_FILE":       {},
+	"SURFACE_TURSO_TOKEN":          {},
+	"SURFACE_TURSO_TOKEN_FILE":     {},
+	"SURFACE_ENCRYPTION_KEY":       {},
+	"SURFACE_ENCRYPTION_KEY_FILE":  {},
+	"SURFACE_CONNECTOR_TOKEN":      {},
+	"SURFACE_CONNECTOR_TOKEN_FILE": {},
+	"SURFACE_REDIS_ADDR":           {},
+	"SURFACE_REDIS_ADDR_FILE":      {},
+	"SURFACE_REDIS_PASSWORD":       {},
+	"SURFACE_REDIS_PASSWORD_FILE":  {},
+	"SURFACE_IDENTITY_SEED":        {},
 }
 
 // ParseOperator applies defaults, then the file, then the environment, then set flags.
@@ -141,7 +146,6 @@ func ParseOperator(args []string, lookup func(string) (string, bool)) (Operator,
 	maxID := fs.String("max-id-chars", "64", "max id characters")
 	maxBody := fs.String("max-body-bytes", "8192", "max body bytes")
 	cacheAddr := fs.String("cache-addr", "", "cache address")
-	secretAddr := fs.String("secret-store-addr", "", "secret store address")
 	trace := fs.String("trace-endpoint", "", "trace endpoint")
 	punch := fs.String("punch", "127.0.0.1:8081", "punch listen address")
 	mailboxFlag := fs.String("mailbox", "", "mailbox TTL")
@@ -187,7 +191,7 @@ func ParseOperator(args []string, lookup func(string) (string, bool)) (Operator,
 	}
 
 	merged := func(name string) (string, bool) {
-		return mergedValue(name, set, flagValue(name, listen, life, heartbeat, maintenance, source, keyAllow, maxKey, maxAddr, maxID, maxBody, cacheAddr, secretAddr, trace, configPath), lookup, file)
+		return mergedValue(name, set, flagValue(name, listen, life, heartbeat, maintenance, source, keyAllow, maxKey, maxAddr, maxID, maxBody, cacheAddr, trace, configPath), lookup, file)
 	}
 	limits, err := ParseLimitConfig(merged)
 	if err != nil {
@@ -211,7 +215,6 @@ func ParseOperator(args []string, lookup func(string) (string, bool)) (Operator,
 
 	listenAddr, _ := pick(set["listen"], *listen, lookup, file, "SURFACE_LISTEN_ADDR", ":8080", true)
 	cache, cacheSet := pick(set["cache-addr"], *cacheAddr, lookup, file, "SURFACE_CACHE_ADDR", "", false)
-	vaultAddr, vaultSet := pick(set["secret-store-addr"], *secretAddr, lookup, file, "VAULT_ADDR", "", true)
 	traceEndpoint, traceSet := pick(set["trace-endpoint"], *trace, lookup, file, "OTEL_EXPORTER_OTLP_ENDPOINT", "", true)
 	punchAddr, punchSet := resolvePunch(set["punch"], *punch, lookup, file)
 	mailboxTTL, err := mailboxDuration(set["mailbox"], *mailboxFlag, lookup, file)
@@ -237,8 +240,6 @@ func ParseOperator(args []string, lookup func(string) (string, bool)) (Operator,
 		Limits:          limits,
 		CacheAddr:       cache,
 		CacheSet:        cacheSet,
-		SecretStoreAddr: vaultAddr,
-		SecretStoreSet:  vaultSet,
 		TraceEndpoint:   traceEndpoint,
 		TraceSet:        traceSet,
 		Punch:           punchAddr,
@@ -316,7 +317,7 @@ func resolvePunch(flagSet bool, flagVal string, lookup func(string) (string, boo
 	return "127.0.0.1:8081", false
 }
 
-func flagValue(name string, listen, life, heartbeat, maintenance, source, keyAllow, maxKey, maxAddr, maxID, maxBody, cacheAddr, secretAddr, trace, configPath *string) string {
+func flagValue(name string, listen, life, heartbeat, maintenance, source, keyAllow, maxKey, maxAddr, maxID, maxBody, cacheAddr, trace, configPath *string) string {
 	switch name {
 	case "SURFACE_LISTEN_ADDR":
 		return *listen
@@ -340,8 +341,6 @@ func flagValue(name string, listen, life, heartbeat, maintenance, source, keyAll
 		return *maxBody
 	case "SURFACE_CACHE_ADDR":
 		return *cacheAddr
-	case "VAULT_ADDR":
-		return *secretAddr
 	case "OTEL_EXPORTER_OTLP_ENDPOINT":
 		return *trace
 	case "SURFACE_CONFIG":
@@ -375,8 +374,6 @@ func envNameForFlag(flagName string) string {
 		return "SURFACE_MAX_BODY_BYTES"
 	case "cache-addr":
 		return "SURFACE_CACHE_ADDR"
-	case "secret-store-addr":
-		return "VAULT_ADDR"
 	case "trace-endpoint":
 		return "OTEL_EXPORTER_OTLP_ENDPOINT"
 	case "config":
@@ -391,7 +388,7 @@ func mergedValue(name string, set map[string]bool, flagVal string, lookup func(s
 	for _, candidate := range []string{
 		"listen", "request-lifetime", "heartbeat-interval", "maintenance-interval",
 		"source-allowance", "key-allowance", "max-key-chars", "max-address-chars",
-		"max-id-chars", "max-body-bytes", "cache-addr", "secret-store-addr",
+		"max-id-chars", "max-body-bytes", "cache-addr",
 		"trace-endpoint", "config",
 	} {
 		if envNameForFlag(candidate) == name {
