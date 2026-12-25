@@ -2,17 +2,21 @@
 
 Surface is terminal chat for two peers. Each person runs `surface`. A connector introduces the peers. The connector does not carry the chat.
 
-In v0.2.0, the peers try a direct socket, then punch, then an optional relay. The relay is a TCP address that `surface` dials with `--relay` or `SURFACE_RELAY`. It carries that chat only until the direct handshake succeeds, and no longer than 20 seconds.
+In v0.3.0, a peer is the unpadded base64url X25519 public key. Display labels stay on the client. The peers try a direct socket, then punch, then an optional relay. The relay is a TCP address that `surface` dials with `--relay` or `SURFACE_RELAY`. It carries that chat only until the direct handshake succeeds, and no longer than 20 seconds.
 
 ## Status
 
-The release is [v0.2.0](https://github.com/Aryagorjipour/surface/releases/tag/v0.2.0), The Borrowed Relay, published on 2026-11-27.
+The release is [v0.3.0](https://github.com/Aryagorjipour/surface/releases/tag/v0.3.0), The Key Is the Name, published on 2026-12-25.
 
 Two people can chat in a terminal after the connector introduces them. One `surface` can keep several direct chats open. The limit commands are in [CHANGELOG.md](CHANGELOG.md). Punch and the relay are optional. The mailbox stays off unless `SURFACE_MAILBOX` is a positive duration on the connector and on `surface`.
 
-Each caller proves possession of its identity key and uses a short-lived session token. The connector may also require an optional network-join token. This repository does not publish a connector address. You get the URL, and the join token when one is set, from the operator.
+The second `surface` argument is a local identity file name. The connector identity is the public key derived from that seed. After start, `lookup` of that local name prints this client's public key. `lookup` and `connect` take a peer public key, or a local label bound with `label`. `fingerprint` prints a short hash of a public key. `surface` pins a peer key on first use in `surface-peers/<my-key>/pins.json`. A changed key keeps the old pin until `trust`.
 
-The connector speaks cleartext unless `--tls-cert` and `--tls-key` are both set. A non-loopback listen without those flags is refused unless `--insecure` or `SURFACE_INSECURE` is set. Loopback listens stay available for local dev. A direct socket uses `ws` unless you set `--direct-cert` and `--direct-key`. With both set, the socket uses `wss`. The same non-loopback rule applies to that listen address. Do not put a cleartext connector on a public address. The network can read peer addresses, peer keys, and the connector token.
+Each caller proves possession of its identity key on `POST /auth/challenge` and `POST /auth/verify`, then sends a short-lived session token in `X-Surface-Session`. The connector may also require an optional network-join token in `SURFACE_CONNECTOR_TOKEN`. When that token is unset, the connector runs as an open public network and still requires the session token. This repository does not publish a connector address. You get the URL, and the join token when one is set, from the operator.
+
+v0.2.0 clients, mailbox drops, and relay headers do not interoperate with v0.3.0. Upgrade the connector and every Surface client together.
+
+The connector speaks cleartext unless `--tls-cert` and `--tls-key` are both set. A non-loopback listen, including `0.0.0.0`, without those flags is refused unless `--insecure` or `SURFACE_INSECURE` is set. Loopback listens stay available for local dev. A direct socket uses `ws` unless you set `--direct-cert` and `--direct-key`. With both set, the socket uses `wss`. The same non-loopback rule applies to that listen address. Do not put a cleartext connector on a public address. The network can read peer addresses, peer keys, and the connector token.
 
 The relay is temporary and optional. Stored fields are in [DATA.md](DATA.md). The run book is [deployments/README.md](deployments/README.md). The release notes are in [CHANGELOG.md](CHANGELOG.md). The license is [MIT](LICENSE).
 
@@ -22,12 +26,14 @@ The dev stack, stage, and production steps are in [deployments/README.md](deploy
 
 ## Use a connector
 
-The operator gives you the connector URL and the token. Run a v0.2.0 release binary. The steps are in [deployments/README.md](deployments/README.md).
+The operator gives you the connector URL, and the join token when one is set. Run a v0.3.0 release binary. The steps are in [deployments/README.md](deployments/README.md).
 
 ```sh
 export SURFACE_CONNECTOR_TOKEN=<token>
-./surface_v0.2.0_linux_amd64 <connector-url> <my-key> <listen-addr>
+./surface_v0.3.0_linux_amd64 <connector-url> <my-key> <listen-addr>
 ```
+
+Omit `SURFACE_CONNECTOR_TOKEN` when the operator left the join token unset. `<my-key>` is the local identity file name. It is one path segment. It is not the connector peer key.
 
 The listen address is the address the other peer dials. The default is `127.0.0.1:9001`. Use that when both clients are on one machine. A person on another machine needs an address that machine can reach.
 
@@ -35,19 +41,19 @@ The listen address is the address the other peer dials. The default is `127.0.0.
 
 ## Publish a release
 
-The latest release is [v0.2.0](https://github.com/Aryagorjipour/surface/releases/tag/v0.2.0).
+The latest release is [v0.3.0](https://github.com/Aryagorjipour/surface/releases/tag/v0.3.0).
 
 Push a tag that matches `vMAJOR.MINOR.PATCH`.
 The tag has no leading zeros and no pre-release suffix.
 The release workflow then builds `connector` and `surface`, writes `SHA256SUMS`, attests SLSA provenance, and uploads the GitHub release.
 A second run for the same tag replaces the uploaded files.
 The workflow pushes `ghcr.io/aryagorjipour/surface-connector` with the git tag and with `latest`.
-For this release the image is `ghcr.io/aryagorjipour/surface-connector:v0.2.0`.
+For this release the image is `ghcr.io/aryagorjipour/surface-connector:v0.3.0`.
 This workflow does not sign the connector container image.
 
 The binaries cover `linux_amd64`, `linux_arm64`, `darwin_amd64`, `darwin_arm64`, and `windows_amd64`.
 Windows file names end in `.exe`.
-A file name looks like `surface_v0.2.0_linux_amd64`.
+A file name looks like `surface_v0.3.0_linux_amd64`.
 
 ## Verify a release
 
@@ -56,7 +62,7 @@ In the directory that contains both files, check the digest and the signed prove
 
 ```sh
 sha256sum -c SHA256SUMS
-gh attestation verify surface_v0.2.0_linux_amd64 --repo Aryagorjipour/surface
+gh attestation verify surface_v0.3.0_linux_amd64 --repo Aryagorjipour/surface
 ```
 
 `sha256sum -c` compares the file with `SHA256SUMS`.
@@ -69,7 +75,7 @@ Their check is separate from the attestation.
 ## Other pages
 
 - [Run a connector](deployments/README.md)
-- [What v0.2.0 stores](DATA.md)
+- [What v0.3.0 stores](DATA.md)
 - [Changelog](CHANGELOG.md)
 - [Contributing](CONTRIBUTING.md)
 - [Code of conduct](CODE_OF_CONDUCT.md)

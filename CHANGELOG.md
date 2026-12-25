@@ -4,6 +4,8 @@
 
 ## [0.3.0] - 2026-12-25
 
+**The Key Is the Name**
+
 This release covers Wave 1 (S01, S02, S04) and Wave 2 (S03). Upgrade the connector and every Surface client together. v0.2.0 clients, mailbox drops, and relay headers do not interoperate with v0.3.0.
 
 ### Breaking Changes
