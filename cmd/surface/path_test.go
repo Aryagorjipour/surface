@@ -49,7 +49,7 @@ func TestPathHarnesses(t *testing.T) {
 	t.Run("lab", func(t *testing.T) {
 		dialer, listener := startPathPair(t, base, token, "lab-alice", "lab-bob", punchAddr, "", punchAddr, "")
 		before := packets.Load()
-		go func() { _ = dialer.app.handleLine("connect " + listener.app.myKey) }()
+		go func() { _ = dialer.app.handleLine("connect " + listener.app.peerKey()) }()
 		acceptPath(t, base, token, listener)
 		waitPathLine(t, dialer.buf, connectedPrompt(true), 2*time.Second)
 		waitPathLine(t, listener.buf, connectedPrompt(false), 2*time.Second)
@@ -71,7 +71,7 @@ func TestPathHarnesses(t *testing.T) {
 		dialer := startPathSurface(t, base, token, "v6-alice", punchAddr, "", "[::1]:0")
 		listener := startPathSurface(t, base, token, "v6-bob", punchAddr, "", "[::1]:0")
 		before := packets.Load()
-		go func() { _ = dialer.app.handleLine("connect " + listener.app.myKey) }()
+		go func() { _ = dialer.app.handleLine("connect " + listener.app.peerKey()) }()
 		acceptPath(t, base, token, listener)
 		waitPathLine(t, dialer.buf, connectedPrompt(true), 2*time.Second)
 		waitPathLine(t, listener.buf, connectedPrompt(false), 2*time.Second)
@@ -94,8 +94,8 @@ func TestPathHarnesses(t *testing.T) {
 
 	t.Run("punch", func(t *testing.T) {
 		dialer, listener := startPathPair(t, base, token, "punch-alice", "punch-bob", punchAddr, "", punchAddr, "")
-		rewritePeer(t, base, token, listener.app.myKey, "127.0.0.1:1")
-		go func() { _ = dialer.app.handleLine("connect " + listener.app.myKey) }()
+		rewritePeer(t, listener.app, "127.0.0.1:1")
+		go func() { _ = dialer.app.handleLine("connect " + listener.app.peerKey()) }()
 		acceptPath(t, base, token, listener)
 		waitPathLine(t, dialer.buf, connectedPrompt(true), 3*time.Second)
 		waitPathLine(t, listener.buf, connectedPrompt(false), 3*time.Second)
@@ -107,7 +107,7 @@ func TestPathHarnesses(t *testing.T) {
 		if strings.Count(stdout, "peer: surface-round-trip") < 1 {
 			t.Fatalf("stdout %q", stdout)
 		}
-		body := getPath(t, base, token, "/peers/"+listener.app.myKey)
+		body := getPath(t, base, token, "/peers/"+listener.app.peerKey())
 		var peer struct {
 			Address string `json:"address"`
 		}
@@ -117,7 +117,7 @@ func TestPathHarnesses(t *testing.T) {
 		if peer.Address != "127.0.0.1:1" {
 			t.Fatalf("lookup address %q body %s", peer.Address, body)
 		}
-		pending := getPath(t, base, token, "/pending?key="+listener.app.myKey)
+		pending := getPath(t, base, token, "/pending?key="+listener.app.peerKey())
 		if bytes.Contains(pending, []byte("127.0.0.1:1")) && bytes.Contains(bytes.ToLower(pending), []byte("ticket")) {
 			t.Fatalf("pending %s", pending)
 		}
@@ -126,8 +126,8 @@ func TestPathHarnesses(t *testing.T) {
 	t.Run("relay", func(t *testing.T) {
 		relayAddr, copied := startSplicer(t)
 		dialer, listener := startPathPair(t, base, token, "relay-alice", "relay-bob", "", relayAddr, "", relayAddr)
-		rewritePeer(t, base, token, listener.app.myKey, "127.0.0.1:1")
-		go func() { _ = dialer.app.handleLine("connect " + listener.app.myKey) }()
+		rewritePeer(t, listener.app, "127.0.0.1:1")
+		go func() { _ = dialer.app.handleLine("connect " + listener.app.peerKey()) }()
 		acceptPath(t, base, token, listener)
 		waitPathLine(t, dialer.buf, connectedPrompt(true), 3*time.Second)
 		waitPathLine(t, listener.buf, connectedPrompt(false), 3*time.Second)
@@ -143,8 +143,8 @@ func TestPathHarnesses(t *testing.T) {
 
 	t.Run("blocked unset", func(t *testing.T) {
 		dialer, listener := startPathPair(t, base, token, "block-alice", "block-bob", "", "", "", "")
-		rewritePeer(t, base, token, listener.app.myKey, "127.0.0.1:1")
-		go func() { _ = dialer.app.handleLine("connect " + listener.app.myKey) }()
+		rewritePeer(t, listener.app, "127.0.0.1:1")
+		go func() { _ = dialer.app.handleLine("connect " + listener.app.peerKey()) }()
 		acceptPath(t, base, token, listener)
 		assertPathFailed(t, dialer, listener)
 		if pathStatus(t, base, token, listener.lastID) != "accepted" || bytes.Contains(getPath(t, base, token, "/requests/"+listener.lastID), []byte("admission_proof")) {
@@ -162,8 +162,8 @@ func TestPathHarnesses(t *testing.T) {
 	t.Run("blocked one sided", func(t *testing.T) {
 		relayAddr, _ := startSplicer(t)
 		dialer, listener := startPathPair(t, base, token, "one-alice", "one-bob", "", relayAddr, "", "")
-		rewritePeer(t, base, token, listener.app.myKey, "127.0.0.1:1")
-		go func() { _ = dialer.app.handleLine("connect " + listener.app.myKey) }()
+		rewritePeer(t, listener.app, "127.0.0.1:1")
+		go func() { _ = dialer.app.handleLine("connect " + listener.app.peerKey()) }()
 		acceptPath(t, base, token, listener)
 		assertPathFailed(t, dialer, listener)
 	})
@@ -172,16 +172,16 @@ func TestPathHarnesses(t *testing.T) {
 		left, _ := startSplicer(t)
 		right, _ := startSplicer(t)
 		dialer, listener := startPathPair(t, base, token, "mis-alice", "mis-bob", "", left, "", right)
-		rewritePeer(t, base, token, listener.app.myKey, "127.0.0.1:1")
-		go func() { _ = dialer.app.handleLine("connect " + listener.app.myKey) }()
+		rewritePeer(t, listener.app, "127.0.0.1:1")
+		go func() { _ = dialer.app.handleLine("connect " + listener.app.peerKey()) }()
 		acceptPath(t, base, token, listener)
 		assertPathFailed(t, dialer, listener)
 	})
 
 	t.Run("blocked not accepting", func(t *testing.T) {
 		dialer, listener := startPathPair(t, base, token, "dead-alice", "dead-bob", "", "127.0.0.1:1", "", "127.0.0.1:1")
-		rewritePeer(t, base, token, listener.app.myKey, "127.0.0.1:1")
-		go func() { _ = dialer.app.handleLine("connect " + listener.app.myKey) }()
+		rewritePeer(t, listener.app, "127.0.0.1:1")
+		go func() { _ = dialer.app.handleLine("connect " + listener.app.peerKey()) }()
 		acceptPath(t, base, token, listener)
 		assertPathFailed(t, dialer, listener)
 	})
@@ -189,8 +189,8 @@ func TestPathHarnesses(t *testing.T) {
 	t.Run("reject", func(t *testing.T) {
 		dialer, listener := startPathPair(t, base, token, "rej-alice", "rej-bob", "", "", "", "")
 		stdout := captureStdout(t, func() {
-			go func() { _ = dialer.app.handleLine("connect " + listener.app.myKey) }()
-			id := waitPathPending(t, base, token, listener.app.myKey)
+			go func() { _ = dialer.app.handleLine("connect " + listener.app.peerKey()) }()
+			id := waitPathPending(t, base, token, listener.app.peerKey())
 			if err := listener.app.handleLine("reject " + id); err != nil {
 				t.Fatal(err)
 			}
@@ -210,8 +210,8 @@ func TestPathHarnesses(t *testing.T) {
 
 	t.Run("quit", func(t *testing.T) {
 		dialer, listener := startPathPair(t, base, token, "quit-alice", "quit-bob", "", "", "", "")
-		rewritePeer(t, base, token, listener.app.myKey, "127.0.0.1:1")
-		go func() { _ = dialer.app.handleLine("connect " + listener.app.myKey) }()
+		rewritePeer(t, listener.app, "127.0.0.1:1")
+		go func() { _ = dialer.app.handleLine("connect " + listener.app.peerKey()) }()
 		acceptPath(t, base, token, listener)
 		waitPathLine(t, dialer.buf, phraseNoRelay, 4*time.Second)
 		waitPathLine(t, listener.buf, phraseNoRelay, 4*time.Second)
@@ -227,8 +227,8 @@ func TestPathHarnesses(t *testing.T) {
 	t.Run("punch before relay", func(t *testing.T) {
 		relayAddr, accepts := listenRelayCount(t)
 		dialer, listener := startPathPair(t, base, token, "both-alice", "both-bob", punchAddr, relayAddr, punchAddr, relayAddr)
-		rewritePeer(t, base, token, listener.app.myKey, "127.0.0.1:1")
-		go func() { _ = dialer.app.handleLine("connect " + listener.app.myKey) }()
+		rewritePeer(t, listener.app, "127.0.0.1:1")
+		go func() { _ = dialer.app.handleLine("connect " + listener.app.peerKey()) }()
 		acceptPath(t, base, token, listener)
 		waitPathLine(t, dialer.buf, connectedPrompt(true), 3*time.Second)
 		waitPathLine(t, listener.buf, connectedPrompt(false), 3*time.Second)
@@ -246,8 +246,8 @@ func TestPathHarnesses(t *testing.T) {
 		missPunch, _ := startPathPunchNoted(t, handlers, hole)
 		relayAddr, accepts := startCountingSplicer(t)
 		dialer, listener := startPathPair(t, base, token, "miss-alice", "miss-bob", missPunch, relayAddr, missPunch, relayAddr)
-		rewritePeer(t, base, token, listener.app.myKey, "127.0.0.1:1")
-		go func() { _ = dialer.app.handleLine("connect " + listener.app.myKey) }()
+		rewritePeer(t, listener.app, "127.0.0.1:1")
+		go func() { _ = dialer.app.handleLine("connect " + listener.app.peerKey()) }()
 		acceptPath(t, base, token, listener)
 		waitPathLine(t, dialer.buf, connectedPrompt(true), 3*time.Second)
 		waitPathLine(t, listener.buf, connectedPrompt(false), 3*time.Second)
@@ -272,9 +272,9 @@ func TestPathHarnesses(t *testing.T) {
 			setAcceptPoll(prevPoll)
 		})
 		dialer, listener := startPathPair(t, base, token, "bound-alice", "bound-bob", "", "", "", "")
-		rewritePeer(t, base, token, listener.app.myKey, "127.0.0.1:1")
-		go func() { _ = dialer.app.handleLine("connect " + listener.app.myKey) }()
-		id := waitPathPending(t, base, token, listener.app.myKey)
+		rewritePeer(t, listener.app, "127.0.0.1:1")
+		go func() { _ = dialer.app.handleLine("connect " + listener.app.peerKey()) }()
+		id := waitPathPending(t, base, token, listener.app.peerKey())
 		listener.lastID = id
 		time.Sleep(30 * time.Millisecond)
 		if err := listener.app.handleLine("accept " + id); err != nil {
@@ -466,7 +466,7 @@ func waitPathListen(t *testing.T, addr string) {
 
 func acceptPath(t *testing.T, base, token string, listener *pathApp) string {
 	t.Helper()
-	id := waitPathPending(t, base, token, listener.app.myKey)
+	id := waitPathPending(t, base, token, listener.app.peerKey())
 	listener.lastID = id
 	if err := listener.app.handleLine("accept " + id); err != nil {
 		t.Fatal(err)
@@ -528,34 +528,13 @@ func getPath(t *testing.T, base, token, path string) []byte {
 	return body
 }
 
-func rewritePeer(t *testing.T, base, token, key, addr string) {
+func rewritePeer(t *testing.T, a *app, addr string) {
 	t.Helper()
-	var current struct {
-		Identity string `json:"identity"`
+	if a == nil {
+		t.Fatal("missing app")
 	}
-	if err := json.Unmarshal(getPath(t, base, token, "/peers/"+key), &current); err != nil {
-		t.Fatal(err)
-	}
-	raw, err := json.Marshal(map[string]string{
-		"key": key, "address": addr, "state": "available", "identity": current.Identity,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	req, err := http.NewRequest(http.MethodPost, base+"/peers", bytes.NewReader(raw))
-	if err != nil {
-		t.Fatal(err)
-	}
-	req.Header.Set("Authorization", "Bearer "+token)
-	req.Header.Set("Content-Type", "application/json")
-	resp, err := http.DefaultClient.Do(req)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = resp.Body.Close() }()
-	body, _ := io.ReadAll(resp.Body)
-	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("rewrite %d %s", resp.StatusCode, body)
+	if err := a.registerAt("available", addr); err != nil {
+		t.Fatalf("rewrite %v", err)
 	}
 }
 

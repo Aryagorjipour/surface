@@ -36,7 +36,7 @@ func TestRedisExpiry(t *testing.T) {
 	h := newTestHandlers(store, cache, slog.New(slog.DiscardHandler))
 	h.SetLifetime(time.Second)
 	mux := http.NewServeMux()
-	h.Register(mux)
+	registerTestHandlers(h, mux)
 
 	suffix := strconv.FormatInt(time.Now().UnixNano(), 10)
 	target := "redis-target-" + suffix
@@ -145,7 +145,7 @@ func TestConnectDropsStalePeerCache(t *testing.T) {
 	h.SetSilenceWindow(time.Second)
 	h.SetLifetime(time.Hour)
 	mux := http.NewServeMux()
-	h.Register(mux)
+	registerTestHandlers(h, mux)
 
 	suffix := strconv.FormatInt(time.Now().UnixNano(), 10)
 	staleKey := "connect-stale-" + suffix
@@ -249,7 +249,7 @@ func TestRedisRestart(t *testing.T) {
 	}
 	h := newHandlers(&now)
 	mux := http.NewServeMux()
-	h.Register(mux)
+	registerTestHandlers(h, mux)
 
 	suffix := strconv.FormatInt(time.Now().UnixNano(), 10)
 	targetA := "restart-a-" + suffix
@@ -289,7 +289,7 @@ func TestRedisRestart(t *testing.T) {
 		t.Fatal(err)
 	}
 	mux2 := http.NewServeMux()
-	h2.Register(mux2)
+	registerTestHandlers(h2, mux2)
 
 	rec := getReq(mux2, "/pending?key="+targetA, "")
 	if rec.Code != http.StatusOK {
@@ -298,9 +298,9 @@ func TestRedisRestart(t *testing.T) {
 	body := strings.TrimRight(rec.Body.String(), "\n")
 	for _, want := range []string{
 		`"request_id":"` + idA + `"`,
-		`"from_key":"` + caller + `"`,
+		`"from_key":"` + testPeerKey(caller) + `"`,
 		`"from_address":"` + fromAddr + `"`,
-		`"to_key":"` + targetA + `"`,
+		`"to_key":"` + testPeerKey(targetA) + `"`,
 		`"status":"pending"`,
 	} {
 		if !strings.Contains(body, want) {
@@ -317,9 +317,9 @@ func TestRedisRestart(t *testing.T) {
 	statusBody := strings.TrimRight(rec.Body.String(), "\n")
 	for _, want := range []string{
 		`"request_id":"` + idA + `"`,
-		`"from_key":"` + caller + `"`,
+		`"from_key":"` + testPeerKey(caller) + `"`,
 		`"from_address":"` + fromAddr + `"`,
-		`"to_key":"` + targetA + `"`,
+		`"to_key":"` + testPeerKey(targetA) + `"`,
 		`"status":"pending"`,
 	} {
 		if !strings.Contains(statusBody, want) {
@@ -339,7 +339,7 @@ func TestRedisRestart(t *testing.T) {
 		t.Fatal(err)
 	}
 	mux3 := http.NewServeMux()
-	h3.Register(mux3)
+	registerTestHandlers(h3, mux3)
 	rec = getReq(mux3, "/requests/"+idA, "")
 	if rec.Code != http.StatusOK {
 		t.Fatalf("restored decision %d %s", rec.Code, rec.Body.String())
@@ -380,7 +380,7 @@ func TestRedisRestart(t *testing.T) {
 		t.Fatal(err)
 	}
 	mux4 := http.NewServeMux()
-	h4.Register(mux4)
+	registerTestHandlers(h4, mux4)
 	rec = getReq(mux4, "/requests/"+idA, "")
 	requirePhrase(t, rec, http.StatusNotFound, "request not found")
 	rec = getReq(mux4, "/pending?key="+targetA, "")
@@ -406,7 +406,7 @@ func TestSealedRequestHidesAddress(t *testing.T) {
 	store := testStore(t)
 	h := newTestHandlers(store, cache, slog.New(slog.DiscardHandler))
 	mux := http.NewServeMux()
-	h.Register(mux)
+	registerTestHandlers(h, mux)
 
 	suffix := strconv.FormatInt(time.Now().UnixNano(), 10)
 	caller := "sealed-caller-" + suffix

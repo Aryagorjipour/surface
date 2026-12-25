@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Aryagorjipour/surface/internal/session"
 	_ "github.com/tursodatabase/libsql-client-go/libsql"
 	_ "modernc.org/sqlite"
 )
@@ -113,6 +114,39 @@ func (s *Store) migrate(ctx context.Context) error {
 	_, err := s.db.ExecContext(ctx, `ALTER TABLE peers ADD COLUMN identity TEXT NOT NULL DEFAULT ''`)
 	if err != nil && !duplicateColumn(err) {
 		return err
+	}
+	return s.dropLegacyPeers(ctx)
+}
+
+// dropLegacyPeers removes name-keyed rows left from before public-key identity.
+// A kept row has a canonical unpadded base64url 32-byte key.
+func (s *Store) dropLegacyPeers(ctx context.Context) error {
+	rows, err := s.db.QueryContext(ctx, `SELECT key FROM peers`)
+	if err != nil {
+		return err
+	}
+	var drop []string
+	for rows.Next() {
+		var key string
+		if err := rows.Scan(&key); err != nil {
+			_ = rows.Close()
+			return err
+		}
+		if !session.ValidPublic(key) {
+			drop = append(drop, key)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return err
+	}
+	if err := rows.Close(); err != nil {
+		return err
+	}
+	for _, key := range drop {
+		if _, err := s.db.ExecContext(ctx, `DELETE FROM peers WHERE key = ?`, key); err != nil {
+			return err
+		}
 	}
 	return nil
 }

@@ -36,7 +36,7 @@ func TestE2E(t *testing.T) {
 	logger := slog.New(slog.DiscardHandler)
 	h := newTestHandlers(store, nil, logger)
 	mux := http.NewServeMux()
-	h.Register(mux)
+	registerTestHandlers(h, mux)
 	connector := httptest.NewServer(mux)
 	t.Cleanup(connector.Close)
 
@@ -62,7 +62,7 @@ func TestE2E(t *testing.T) {
 			sendErr(wsErr, err)
 			return
 		}
-		text, bad := readAdmitted(ctx, c, requestID, e2eCallerKey, e2eCalleeKey, callerPub, calleePub, listenKey)
+		text, bad := readAdmitted(ctx, c, requestID, callerPub, calleePub, callerPub, calleePub, listenKey)
 		if bad != nil {
 			sendErr(wsErr, bad)
 			_ = c.Close(websocket.StatusPolicyViolation, "")
@@ -113,28 +113,14 @@ func TestE2E(t *testing.T) {
 
 	step("start", nil)
 
-	var registered struct {
-		OK bool `json:"ok"`
-	}
-	step("register", postJSON(ctx, base+"/peers", map[string]string{
-		"key": e2eCalleeKey, "address": calleeAddr, "state": "available", "identity": calleePub,
-	}, http.StatusOK, &registered))
-	if !registered.OK {
-		failE2E(t, "register", errors.New("not registered"), redact...)
-	}
-	registered.OK = false
-	step("register", postJSON(ctx, base+"/peers", map[string]string{
-		"key": e2eCallerKey, "address": e2eCallerAddr, "state": "available", "identity": callerPub,
-	}, http.StatusOK, &registered))
-	if !registered.OK {
-		failE2E(t, "register", errors.New("not registered"), redact...)
-	}
+	step("register", registerIdentity(ctx, base, calleePriv, calleeAddr, "available"))
+	step("register", registerIdentity(ctx, base, callerPriv, e2eCallerAddr, "available"))
 
 	var looked struct {
 		Address string `json:"address"`
 		State   string `json:"state"`
 	}
-	step("connect", getJSON(ctx, base+"/peers/"+e2eCalleeKey, http.StatusOK, &looked))
+	step("connect", getJSON(ctx, base+"/peers/"+calleePub, http.StatusOK, &looked))
 	if looked.State != "available" || looked.Address != calleeAddr {
 		failE2E(t, "connect", errors.New("address mismatch"), redact...)
 	}
@@ -144,7 +130,7 @@ func TestE2E(t *testing.T) {
 		Status string `json:"status"`
 	}
 	step("connect", postJSON(ctx, base+"/connect", map[string]string{
-		"from_key": e2eCallerKey, "to_key": e2eCalleeKey, "from_address": e2eCallerAddr,
+		"from_key": callerPub, "to_key": calleePub, "from_address": e2eCallerAddr,
 	}, http.StatusCreated, &created))
 	if created.ID == "" || created.Status != "pending" {
 		failE2E(t, "connect", errors.New("pending request"), redact...)
@@ -154,7 +140,7 @@ func TestE2E(t *testing.T) {
 		ID     string `json:"request_id"`
 		Status string `json:"status"`
 	}
-	step("accept", getJSON(ctx, base+"/pending?key="+e2eCalleeKey, http.StatusOK, &pending))
+	step("accept", getJSON(ctx, base+"/pending?key="+calleePub, http.StatusOK, &pending))
 	found := false
 	for _, item := range pending {
 		if item.ID == created.ID && item.Status == "pending" {
@@ -198,7 +184,7 @@ func TestE2E(t *testing.T) {
 
 	conn, _, err := websocket.Dial(ctx, "ws://"+looked.Address, nil)
 	step("exchange", err)
-	step("exchange", writeSealed(ctx, conn, requestID, e2eCallerKey, e2eCalleeKey, callerPub, calleePub, dialKey, e2ePayload))
+	step("exchange", writeSealed(ctx, conn, requestID, callerPub, calleePub, callerPub, calleePub, dialKey, e2ePayload))
 
 	var got []byte
 	select {
@@ -236,7 +222,7 @@ func TestOpenChatSurvivesExpiry(t *testing.T) {
 	logger := slog.New(slog.DiscardHandler)
 	h := newTestHandlers(store, nil, logger)
 	mux := http.NewServeMux()
-	h.Register(mux)
+	registerTestHandlers(h, mux)
 	connector := httptest.NewServer(mux)
 	t.Cleanup(connector.Close)
 
@@ -260,7 +246,7 @@ func TestOpenChatSurvivesExpiry(t *testing.T) {
 			sendErr(wsErr, err)
 			return
 		}
-		text, bad := readAdmitted(ctx, c, requestID, "e2e-caller-open", "e2e-callee-open", callerPub, calleePub, listenKey)
+		text, bad := readAdmitted(ctx, c, requestID, callerPub, calleePub, callerPub, calleePub, listenKey)
 		if bad != nil {
 			sendErr(wsErr, bad)
 			_ = c.Close(websocket.StatusPolicyViolation, "")
@@ -298,20 +284,13 @@ func TestOpenChatSurvivesExpiry(t *testing.T) {
 	}
 	step("start", nil)
 
-	var registered struct {
-		OK bool `json:"ok"`
-	}
-	step("register", postJSON(ctx, base+"/peers", map[string]string{
-		"key": "e2e-callee-open", "address": calleeAddr, "state": "available", "identity": calleePub,
-	}, http.StatusOK, &registered))
-	step("register", postJSON(ctx, base+"/peers", map[string]string{
-		"key": "e2e-caller-open", "address": e2eCallerAddr, "state": "available", "identity": callerPub,
-	}, http.StatusOK, &registered))
+	step("register", registerIdentity(ctx, base, calleePriv, calleeAddr, "available"))
+	step("register", registerIdentity(ctx, base, callerPriv, e2eCallerAddr, "available"))
 
 	var looked struct {
 		Address string `json:"address"`
 	}
-	step("connect", getJSON(ctx, base+"/peers/e2e-callee-open", http.StatusOK, &looked))
+	step("connect", getJSON(ctx, base+"/peers/"+calleePub, http.StatusOK, &looked))
 	if looked.Address != calleeAddr {
 		failE2E(t, "connect", errors.New("address mismatch"), calleeAddr)
 	}
@@ -320,7 +299,7 @@ func TestOpenChatSurvivesExpiry(t *testing.T) {
 		Status string `json:"status"`
 	}
 	step("connect", postJSON(ctx, base+"/connect", map[string]string{
-		"from_key": "e2e-caller-open", "to_key": "e2e-callee-open", "from_address": e2eCallerAddr,
+		"from_key": callerPub, "to_key": calleePub, "from_address": e2eCallerAddr,
 	}, http.StatusCreated, &created))
 	var acceptRaw json.RawMessage
 	step("accept", postJSON(ctx, base+"/requests/"+created.ID+"/accept", nil, http.StatusOK, &acceptRaw))
@@ -348,7 +327,7 @@ func TestOpenChatSurvivesExpiry(t *testing.T) {
 	conn, _, err := websocket.Dial(ctx, "ws://"+looked.Address, nil)
 	step("exchange", err)
 	h.SetNow(func() time.Time { return time.Now().Add(25 * time.Hour) })
-	step("exchange", writeSealed(ctx, conn, requestID, "e2e-caller-open", "e2e-callee-open", callerPub, calleePub, dialKey, payload))
+	step("exchange", writeSealed(ctx, conn, requestID, callerPub, calleePub, callerPub, calleePub, dialKey, payload))
 
 	var got []byte
 	select {

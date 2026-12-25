@@ -64,6 +64,15 @@ First public release.
 
 ## [Unreleased]
 
+### Added
+
+- Peer records are keyed by the unpadded base64url X25519 public key. `POST /peers` requires an X25519 challenge-response proof of possession and a short-lived session token for that key.
+- `POST /auth/challenge` and `POST /auth/verify` issue that session token. Display labels stay local to each client.
+
+### Changed
+
+- `session.PublicText` and `session.ParsePublic` use unpadded base64url. On store open, name-keyed `peers` rows are dropped.
+
 ### Fixed
 
 - Session frames carry wire version 2. A bad or unauthenticated frame is dropped and the chat stays open. Replay tracking keeps a frame hash instead of the line.

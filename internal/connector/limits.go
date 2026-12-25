@@ -10,6 +10,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/Aryagorjipour/surface/internal/hostport"
+	"github.com/Aryagorjipour/surface/internal/session"
 )
 
 const window = 60 * time.Second
@@ -186,7 +187,8 @@ func over(s string, max int) bool {
 }
 
 // ValidateRegister checks a peer write. Empty fields stay a missing-field fault.
-func ValidateRegister(cfg Config, key, address, state string) (Fault, bool) {
+// The peer key is the identity public key. identity must match that key.
+func ValidateRegister(cfg Config, key, address, state, identity string) (Fault, bool) {
 	if key == "" || address == "" || state == "" {
 		return bad("key, address, state required")
 	}
@@ -201,6 +203,12 @@ func ValidateRegister(cfg Config, key, address, state string) (Fault, bool) {
 	}
 	if _, err := hostport.Parse(address); err != nil {
 		return bad("invalid address")
+	}
+	if !session.ValidPublic(key) {
+		return bad("invalid key")
+	}
+	if identity != key {
+		return bad("identity mismatch")
 	}
 	return Fault{}, true
 }
@@ -219,6 +227,9 @@ func ValidateConnect(cfg Config, fromKey, toKey, fromAddress string) (Fault, boo
 	if _, err := hostport.Parse(fromAddress); err != nil {
 		return bad("invalid address")
 	}
+	if !session.ValidPublic(fromKey) || !session.ValidPublic(toKey) {
+		return bad("invalid key")
+	}
 	return Fault{}, true
 }
 
@@ -226,6 +237,9 @@ func ValidateConnect(cfg Config, fromKey, toKey, fromAddress string) (Fault, boo
 func ValidateKey(cfg Config, key string) (Fault, bool) {
 	if over(key, cfg.MaxKeyChars) {
 		return bad("key too long")
+	}
+	if key != "" && !session.ValidPublic(key) {
+		return bad("invalid key")
 	}
 	return Fault{}, true
 }

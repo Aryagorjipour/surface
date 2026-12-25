@@ -6,7 +6,9 @@ This page lists stored data for v0.2.0. Run steps are in [deployments/README.md]
 
 The connector stores peers in the SQLite table `peers`.
 
-`key`, `state`, `last_seen`, and `identity` are plaintext. `identity` is the base64 text of the peer X25519 public key. `address` is AES-GCM ciphertext in `address_enc`, with the nonce in `address_nonce`. The key is `SURFACE_ENCRYPTION_KEY`.
+`key`, `state`, `last_seen`, and `identity` are plaintext. `key` is the unpadded base64url text of the peer X25519 public key (43 characters). `identity` is the same public key. `address` is AES-GCM ciphertext in `address_enc`, with the nonce in `address_nonce`. The key is `SURFACE_ENCRYPTION_KEY`.
+
+On open, the connector drops any `peers` row whose `key` is not a canonical unpadded base64url 32-byte public key. Display labels are not stored.
 
 Prune deletes a row whose `last_seen` is strictly older than now minus the silence window. The silence window is three times the heartbeat. The default heartbeat is 30 seconds, so the window is 90 seconds.
 
@@ -41,6 +43,10 @@ The TTL is the request lifetime. The default is 10 minutes.
 `byID` keeps those same request fields for the request lifetime. `byToKey` keeps the ids for each target. A restart drops this memory. With Redis off, the memory is the only copy of a pending request.
 
 The rate limiter also keeps request times in the process. The default allowance is 60 requests per source host in a 60 second window. The dev compose file sets `SURFACE_SOURCE_ALLOWANCE` to 240.
+
+Proof-of-possession challenges stay in process memory. Each challenge holds an id, a nonce, the client public key, and an ephemeral X25519 private key. A challenge is single-use and expires after 60 seconds. The map holds at most 4096 live challenges. A restart drops every challenge.
+
+A successful verify issues a short-lived session token bound to that public key. The token is an HMAC over the public key and expiry. The HMAC secret is process-local. A restart invalidates outstanding tokens. Tokens last 10 minutes.
 
 ## Mailbox table
 
@@ -94,7 +100,11 @@ A missing required secret fails startup. The error names the variable and does n
 
 `surface` requires `SURFACE_CONNECTOR_TOKEN`. It sends that value as `Authorization: Bearer`. Every route except `GET /health` requires a match. `GET /health` returns a body that starts with `ok` and does not check the token.
 
-The token is shared. It is not a separate account per person. Anyone with the token can register and look up peers.
+The token is shared. It is not a separate account per person. Every route except `GET /health` still requires that bearer.
+
+`POST /peers` also requires a session token for the same public key. The client obtains that token from `POST /auth/challenge` and `POST /auth/verify`. The verify proof is an HMAC under a key derived from X25519 of the client identity and the server ephemeral key. A missing, wrong, replayed, or expired proof is `403 Forbidden` and does not change the peer row. Only the holder of key `K` can create or update `K`.
+
+The connector does not register or resolve unique display names. A client may keep a local label. Peers are reached by public key.
 
 ## Dev stack values
 
