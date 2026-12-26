@@ -4,11 +4,15 @@
 
 ### Added
 
+- Authenticated ICE signaling on the connector (`POST`/`GET /requests/{id}/ice`) scoped to the two request parties. The connector keeps credentials and candidates in memory with a bounded size and TTL, and stores no chat content.
+- `pion/ice/v4` transport adapter. Session frames are length-prefixed and sealed on the ICE path so request ids, peer names, and chat text do not appear on a TURN relay.
 - Operator-run TURN relay (`cmd/relay`, `internal/relay`) using pion/turn. Credentials are short-lived TURN REST tokens bound to the identity public key. Paid/enterprise entitlement gating, live revoke, and per-identity byte accounting with quota enforcement are included. `POST /relay/credentials` issues those credentials to an authenticated connector session.
 - `pkg/conv` pairwise small groups. A group fans each line out once per remote member over that member's existing 1:1 session, caps membership at 32, and authenticates add, remove, and leave with ed25519. Failed members are reported without blocking delivery to the rest of the group.
 
 ### Changed
 
+- `surface` connects with a direct WebSocket when the peer listen address is reachable, otherwise with ICE. `POST /relay/credentials` returning not entitled or not configured does not fail the attempt; ICE continues with host or STUN candidates, or with a self-hosted TURN URL from `--relay` or `SURFACE_RELAY`.
+- `--punch` is accepted and ignored. The custom UDP ticket punch and the cleartext TCP relay header path are no longer used for chat.
 - Redis enablement is explicit. `SURFACE_REDIS=on|off` is trimmed and case-insensitive. `SURFACE_REDIS=off` disables Redis even when an address is set. `SURFACE_REDIS=on` requires a non-empty address. When `SURFACE_REDIS` is unset, a non-empty address enables Redis. `redis:6379` is a real address.
 - The supported connector topology is a single node. Redis stays optional and only keeps pending requests across a restart and a peer cache. Chat sessions never traverse the connector; reconnect and resume stay in `pkg/session`.
 

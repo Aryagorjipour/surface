@@ -48,6 +48,22 @@ type RelayDialer interface {
 	Dial(ctx context.Context, token string) (transport.Transport, error)
 }
 
+// ICEConnect is one request-scoped ICE attempt.
+type ICEConnect struct {
+	// RequestID is the accepted connect request.
+	RequestID string
+	// Controlling is true for the connect dialer.
+	Controlling bool
+	// Key seals ICE frames with the request handshake key.
+	Key session.HandshakeKey
+}
+
+// ICEDialer opens a pion ICE [transport.Transport] for one request.
+type ICEDialer interface {
+	// Establish exchanges ICE signals and returns a framed carrier.
+	Establish(ctx context.Context, req ICEConnect) (transport.Transport, error)
+}
+
 // Connector is the subset of the Connector client used by attempt orchestration.
 type Connector interface {
 	// Lookup returns the peer record for key.
@@ -88,6 +104,8 @@ type Config struct {
 	Punch PunchDialer
 	// Relay opens a relay carrier. Nil skips relay.
 	Relay RelayDialer
+	// ICE opens a pion ICE carrier. Nil skips ICE.
+	ICE ICEDialer
 	// Connector looks up peers and posts punch tickets.
 	Connector Connector
 	// Identity is this client's X25519 identity private key.

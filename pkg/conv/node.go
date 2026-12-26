@@ -17,6 +17,7 @@ type Node struct {
 	direct DirectDialer
 	punch  PunchDialer
 	relay  RelayDialer
+	ice    ICEDialer
 }
 
 // New returns a Node for cfg.
@@ -29,6 +30,7 @@ func New(cfg Config) *Node {
 		direct:   cfg.Direct,
 		punch:    cfg.Punch,
 		relay:    cfg.Relay,
+		ice:      cfg.ICE,
 	}
 	if cfg.Readable != nil {
 		n.gate.SetReadable(cfg.Readable)
@@ -78,6 +80,16 @@ func (n *Node) SetPunch(d PunchDialer) {
 	}
 	n.mu.Lock()
 	n.punch = d
+	n.mu.Unlock()
+}
+
+// SetICE replaces the ICE dialer.
+func (n *Node) SetICE(d ICEDialer) {
+	if n == nil {
+		return
+	}
+	n.mu.Lock()
+	n.ice = d
 	n.mu.Unlock()
 }
 

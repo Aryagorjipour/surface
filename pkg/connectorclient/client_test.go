@@ -144,6 +144,10 @@ func (s *popServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			_ = json.NewEncoder(w).Encode(map[string]string{"status": "rejected"})
 		case r.Method == http.MethodGet && r.URL.Path == "/requests/req-1":
 			_ = json.NewEncoder(w).Encode(Request{RequestID: "req-1", Status: "accepted", ToIdentity: "bob"})
+		case r.Method == http.MethodPost && r.URL.Path == "/requests/req-1/ice":
+			_ = json.NewEncoder(w).Encode(ICESignal{Ufrag: "u", Pwd: "p", Candidates: []string{"candidate:1 1 UDP 1 127.0.0.1 9 typ host"}})
+		case r.Method == http.MethodGet && r.URL.Path == "/requests/req-1/ice":
+			_ = json.NewEncoder(w).Encode(ICESignal{Ufrag: "ru", Pwd: "rp", Candidates: []string{"candidate:2 1 UDP 1 127.0.0.1 10 typ host"}})
 		case r.Method == http.MethodPost && r.URL.Path == "/requests/req-1/punch":
 			body, _ := io.ReadAll(r.Body)
 			if string(body) == `{"done":true}` {
@@ -235,6 +239,13 @@ func TestPOPAuthJoinTokenAndCalls(t *testing.T) {
 	}
 	if err := c.PunchDone(ctx, "req-1"); err != nil {
 		t.Fatal(err)
+	}
+	if err := c.PostICESignal(ctx, "req-1", ICESignal{Ufrag: "u", Pwd: "p"}); err != nil {
+		t.Fatal(err)
+	}
+	ice, err := c.GetICESignal(ctx, "req-1")
+	if err != nil || ice.Ufrag != "ru" || ice.Pwd != "rp" || len(ice.Candidates) != 1 {
+		t.Fatalf("ice %+v %v", ice, err)
 	}
 	if err := c.MailboxPut(ctx, "drop", []byte(`{"slot":"x"}`), "mbox"); err != nil {
 		t.Fatal(err)

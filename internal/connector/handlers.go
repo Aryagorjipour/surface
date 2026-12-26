@@ -76,6 +76,8 @@ type Handlers struct {
 	census         bool
 	punchMu        sync.Mutex
 	punch          *punchBook
+	iceMu          sync.Mutex
+	ice            *iceBook
 	authOnce       sync.Once
 	challenges     *challengeBook
 	sessionSecret  []byte
@@ -189,6 +191,8 @@ func (h *Handlers) Register(mux *http.ServeMux) {
 	h.routeUser(mux, "POST /requests/{id}/reject", "reject", h.handleReject)
 	h.routeUser(mux, "GET /requests/{id}", "status", h.handleRequestStatus)
 	h.routeUser(mux, "POST /requests/{id}/punch", "punch", h.handlePunch)
+	h.routeUser(mux, "POST /requests/{id}/ice", "ice", h.handleICE)
+	h.routeUser(mux, "GET /requests/{id}/ice", "ice", h.handleICE)
 	h.routeUser(mux, "POST /relay/credentials", "relay-credentials", h.handleRelayCredentials)
 	h.routeOperator(mux, "GET /operator/peers", "census-peers", h.handleCensusPeers)
 	h.routeOperator(mux, "GET /operator/pending", "census-pending", h.handleCensusPending)
@@ -828,6 +832,7 @@ func (h *Handlers) removeLocked(id string) (droppedRequest, bool) {
 	cr := h.byID[id]
 	delete(h.byID, id)
 	h.clearPunch(id)
+	h.clearICE(id)
 	if cr == nil {
 		return droppedRequest{}, false
 	}

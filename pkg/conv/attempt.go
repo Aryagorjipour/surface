@@ -104,6 +104,10 @@ func (n *Node) runAttempt(ctx context.Context, dialer bool, addr, id, caller, ta
 }
 
 func (n *Node) fallbacks(ctx context.Context, id, caller, target string, proof session.HandshakeKey, dialer bool) {
+	if n.iceDialer() != nil {
+		n.icePath(ctx, id, caller, target, proof, dialer)
+		return
+	}
 	if n.punchDialer() != nil {
 		n.punchPath(ctx, id, caller, target, proof, dialer)
 	}
@@ -262,6 +266,64 @@ func (n *Node) postTicket(ctx context.Context, id, ticket string) string {
 		return ""
 	}
 	return peer
+}
+
+func (n *Node) icePath(ctx context.Context, id, caller, target string, proof session.HandshakeKey, dialer bool) {
+	if n.chatting(id) {
+		return
+	}
+	ice := n.iceDialer()
+	if ice == nil {
+		return
+	}
+	link, err := ice.Establish(ctx, ICEConnect{RequestID: id, Controlling: dialer, Key: proof})
+	if err != nil || link == nil {
+		return
+	}
+	owned := true
+	defer func() {
+		if owned {
+			_ = link.Close()
+		}
+	}()
+	if dialer {
+		callerID, targetID := n.handshakeIDs(id)
+		msg, st, err := session.Offer(id, caller, target, callerID, targetID, proof)
+		if err != nil {
+			return
+		}
+		if err := link.Write(ctx, msg); err != nil {
+			return
+		}
+		reply, err := link.Read(ctx)
+		if err != nil {
+			return
+		}
+		sess, err := session.FinishOffer(reply, st)
+		if err != nil {
+			return
+		}
+		if n.beginChat(link, sess, true, "", ConvID(id), target, false, time.Time{}) {
+			owned = false
+			n.say(ConnectedPrompt(true))
+		}
+		return
+	}
+	msg, err := link.Read(ctx)
+	if err != nil {
+		return
+	}
+	reply, sess, err := n.acceptDirect(msg, id, caller, target, proof)
+	if err != nil {
+		return
+	}
+	if err := link.Write(ctx, reply); err != nil {
+		return
+	}
+	if n.beginChat(link, sess, false, "", ConvID(id), caller, false, time.Time{}) {
+		owned = false
+		n.say("\n" + ConnectedPrompt(false))
+	}
 }
 
 func (n *Node) punchPath(ctx context.Context, id, caller, target string, proof session.HandshakeKey, dialer bool) {
@@ -535,6 +597,12 @@ func (n *Node) punchDialer() PunchDialer {
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	return n.punch
+}
+
+func (n *Node) iceDialer() ICEDialer {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	return n.ice
 }
 
 func (n *Node) relayDialer() RelayDialer {

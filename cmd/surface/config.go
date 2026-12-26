@@ -5,8 +5,6 @@ import (
 	"flag"
 	"fmt"
 	"io"
-	"net"
-	"net/url"
 	"os"
 	"strconv"
 	"strings"
@@ -23,6 +21,9 @@ type surfaceConfig struct {
 	pending   time.Duration
 	relay     string
 	punch     string
+	stun      string
+	relayUser string
+	relayPass string
 	maxChats  int
 	maxNamed  bool
 	mailbox   time.Duration
@@ -43,9 +44,11 @@ func surfaceHelp() string {
   --mailbox duration
         mailbox TTL (default unset)
   --relay address
-        relay address (default unset)
+        TURN relay URL or host:port (default unset)
   --punch address
-        punch address (default the connector host port 8081)
+        deprecated punch address (ignored)
+  --stun url
+        STUN URL (default unset)
   --max-chats int
         max concurrent chats (default 4)
   --direct-cert path
@@ -70,6 +73,7 @@ var surfaceFileKeys = map[string]struct{}{
 	"SURFACE_MAILBOX":            {},
 	"SURFACE_RELAY":              {},
 	"SURFACE_PUNCH":              {},
+	"SURFACE_STUN":               {},
 	"SURFACE_MAX_CHATS":          {},
 	"SURFACE_CONFIG":             {},
 	"SURFACE_DIRECT_CERT":        {},
@@ -101,6 +105,8 @@ var surfaceSecretNames = map[string]struct{}{
 	"SURFACE_REDIS_PASSWORD":       {},
 	"SURFACE_REDIS_PASSWORD_FILE":  {},
 	"SURFACE_IDENTITY_SEED":        {},
+	"SURFACE_RELAY_USERNAME":       {},
+	"SURFACE_RELAY_PASSWORD":       {},
 }
 
 func parseSurface(args []string, lookup func(string) (string, bool)) (surfaceConfig, error) {
@@ -114,8 +120,9 @@ func parseSurface(args []string, lookup func(string) (string, bool)) (surfaceCon
 	resume := fs.String("resume-window", "60s", "resume window")
 	pending := fs.String("pending-poll", "2s", "pending poll interval")
 	mailboxFlag := fs.String("mailbox", "", "mailbox TTL")
-	relayFlag := fs.String("relay", "", "relay address")
-	punchFlag := fs.String("punch", "", "punch address")
+	relayFlag := fs.String("relay", "", "TURN relay URL or host:port")
+	punchFlag := fs.String("punch", "", "deprecated punch address")
+	stunFlag := fs.String("stun", "", "STUN URL")
 	maxChatsFlag := fs.String("max-chats", "4", "max concurrent chats")
 	directCert := fs.String("direct-cert", "", "direct tls certificate")
 	directKey := fs.String("direct-key", "", "direct tls private key")
@@ -192,10 +199,10 @@ func parseSurface(args []string, lookup func(string) (string, bool)) (surfaceCon
 		return surfaceConfig{}, err
 	}
 	relay, _ := pickSurface(set["relay"], *relayFlag, lookup, file, "SURFACE_RELAY")
-	punch, punchSet := pickSurface(set["punch"], *punchFlag, lookup, file, "SURFACE_PUNCH")
-	if !punchSet && len(fs.Args()) > 0 {
-		punch = defaultPunch(fs.Args()[0])
-	}
+	punch, _ := pickSurface(set["punch"], *punchFlag, lookup, file, "SURFACE_PUNCH")
+	stun, _ := pickSurface(set["stun"], *stunFlag, lookup, file, "SURFACE_STUN")
+	relayUser, _ := pickSurface(false, "", lookup, file, "SURFACE_RELAY_USERNAME")
+	relayPass, _ := pickSurface(false, "", lookup, file, "SURFACE_RELAY_PASSWORD")
 	_, maxNamed := merged("SURFACE_MAX_CHATS")
 	maxChats, err := positiveInt(merged, "SURFACE_MAX_CHATS", 4)
 	if err != nil {
@@ -222,6 +229,9 @@ func parseSurface(args []string, lookup func(string) (string, bool)) (surfaceCon
 		pending:   poll,
 		relay:     relay,
 		punch:     punch,
+		stun:      stun,
+		relayUser: relayUser,
+		relayPass: relayPass,
 		maxChats:  maxChats,
 		maxNamed:  maxNamed,
 		mailbox:   mailboxTTL,
@@ -280,18 +290,6 @@ func pickSurface(flagSet bool, flagVal string, lookup func(string) (string, bool
 		return strings.TrimSpace(raw), true
 	}
 	return "", false
-}
-
-func defaultPunch(rawURL string) string {
-	parsed, err := url.Parse(rawURL)
-	if err != nil {
-		return ""
-	}
-	host := parsed.Hostname()
-	if host == "" {
-		return ""
-	}
-	return net.JoinHostPort(host, "8081")
 }
 
 func positiveInt(lookup func(string) (string, bool), name string, fallback int) (int, error) {
