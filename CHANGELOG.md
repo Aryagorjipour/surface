@@ -4,6 +4,8 @@
 
 ## [0.5.1] - 2026-12-26
 
+**The Second Server, Readable**
+
 TUI usability patch. Paste works in the compose bar, chat and log lines wrap to the pane, and local labels are the primary peer names with a compact short-key fallback. The X25519 public key remains the cryptographic identity.
 
 ### Fixed

@@ -74,13 +74,14 @@ func (a *app) lookupLine(p *peer) string {
 		return "peer:"
 	}
 	key := presentedKey(p)
-	name := fallbackDisplay(key)
+	short := fallbackDisplay(key)
+	name := short
 	if a != nil {
 		name = a.displayPeer(key)
 	}
 	parts := []string{"peer:", name}
-	if key != "" && key != name {
-		parts = append(parts, key)
+	if name != "" && short != "" && name != short {
+		parts = append(parts, "("+short+")")
 	}
 	if p.State != "" {
 		parts = append(parts, p.State)

@@ -600,8 +600,21 @@ func TestLookupConnectAndInviteDisplay(t *testing.T) {
 	a := &app{myKey: "alice", pinsRoot: t.TempDir(), labels: map[string]string{"bob": key}}
 	p := &peer{Key: key, Identity: key, State: "available", Address: "127.0.0.1:9"}
 	line := a.lookupLine(p)
-	if !strings.Contains(line, "bob") || !strings.Contains(line, key) {
-		t.Fatalf("lookup %q", line)
+	want := "peer: bob (" + shortKey(key) + ") available 127.0.0.1:9"
+	if line != want {
+		t.Fatalf("lookup %q want %q", line, want)
+	}
+	if strings.Contains(line, key) {
+		t.Fatalf("raw key in lookup %q", line)
+	}
+	unlabeled := testPublic(t)
+	plain := (&app{}).lookupLine(&peer{Key: unlabeled, Identity: unlabeled, State: "available", Address: "127.0.0.1:9"})
+	wantPlain := "peer: " + shortKey(unlabeled) + " available 127.0.0.1:9"
+	if plain != wantPlain {
+		t.Fatalf("unlabeled lookup %q want %q", plain, wantPlain)
+	}
+	if strings.Contains(plain, unlabeled) {
+		t.Fatalf("raw key in unlabeled lookup %q", plain)
 	}
 	if got := a.displayPeer(key); got != "bob" {
 		t.Fatalf("connect display %q", got)
