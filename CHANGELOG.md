@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+### Changed
+
+- Redis enablement is explicit. `SURFACE_REDIS=on|off` is trimmed and case-insensitive. `SURFACE_REDIS=off` disables Redis even when an address is set. `SURFACE_REDIS=on` requires a non-empty address. When `SURFACE_REDIS` is unset, a non-empty address enables Redis. `redis:6379` is a real address.
+- The supported connector topology is a single node. Redis stays optional and only keeps pending requests across a restart and a peer cache. Chat sessions never traverse the connector; reconnect and resume stay in `pkg/session`.
+
 ## [0.3.0] - 2026-12-25
 
 **The Key Is the Name**

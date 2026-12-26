@@ -30,14 +30,35 @@ func NewRedis(addr, password string, encKey []byte) *RedisCache {
 	}
 }
 
-func ClassifyRedis(addr string) bool {
-	return addr != "" && addr != "redis:6379"
+// ClassifyRedis reports whether Redis should be opened.
+// mode is SURFACE_REDIS: on, off, or empty. Values are trimmed and case-insensitive.
+// An empty mode enables Redis only when addr is non-empty. redis:6379 is a real address.
+func ClassifyRedis(mode, addr string) (bool, error) {
+	addr = strings.TrimSpace(addr)
+	switch strings.ToLower(strings.TrimSpace(mode)) {
+	case "off":
+		return false, nil
+	case "on":
+		if addr == "" {
+			return false, fmt.Errorf("SURFACE_REDIS is on and the redis address is empty")
+		}
+		return true, nil
+	case "":
+		return addr != "", nil
+	default:
+		return false, fmt.Errorf("SURFACE_REDIS must be on or off")
+	}
 }
 
-func OpenCache(ctx context.Context, addr, password string, encKey []byte) (*RedisCache, error) {
-	if !ClassifyRedis(addr) {
+func OpenCache(ctx context.Context, mode, addr, password string, encKey []byte) (*RedisCache, error) {
+	on, err := ClassifyRedis(mode, addr)
+	if err != nil {
+		return nil, err
+	}
+	if !on {
 		return nil, nil
 	}
+	addr = strings.TrimSpace(addr)
 	if password == "" {
 		return nil, fmt.Errorf("redis password required")
 	}

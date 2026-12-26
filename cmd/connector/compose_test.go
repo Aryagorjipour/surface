@@ -22,6 +22,7 @@ func TestComposeStack(t *testing.T) {
 		"SURFACE_TURSO_TOKEN: dev",
 		"SURFACE_ENCRYPTION_KEY: ZGV2LXN1cmZhY2Uta2V5LWRldi1zdXJmYWNlLWtleSE=",
 		"SURFACE_CONNECTOR_TOKEN: dev",
+		"SURFACE_REDIS: \"on\"",
 		"SURFACE_REDIS_ADDR: cache:6379",
 		"SURFACE_REDIS_PASSWORD: dev-redis",
 		"--requirepass",
@@ -43,9 +44,6 @@ func TestComposeStack(t *testing.T) {
 	}
 	if strings.Contains(text, "\"8081:8081\"") {
 		t.Fatal("compose publishes punch as TCP")
-	}
-	if strings.Contains(text, "redis:6379") {
-		t.Fatal("compose sets redis_addr to redis:6379")
 	}
 	if strings.Contains(text, "hashicorp/") || strings.Contains(text, "8200") {
 		t.Fatal("compose still starts a secret-store service")

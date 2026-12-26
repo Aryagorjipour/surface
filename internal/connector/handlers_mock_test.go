@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -282,6 +283,74 @@ func TestNewHandlersWithMemoryFakes(t *testing.T) {
 	if err := h.LoadRequests(context.Background()); err != nil {
 		t.Fatal(err)
 	}
+}
+
+func TestRestartWithSharedRequestLog(t *testing.T) {
+	store := testStore(t)
+	requests := newMemRequests()
+	h := NewHandlers(store, requests, slog.New(slog.DiscardHandler), nil)
+	h.SetBearer(testBearer)
+	mux := http.NewServeMux()
+	registerTestHandlers(h, mux)
+
+	if rec := postMux(mux, "/peers", peerJSON("restart-log-target", "203.0.113.8:8", "available")); rec.Code != http.StatusOK {
+		t.Fatalf("register target %d %s", rec.Code, rec.Body.String())
+	}
+	if rec := postMux(mux, "/peers", peerJSON("restart-log-caller", "203.0.113.9:9", "available")); rec.Code != http.StatusOK {
+		t.Fatalf("register caller %d %s", rec.Code, rec.Body.String())
+	}
+	id := mustConnect(t, mux, "restart-log-caller", "restart-log-target", "203.0.113.9:9")
+	if !pendingHas(pendingBodies(t, mux, "restart-log-target"), id, "pending") {
+		t.Fatal("pending list omitted the new request")
+	}
+
+	h2 := NewHandlers(store, requests, slog.New(slog.DiscardHandler), nil)
+	h2.SetBearer(testBearer)
+	if err := h2.LoadRequests(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	mux2 := http.NewServeMux()
+	registerTestHandlers(h2, mux2)
+	if !pendingHas(pendingBodies(t, mux2, "restart-log-target"), id, "pending") {
+		t.Fatal("restarted handler did not list the pending request")
+	}
+	rec := getReq(mux2, "/requests/"+id, "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status %d %s", rec.Code, rec.Body.String())
+	}
+	if !strings.Contains(rec.Body.String(), `"request_id":"`+id+`"`) || !strings.Contains(rec.Body.String(), `"status":"pending"`) {
+		t.Fatalf("status body %s", rec.Body.String())
+	}
+}
+
+func TestRestartWithoutRequestLog(t *testing.T) {
+	store := testStore(t)
+	h := NewHandlers(store, nil, slog.New(slog.DiscardHandler), nil)
+	h.SetBearer(testBearer)
+	mux := http.NewServeMux()
+	registerTestHandlers(h, mux)
+
+	if rec := postMux(mux, "/peers", peerJSON("restart-nil-target", "203.0.113.10:10", "available")); rec.Code != http.StatusOK {
+		t.Fatalf("register target %d %s", rec.Code, rec.Body.String())
+	}
+	if rec := postMux(mux, "/peers", peerJSON("restart-nil-caller", "203.0.113.11:11", "available")); rec.Code != http.StatusOK {
+		t.Fatalf("register caller %d %s", rec.Code, rec.Body.String())
+	}
+	id := mustConnect(t, mux, "restart-nil-caller", "restart-nil-target", "203.0.113.11:11")
+
+	h2 := NewHandlers(store, nil, slog.New(slog.DiscardHandler), nil)
+	h2.SetBearer(testBearer)
+	if err := h2.LoadRequests(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	mux2 := http.NewServeMux()
+	registerTestHandlers(h2, mux2)
+	rec := getReq(mux2, "/pending?key=restart-nil-target", "")
+	requirePhrase(t, rec, http.StatusOK, "[]")
+	rec = getReq(mux2, "/requests/"+id, "")
+	requirePhrase(t, rec, http.StatusNotFound, "request not found")
+	rec = postMux(mux2, "/requests/"+id+"/accept", "")
+	requirePhrase(t, rec, http.StatusNotFound, "request not found")
 }
 
 func TestNewHandlersNilRequestLog(t *testing.T) {

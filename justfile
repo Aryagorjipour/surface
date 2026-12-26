@@ -29,6 +29,8 @@ help:
     @echo '    and SURFACE_ENCRYPTION_KEY, or the matching *_FILE'
     @echo '    variables, in the environment.'
     @echo '    SURFACE_CONNECTOR_TOKEN is an optional network-join token.'
+    @echo '    Redis is optional. SURFACE_REDIS=on|off and SURFACE_REDIS_ADDR'
+    @echo '    enable or disable it. An empty address leaves Redis off.'
     @echo '    If a required secret is missing, empty, or whitespace, the'
     @echo '    recipe exits before a container starts and names the variable.'
     @echo '    It does not print the value.'
@@ -158,6 +160,7 @@ server-image env:
         -e SURFACE_ENCRYPTION_KEY_FILE \
         -e SURFACE_CONNECTOR_TOKEN \
         -e SURFACE_CONNECTOR_TOKEN_FILE \
+        -e SURFACE_REDIS \
         -e SURFACE_REDIS_ADDR \
         -e SURFACE_REDIS_ADDR_FILE \
         -e SURFACE_REDIS_PASSWORD \

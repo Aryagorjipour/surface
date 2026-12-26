@@ -133,6 +133,69 @@ func TestOperatorPrecedence(t *testing.T) {
 	}
 }
 
+func TestRedisMode(t *testing.T) {
+	def, err := ParseOperator(nil, nil)
+	if err != nil || def.RedisMode != "" {
+		t.Fatalf("unset %+v %v", def.RedisMode, err)
+	}
+
+	on, err := ParseOperator(nil, func(k string) (string, bool) {
+		if k == "SURFACE_REDIS" {
+			return " ON ", true
+		}
+		return "", false
+	})
+	if err != nil || on.RedisMode != "on" {
+		t.Fatalf("on %+v %v", on.RedisMode, err)
+	}
+	off, err := ParseOperator(nil, func(k string) (string, bool) {
+		if k == "SURFACE_REDIS" {
+			return "Off", true
+		}
+		return "", false
+	})
+	if err != nil || off.RedisMode != "off" {
+		t.Fatalf("off %+v %v", off.RedisMode, err)
+	}
+	blank, err := ParseOperator(nil, func(k string) (string, bool) {
+		if k == "SURFACE_REDIS" {
+			return " \t ", true
+		}
+		return "", false
+	})
+	if err != nil || blank.RedisMode != "" {
+		t.Fatalf("blank %+v %v", blank.RedisMode, err)
+	}
+	_, err = ParseOperator(nil, func(k string) (string, bool) {
+		if k == "SURFACE_REDIS" {
+			return "maybe", true
+		}
+		return "", false
+	})
+	if err == nil || !strings.Contains(err.Error(), "SURFACE_REDIS") || strings.Contains(err.Error(), "maybe") {
+		t.Fatalf("invalid: %v", err)
+	}
+
+	dir := t.TempDir()
+	path := filepath.Join(dir, "redis.env")
+	if err := os.WriteFile(path, []byte("SURFACE_REDIS=on\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	fromFile, err := ParseOperator([]string{"--config", path}, func(string) (string, bool) { return "", false })
+	if err != nil || fromFile.RedisMode != "on" {
+		t.Fatalf("file %+v %v", fromFile.RedisMode, err)
+	}
+	fromEnv, err := ParseOperator([]string{"--config", path}, func(k string) (string, bool) {
+		if k == "SURFACE_REDIS" {
+			return "off", true
+		}
+		return "", false
+	})
+	if err != nil || fromEnv.RedisMode != "off" {
+		t.Fatalf("env %+v %v", fromEnv.RedisMode, err)
+	}
+}
+
 func TestMailboxDuration(t *testing.T) {
 	def, err := ParseOperator(nil, nil)
 	if err != nil || def.Mailbox != 0 {

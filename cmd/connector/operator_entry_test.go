@@ -30,6 +30,7 @@ func TestOperatorEntry(t *testing.T) {
 		"SURFACE_ENCRYPTION_KEY",
 		"SURFACE_CONNECTOR_TOKEN",
 		"optional network-join token",
+		"SURFACE_REDIS=on|off",
 		"local stack only",
 		"-p 8081:8081/udp",
 		"refuse_dev_secret SURFACE_CONNECTOR_TOKEN dev",
