@@ -404,11 +404,11 @@ func (h *Handlers) handlePutHandshake(w http.ResponseWriter, r *http.Request) {
 			ch.Publishers = pubs
 		}
 		ch.Epoch = info.Epoch + 1
-		if err := saveChannel(r.Context(), db, ch); err != nil {
-			http.Error(w, "delivery service error", http.StatusInternalServerError)
-			return
-		}
-		if err := insertHandshake(r.Context(), db, ch.ID, string(info.Kind), info.Epoch, "", id, blob); err != nil {
+		if err := advanceChannelCommit(r.Context(), db, ch, info.Epoch, id, blob); err != nil {
+			if errors.Is(err, errDSStale) {
+				h.reject(w, http.StatusConflict, "ds-handshake", errDSStale.Error())
+				return
+			}
 			http.Error(w, "delivery service error", http.StatusInternalServerError)
 			return
 		}

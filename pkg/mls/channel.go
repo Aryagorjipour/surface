@@ -245,6 +245,17 @@ func (c *Channel) ApplyCommit(raw []byte) error {
 	if err != nil || msg == nil || msg.PublicMessage == nil {
 		return ErrInvalid
 	}
+	if msg.PublicMessage.Content.Sender.Type != framing.SenderTypeMember {
+		return ErrNotAdmin
+	}
+	sender := memberIdentity(c.group, msg.PublicMessage.Content.Sender.LeafIndex)
+	state, err := c.stateLocked()
+	if err != nil {
+		return err
+	}
+	if !containsKey(state.Admins, sender) {
+		return ErrNotAdmin
+	}
 	if err := c.group.ProcessPublicMessage(msg.PublicMessage); err != nil {
 		if errorsIsRemoved(err) {
 			c.removed = true

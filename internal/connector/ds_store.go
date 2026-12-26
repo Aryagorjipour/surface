@@ -136,6 +136,41 @@ func saveChannel(ctx context.Context, db *sql.DB, ch dsChannel) error {
 	return err
 }
 
+// advanceChannelCommit stores the next epoch and the winning commit together.
+// The UPDATE succeeds only when the channel is still at expectEpoch.
+func advanceChannelCommit(ctx context.Context, db *sql.DB, ch dsChannel, expectEpoch uint64, sender string, blob []byte) error {
+	pubs, err := json.Marshal(ch.Publishers)
+	if err != nil {
+		return err
+	}
+	members, err := json.Marshal(ch.Members)
+	if err != nil {
+		return err
+	}
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	res, err := tx.ExecContext(ctx, `UPDATE ds_channels SET epoch = ?, publishers = ?, members = ? WHERE id = ? AND epoch = ?`,
+		ch.Epoch, pubs, members, ch.ID, expectEpoch)
+	if err != nil {
+		return err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n != 1 {
+		return errDSStale
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO ds_handshake(channel, kind, epoch, recipient, sender, blob) VALUES(?, ?, ?, ?, ?, ?)`,
+		ch.ID, "commit", expectEpoch, "", sender, blob); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
 func insertHandshake(ctx context.Context, db *sql.DB, channel, kind string, epoch uint64, recipient, sender string, blob []byte) error {
 	_, err := db.ExecContext(ctx, `INSERT INTO ds_handshake(channel, kind, epoch, recipient, sender, blob) VALUES(?, ?, ?, ?, ?, ?)`,
 		channel, kind, epoch, recipient, sender, blob)

@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/Aryagorjipour/surface/pkg/session"
+	"github.com/thomas-vilte/mls-go/framing"
 )
 
 func TestGroupJoinRemove(t *testing.T) {
@@ -108,6 +109,40 @@ func TestGroupJoinRemove(t *testing.T) {
 	got, _, err = carolCh.Receive(after)
 	if err != nil || string(got) != "after-remove" {
 		t.Fatalf("carol %q %v", got, err)
+	}
+}
+
+func TestApplyCommitRejectsNonAdmin(t *testing.T) {
+	admin := mustIdentity(t)
+	member := mustIdentity(t)
+	adminCh, _, err := CreateChannel(admin, ModeGroup, []byte("channel-admin-1"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	memberKP, err := NewKeyPackage(member)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := adminCh.Invite(memberKP.Bytes()); err != nil {
+		t.Fatal(err)
+	}
+	hs, err := adminCh.Commit()
+	if err != nil {
+		t.Fatal(err)
+	}
+	memberCh, err := JoinChannel(member, memberKP, hs.Welcome)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := forceCommit(memberCh)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := adminCh.ApplyCommit(raw); err != ErrNotAdmin {
+		t.Fatalf("non-admin commit %v", err)
+	}
+	if adminCh.Epoch() != hs.Epoch {
+		t.Fatalf("epoch moved to %d", adminCh.Epoch())
 	}
 }
 
@@ -257,4 +292,18 @@ func forceSend(ch *Channel, plaintext []byte) ([]byte, error) {
 		return nil, err
 	}
 	return wrapPrivate(pm), nil
+}
+
+func forceCommit(ch *Channel) ([]byte, error) {
+	ch.mu.Lock()
+	defer ch.mu.Unlock()
+	sc, err := ch.group.Commit(ch.sig, ch.sigPub, nil)
+	if err != nil {
+		return nil, err
+	}
+	return wrapPublic(&framing.PublicMessage{
+		Content:       sc.AuthenticatedContent().Content,
+		Auth:          sc.AuthenticatedContent().Auth,
+		MembershipTag: sc.MembershipTag(),
+	}), nil
 }

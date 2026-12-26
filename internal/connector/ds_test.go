@@ -77,6 +77,60 @@ func TestDSRejectsPlaintextAndStoresCiphertext(t *testing.T) {
 	}
 }
 
+func TestDSConcurrentCommitSerialization(t *testing.T) {
+	env := newDSEnv(t)
+	alice := env.member(t, "race-alice")
+	rec := env.call(t, alice, http.MethodPost, "/ds/channels", map[string]any{"id": "race-ch", "mode": "group"})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("create %d %s", rec.Code, rec.Body.String())
+	}
+
+	first, _, err := mls.CreateChannel(alice.id, mls.ModeGroup, []byte("race-ch"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, _, err := mls.CreateChannel(alice.id, mls.ModeGroup, []byte("race-ch"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	hs1, err := first.Commit()
+	if err != nil {
+		t.Fatal(err)
+	}
+	hs2, err := second.Commit()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	start := make(chan struct{})
+	results := make(chan int, 2)
+	upload := func(commit []byte) {
+		<-start
+		rec := env.call(t, alice, http.MethodPost, "/ds/channels/race-ch/handshake", map[string]string{
+			"blob": base64.RawURLEncoding.EncodeToString(commit),
+		})
+		results <- rec.Code
+	}
+	go upload(hs1.Commit)
+	go upload(hs2.Commit)
+	close(start)
+	codes := []int{<-results, <-results}
+	ok, conflict := 0, 0
+	for _, code := range codes {
+		switch code {
+		case http.StatusOK:
+			ok++
+		case http.StatusConflict:
+			conflict++
+		default:
+			t.Fatalf("unexpected status %d", code)
+		}
+	}
+	if ok != 1 || conflict != 1 {
+		t.Fatalf("want one success and one 409, got %v", codes)
+	}
+}
+
 func TestDSBroadcastUploadCheck(t *testing.T) {
 	env := newDSEnv(t)
 	owner := env.member(t, "owner")
