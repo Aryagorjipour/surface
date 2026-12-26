@@ -2,9 +2,16 @@
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-26
+
+**The Second Server**
+
+This release covers S11 (forward license switch to GNU AGPL-3.0, a commercial license option in `LICENSE-COMMERCIAL.md`, and the CLA in `CLA.md` with `.github/workflows/cla.yml`), S07 (shared MLS RFC 9420 encrypted group chats and one-way broadcast channels, plus the connector Delivery Service under `/ds/`), and S12 (connector-to-connector federation between self-hosted networks, addressed as `<pubkey>@<connector-url>` over signed `/fed/v1/`). Releases `v0.1.0` through `v0.4.0` remain MIT-licensed at their git tags. `pkg/session`, `pkg/conv`, `pkg/mls`, and `pkg/connectorclient` are the first public `v0.x` Go core packages. `v0.x` APIs may still evolve before `v1.0`. The crypto and MLS stack has internal reviews (`docs/reviews/s07-mls-review.md`, `docs/reviews/s09-crypto-review.md`, `docs/reviews/s10-pq-review.md`) and has not had an external cryptographic audit yet.
+
 ### Changed
 
 - `LICENSE` switched forward to GNU AGPL-3.0. Releases `v0.1.0` through `v0.4.0` remain MIT-licensed at their git tags.
+- `pkg/session`, `pkg/conv`, `pkg/mls`, and `pkg/connectorclient` are public `v0.x` Go core packages. `v0.x` APIs may still evolve before `v1.0`.
 
 ### Added
 
@@ -168,7 +175,8 @@ First public release.
 - After both peers accept, they talk directly.
 - A local run of the connector is published under `deployments/`, with a cache and a secret store beside it. The chat program itself is not part of that local stack.
 
-[Unreleased]: https://github.com/Aryagorjipour/surface/compare/v0.4.0...HEAD
+[Unreleased]: https://github.com/Aryagorjipour/surface/compare/v0.5.0...HEAD
+[0.5.0]: https://github.com/Aryagorjipour/surface/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/Aryagorjipour/surface/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/Aryagorjipour/surface/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/Aryagorjipour/surface/compare/v0.1.1...v0.2.0

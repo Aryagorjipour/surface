@@ -1,6 +1,6 @@
-# What v0.4.0 stores
+# What v0.5.0 stores
 
-This page lists stored data for v0.4.0. Run steps are in [deployments/README.md](deployments/README.md). v0.4.0 is MIT-licensed.
+This page lists stored data for v0.5.0. Run steps are in [deployments/README.md](deployments/README.md). v0.5.0 is licensed under GNU AGPL-3.0. v0.4.0 remains MIT-licensed at its tag.
 
 ## Connector topology
 
@@ -22,8 +22,7 @@ requires `SURFACE_REDIS_PASSWORD`.
 
 Chat sessions never traverse the connector. Long-lived connection
 continuity, reconnect, and resume are a client and transport concern
-(`pkg/session` resume). The packages under `pkg/` are internal and
-pre-release until S11.
+(`pkg/session` resume).
 
 ## Peer rows
 
@@ -55,7 +54,7 @@ Anyone who can read that Redis can read the peer cache.
 
 ## Redis requests
 
-The key `req:<id>` holds one request. The value is AES-GCM, using the same `encryption_key` as peer addresses. The first 12 bytes are the nonce. The plaintext JSON includes `request_id`, `from_key`, `from_address`, `from_identity`, `to_key`, `to_identity`, `status`, `created`, and `expires_at`.
+The key `req:<id>` holds one request. The value is AES-GCM, using the same `encryption_key` as peer addresses. The first 12 bytes are the nonce. The plaintext JSON includes `request_id`, `from_key`, `from_address`, `from_identity`, `to_key`, `to_identity`, `status`, `created`, and `expires_at`. A federated request may also include `from_origin`, `remote_origin`, and `remote_id`.
 
 The key `pending:<to_key>` is a set of request ids. Those ids are plaintext.
 

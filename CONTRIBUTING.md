@@ -12,8 +12,9 @@ Published checks must pass before acceptance. Those checks are vet, test,
 the program builds (`cmd/connector`, `cmd/surface`, and `cmd/relay`), the
 reproducible release build, govulncheck, and lint.
 
-The packages under `pkg/` are internal and pre-release. They are not a
-public or stable Go library. Public library release waits on v0.5.0.
+`pkg/session`, `pkg/conv`, `pkg/mls`, and `pkg/connectorclient` are
+public `v0.x` Go core packages. `v0.x` APIs may still evolve before
+`v1.0`.
 
 ## Contributor License Agreement
 
