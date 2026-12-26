@@ -21,7 +21,7 @@ This path is not for conduct reports. Conduct reports are described in
 
 v0.4.0 is the supported release. v0.4.0 is MIT-licensed. v0.3.0, v0.2.0, v0.1.1, and v0.1.0 are older tags. Run a matching v0.4.0 connector and v0.4.0 `surface` together.
 
-No external third-party cryptographic audit has been performed. Internal reviews are [docs/reviews/s09-crypto-review.md](docs/reviews/s09-crypto-review.md), [docs/reviews/s10-pq-review.md](docs/reviews/s10-pq-review.md), and [docs/reviews/s10-pq-measurements.md](docs/reviews/s10-pq-measurements.md).
+No external third-party cryptographic audit has been performed. Internal reviews are [docs/reviews/s09-crypto-review.md](docs/reviews/s09-crypto-review.md), [docs/reviews/s10-pq-review.md](docs/reviews/s10-pq-review.md), [docs/reviews/s10-pq-measurements.md](docs/reviews/s10-pq-measurements.md), and [docs/reviews/s07-mls-review.md](docs/reviews/s07-mls-review.md). The MLS implementation is unaudited until an external audit is funded.
 
 ## In scope
 
