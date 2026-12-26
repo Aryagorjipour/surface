@@ -9,8 +9,11 @@ The pull request says what a person can observe. Link a public issue when
 one exists.
 
 Published checks must pass before acceptance. Those checks are vet, test,
-both program builds (`cmd/connector` and `cmd/surface`), the reproducible
-release build, govulncheck, and lint.
+the program builds (`cmd/connector`, `cmd/surface`, and `cmd/relay`), the
+reproducible release build, govulncheck, and lint.
+
+The packages under `pkg/` are internal and pre-release. They are not a
+public or stable Go library. Public library release waits on S11.
 
 ## Local checks
 
@@ -21,6 +24,7 @@ go vet ./...
 go test -race -count=1 -timeout 5m ./...
 go build -o bin/connector ./cmd/connector
 go build -o bin/surface ./cmd/surface
+go build -o bin/relay ./cmd/relay
 bash scripts/release_test.sh
 bash scripts/govulncheck.sh
 golangci-lint run --timeout 5m

@@ -181,7 +181,10 @@ Punch on UDP 8081 remains published for older clients. Current
 dial each other's listen address can still connect with ICE host or
 STUN candidates, or through `cmd/relay` when both identities are
 entitled. `--relay` or `SURFACE_RELAY` may point at a self-hosted TURN
-URL. This recipe does not run a relay.
+URL. This recipe does not run a relay. The just recipes also do not
+forward `SURFACE_RELAY_SECRET` or `SURFACE_RELAY_URLS`. Credential
+issuance stays off unless the connector process receives those
+variables another way. See [Run a TURN relay](#run-a-turn-relay).
 
 The connector default listen is `:8080`, which is not loopback. Without
 TLS the process refuses to start unless `SURFACE_INSECURE` is `1` or
@@ -205,11 +208,54 @@ command is in [Point surface at a connector](#point-surface-at-a-connector).
 connector machine. It uses `https` when a TLS certificate is set.
 This recipe does not set a certificate.
 
+## Run a TURN relay
+
+The TURN relay is optional. Chat still works with a direct socket, or
+with ICE host or STUN candidates, when no relay is configured.
+
+The GitHub release publishes `connector` and `surface`. It does not
+publish a `relay` binary. Build the relay from this repository:
+
+```sh
+go build -o bin/relay ./cmd/relay
+```
+
+`SURFACE_RELAY_PUBLIC_IP` and `SURFACE_RELAY_SECRET` are required.
+The default listen is UDP `127.0.0.1:3478`. `--listen-tcp` is unset
+unless you set it. The default realm is `surface`. The default policy
+is `paid`. `--policy open` admits any valid identity. `--help` prints
+the flags.
+
+```sh
+export SURFACE_RELAY_PUBLIC_IP=203.0.113.10
+export SURFACE_RELAY_SECRET=...
+./bin/relay --listen 0.0.0.0:3478
+```
+
+Do not put the shared secret on the command line.
+
+The connector issues short-lived TURN REST credentials only when both
+`SURFACE_RELAY_SECRET` and `SURFACE_RELAY_URLS` are set. The secret
+must match the relay. `SURFACE_RELAY_URLS` is a comma-separated list of
+TURN URLs that clients can reach. Optional connector variables are
+`SURFACE_RELAY_REALM`, `SURFACE_RELAY_POLICY`,
+`SURFACE_RELAY_ENTITLEMENTS_FILE`, and
+`SURFACE_RELAY_DEFAULT_QUOTA_BYTES`. Paid policy needs an entitlements
+file. Open policy does not.
+
+The relay counts relayed payload bytes per identity and enforces the
+byte quota. It does not store packet content. Relayed ICE frames are
+sealed. [DATA.md](../DATA.md) lists the bytes on that path.
+
+A client can also set `--relay` or `SURFACE_RELAY` to a self-hosted
+TURN URL, with `SURFACE_RELAY_USERNAME` and `SURFACE_RELAY_PASSWORD`
+when that server uses static credentials.
+
 ## Point surface at a connector
 
 Use this when an operator gave you a connector URL, and a join token when one is set.
 
-Download the v0.3.0 `surface` binary for your machine. Check it with
+Download the v0.4.0 `surface` binary for your machine. Check it with
 [Verify a release](../README.md#verify-a-release).
 
 Do not use `just surface` for that connector. `just surface` is a dev
@@ -218,7 +264,7 @@ and defaults the token to `dev`.
 
 ```sh
 export SURFACE_CONNECTOR_TOKEN=<token from the operator>
-./surface_v0.3.0_linux_amd64 <connector-url> <my-key> <listen-addr>
+./surface_v0.4.0_linux_amd64 <connector-url> <my-key> <listen-addr>
 ```
 
 Use the file name you downloaded. Windows names end in `.exe`.
@@ -252,7 +298,8 @@ this file in the same change when any of these change:
   credential
 - Which environment may use the dev token, or how Redis is enabled
   with `SURFACE_REDIS` and `SURFACE_REDIS_ADDR`
-- Punch or relay settings a person must set in order to run
+- Punch or relay settings a person must set in order to run,
+  including `cmd/relay` and connector TURN credential issuance
 - The set of just recipes, their names, or their arguments
 
 A change that does none of those leaves this file and the justfile
