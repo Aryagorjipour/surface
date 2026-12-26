@@ -111,6 +111,32 @@ func TestTURNRelayHidesPlaintext(t *testing.T) {
 	}
 }
 
+func TestICESignalingDefaultRateLimits(t *testing.T) {
+	setTestTimings(t, 12*time.Second, 400*time.Millisecond, 250*time.Millisecond)
+	setTestPendingPoll(t, time.Second)
+	base, counts := startPathConnectorDefaultLimits(t)
+	dialer, listener := startPathPair(t, base, "dev", "ice-limit-alice", "ice-limit-bob", "", "", "", "")
+	rewritePeer(t, listener.app, "127.0.0.1:1")
+	go func() { _ = dialer.app.handleLine("connect " + listener.app.peerKey()) }()
+	acceptPath(t, base, "dev", listener)
+	waitPathLine(t, dialer.buf, connectedPrompt(true), 10*time.Second)
+	waitPathLine(t, listener.buf, connectedPrompt(false), 10*time.Second)
+	assertPathConnected(t, dialer.buf, listener.buf)
+	stdout := exchangePath(t, dialer.app, listener.app)
+	if !bytes.Contains([]byte(stdout), []byte("peer: surface-round-trip")) {
+		t.Fatalf("stdout %q", stdout)
+	}
+	if n := counts.limited.Load(); n != 0 {
+		t.Fatalf("connector returned 429 %d times", n)
+	}
+	if n := counts.ice.Load(); n == 0 || n > 40 {
+		t.Fatalf("ICE signaling requests %d, want 1..40 under the default 60/60s limit", n)
+	}
+	if n := counts.total.Load(); n > 60 {
+		t.Fatalf("connector requests %d exceed default 60/60s source allowance", n)
+	}
+}
+
 func relayedPayload(pkt []byte) []byte {
 	if len(pkt) < 4 {
 		return nil
@@ -122,6 +148,37 @@ func relayedPayload(pkt []byte) []byte {
 			return pkt[4:]
 		}
 		return pkt[4 : 4+n]
+	}
+	return stunDataPayload(pkt)
+}
+
+func stunDataPayload(pkt []byte) []byte {
+	if len(pkt) < 20 || pkt[0]&0xC0 != 0 {
+		return nil
+	}
+	if pkt[4] != 0x21 || pkt[5] != 0x12 || pkt[6] != 0xA4 || pkt[7] != 0x42 {
+		return nil
+	}
+	msgLen := int(pkt[2])<<8 | int(pkt[3])
+	if 20+msgLen > len(pkt) {
+		return nil
+	}
+	off := 20
+	end := 20 + msgLen
+	for off+4 <= end {
+		typ := int(pkt[off])<<8 | int(pkt[off+1])
+		n := int(pkt[off+2])<<8 | int(pkt[off+3])
+		off += 4
+		if off+n > end {
+			return nil
+		}
+		if typ == 0x0013 {
+			return append([]byte(nil), pkt[off:off+n]...)
+		}
+		off += n
+		if pad := n % 4; pad != 0 {
+			off += 4 - pad
+		}
 	}
 	return nil
 }

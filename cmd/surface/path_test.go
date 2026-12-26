@@ -28,6 +28,7 @@ var (
 	testAttemptBudget time.Duration
 	testDialTimeout   time.Duration
 	testAcceptPoll    time.Duration
+	testPendingPoll   time.Duration
 )
 
 func setTestTimings(t *testing.T, budget, dial, poll time.Duration) {
@@ -37,6 +38,13 @@ func setTestTimings(t *testing.T, budget, dial, poll time.Duration) {
 	t.Cleanup(func() {
 		testAttemptBudget, testDialTimeout, testAcceptPoll = prevBudget, prevDial, prevPoll
 	})
+}
+
+func setTestPendingPoll(t *testing.T, poll time.Duration) {
+	t.Helper()
+	prev := testPendingPoll
+	testPendingPoll = poll
+	t.Cleanup(func() { testPendingPoll = prev })
 }
 
 func TestPathHarnesses(t *testing.T) {
@@ -304,7 +312,45 @@ type pathApp struct {
 	lastID string
 }
 
+func pathPendingPoll() time.Duration {
+	if testPendingPoll > 0 {
+		return testPendingPoll
+	}
+	return 20 * time.Millisecond
+}
+
+type connectorCounts struct {
+	total   atomic.Int64
+	ice     atomic.Int64
+	limited atomic.Int64
+}
+
+type countWriter struct {
+	http.ResponseWriter
+	counts *connectorCounts
+}
+
+func (w countWriter) WriteHeader(code int) {
+	if code == http.StatusTooManyRequests {
+		w.counts.limited.Add(1)
+	}
+	w.ResponseWriter.WriteHeader(code)
+}
+
 func startPathConnector(t *testing.T) (string, *connector.Handlers) {
+	t.Helper()
+	base, h, _ := startPathConnectorLimits(t, 100000, 100000)
+	return base, h
+}
+
+func startPathConnectorDefaultLimits(t *testing.T) (string, *connectorCounts) {
+	t.Helper()
+	cfg := connector.DefaultConfig()
+	base, _, counts := startPathConnectorLimits(t, cfg.SourceAllowance, cfg.KeyAllowance)
+	return base, counts
+}
+
+func startPathConnectorLimits(t *testing.T, source, keyAllow int) (string, *connector.Handlers, *connectorCounts) {
 	t.Helper()
 	dir := t.TempDir()
 	key := bytes.Repeat([]byte("k"), 32)
@@ -317,14 +363,21 @@ func startPathConnector(t *testing.T) (string, *connector.Handlers) {
 	h := connector.NewHandlers(store, nil, logger, nil)
 	h.SetBearer("dev")
 	cfg := connector.DefaultConfig()
-	cfg.SourceAllowance = 100000
-	cfg.KeyAllowance = 100000
+	cfg.SourceAllowance = source
+	cfg.KeyAllowance = keyAllow
 	h.SetLimits(connector.NewLimits(cfg))
 	mux := http.NewServeMux()
 	h.Register(mux)
-	srv := httptest.NewServer(mux)
+	counts := &connectorCounts{}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		counts.total.Add(1)
+		if strings.Contains(r.URL.Path, "/ice") {
+			counts.ice.Add(1)
+		}
+		mux.ServeHTTP(countWriter{ResponseWriter: w, counts: counts}, r)
+	}))
 	t.Cleanup(srv.Close)
-	return srv.URL, h
+	return srv.URL, h, counts
 }
 
 func startPathPunch(t *testing.T, h *connector.Handlers) (string, *atomic.Int64) {
@@ -428,7 +481,7 @@ func startPathSurface(t *testing.T, base, token, key, punch, relay, bind string)
 		token:        token,
 		heartbeat:    time.Hour,
 		resumeWindow: time.Minute,
-		pendingPoll:  20 * time.Millisecond,
+		pendingPoll:  pathPendingPoll(),
 		logger:       slog.New(slog.NewTextHandler(io.Discard, nil)),
 		ctx:          ctx,
 		cancel:       cancel,

@@ -8,6 +8,7 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -15,6 +16,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/Aryagorjipour/surface/pkg/connectorclient"
 	"github.com/Aryagorjipour/surface/pkg/session"
 	"github.com/Aryagorjipour/surface/pkg/transport"
 	"github.com/pion/ice/v4"
@@ -26,8 +28,14 @@ const (
 	iceNonceBytes   = 12
 	iceSealOverhead = iceNonceBytes + 16
 	iceFrameLabel   = "surface-ice-frame-v1"
-	icePollEvery    = 40 * time.Millisecond
 )
+
+var icePollBackoff = []time.Duration{
+	150 * time.Millisecond,
+	250 * time.Millisecond,
+	500 * time.Millisecond,
+	time.Second,
+}
 
 // ICEConfig constructs one ICE agent and the framed Transport around it.
 type ICEConfig struct {
@@ -100,13 +108,16 @@ func (i *ICE) Read(ctx context.Context) ([]byte, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	stop := context.AfterFunc(ctx, func() { _ = i.conn.SetReadDeadline(time.Now()) })
-	defer stop()
 	if deadline, ok := ctx.Deadline(); ok {
 		_ = i.conn.SetReadDeadline(deadline)
 	} else {
 		_ = i.conn.SetReadDeadline(time.Time{})
 	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	stop := context.AfterFunc(ctx, func() { _ = i.conn.SetReadDeadline(time.Now()) })
+	defer stop()
 	buf := make([]byte, MaxCarrierMessage+iceSealOverhead+4)
 	n, err := i.conn.Read(buf)
 	if err != nil {
@@ -136,13 +147,16 @@ func (i *ICE) Write(ctx context.Context, frame []byte) error {
 	if err != nil {
 		return err
 	}
-	stop := context.AfterFunc(ctx, func() { _ = i.conn.SetWriteDeadline(time.Now()) })
-	defer stop()
 	if deadline, ok := ctx.Deadline(); ok {
 		_ = i.conn.SetWriteDeadline(deadline)
 	} else {
 		_ = i.conn.SetWriteDeadline(time.Time{})
 	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	stop := context.AfterFunc(ctx, func() { _ = i.conn.SetWriteDeadline(time.Now()) })
+	defer stop()
 	i.mu.Lock()
 	defer i.mu.Unlock()
 	_, err = i.conn.Write(sealed)
@@ -228,16 +242,8 @@ func EstablishICE(ctx context.Context, cfg ICEConfig, signaler ICESignaler) (tra
 		}
 	}()
 
-	var candMu sync.Mutex
-	var pending []string
-	if err := agent.OnCandidate(func(c ice.Candidate) {
-		if c == nil {
-			return
-		}
-		candMu.Lock()
-		pending = append(pending, c.Marshal())
-		candMu.Unlock()
-	}); err != nil {
+	local := newICELocalSignal()
+	if err := agent.OnCandidate(local.note); err != nil {
 		return nil, err
 	}
 	if err := agent.GatherCandidates(); err != nil {
@@ -247,69 +253,38 @@ func EstablishICE(ctx context.Context, cfg ICEConfig, signaler ICESignaler) (tra
 	if err != nil {
 		return nil, err
 	}
+	local.setCreds(ufrag, pwd)
 
 	var seenMu sync.Mutex
 	seenRemote := map[string]struct{}{}
-	postLocal := func() error {
-		candMu.Lock()
-		cands := append([]string(nil), pending...)
-		candMu.Unlock()
-		return signaler.PostICE(ctx, ufrag, pwd, cands)
-	}
-	if err := postLocal(); err != nil {
+	if err := local.postIfChanged(ctx, signaler); err != nil {
 		return nil, err
-	}
-
-	var remoteUfrag, remotePwd string
-	tick := time.NewTicker(icePollEvery)
-	defer tick.Stop()
-	for remoteUfrag == "" || remotePwd == "" {
-		if err := postLocal(); err != nil {
-			return nil, err
-		}
-		ru, rp, cands, err := signaler.GetICE(ctx)
-		if err != nil {
-			return nil, err
-		}
-		if err := addRemoteCandidates(agent, cands, seenRemote, &seenMu); err != nil {
-			return nil, err
-		}
-		if ru != "" && rp != "" {
-			remoteUfrag, remotePwd = ru, rp
-			break
-		}
-		select {
-		case <-ctx.Done():
-			return nil, ctx.Err()
-		case <-tick.C:
-		}
 	}
 
 	pollCtx, stopPoll := context.WithCancel(ctx)
 	defer stopPoll()
-	go func() {
-		poll := time.NewTicker(icePollEvery)
-		defer poll.Stop()
-		for {
-			select {
-			case <-pollCtx.Done():
-				return
-			case <-poll.C:
-				_ = postLocal()
-				_, _, cands, err := signaler.GetICE(pollCtx)
-				if err != nil {
-					continue
-				}
-				_ = addRemoteCandidates(agent, cands, seenRemote, &seenMu)
-			}
+	remoteReady := make(chan icePollOutcome, 1)
+	go pollRemoteICE(pollCtx, signaler, agent, local, seenRemote, &seenMu, remoteReady)
+
+	var remote iceRemoteCreds
+	select {
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case out := <-remoteReady:
+		if out.err != nil {
+			return nil, out.err
 		}
-	}()
+		remote = out.creds
+	}
+	if remote.ufrag == "" || remote.pwd == "" {
+		return nil, fmt.Errorf("refused")
+	}
 
 	var conn *ice.Conn
 	if cfg.Controlling {
-		conn, err = agent.Dial(ctx, remoteUfrag, remotePwd)
+		conn, err = agent.Dial(ctx, remote.ufrag, remote.pwd)
 	} else {
-		conn, err = agent.Accept(ctx, remoteUfrag, remotePwd)
+		conn, err = agent.Accept(ctx, remote.ufrag, remote.pwd)
 	}
 	stopPoll()
 	if err != nil {
@@ -322,6 +297,192 @@ func EstablishICE(ctx context.Context, cfg ICEConfig, signaler ICESignaler) (tra
 	}
 	keep = true
 	return link, nil
+}
+
+type iceRemoteCreds struct {
+	ufrag string
+	pwd   string
+}
+
+type icePollOutcome struct {
+	creds iceRemoteCreds
+	err   error
+}
+
+type iceLocalSignal struct {
+	mu         sync.Mutex
+	ufrag      string
+	pwd        string
+	candidates []string
+	posted     []string
+	postedOnce bool
+	changed    chan struct{}
+}
+
+func newICELocalSignal() *iceLocalSignal {
+	return &iceLocalSignal{changed: make(chan struct{}, 1)}
+}
+
+func (s *iceLocalSignal) note(c ice.Candidate) {
+	s.mu.Lock()
+	if c != nil {
+		s.candidates = append(s.candidates, c.Marshal())
+	}
+	s.mu.Unlock()
+	s.kick()
+}
+
+func (s *iceLocalSignal) setCreds(ufrag, pwd string) {
+	s.mu.Lock()
+	s.ufrag, s.pwd = ufrag, pwd
+	s.mu.Unlock()
+	s.kick()
+}
+
+func (s *iceLocalSignal) kick() {
+	select {
+	case s.changed <- struct{}{}:
+	default:
+	}
+}
+
+func (s *iceLocalSignal) snapshot() (string, string, []string, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	cands := append([]string(nil), s.candidates...)
+	same := s.postedOnce && s.ufrag != "" && equalStrings(s.posted, cands)
+	return s.ufrag, s.pwd, cands, same
+}
+
+func (s *iceLocalSignal) markPosted(cands []string) {
+	s.mu.Lock()
+	s.posted = append([]string(nil), cands...)
+	s.postedOnce = true
+	s.mu.Unlock()
+}
+
+func (s *iceLocalSignal) postIfChanged(ctx context.Context, signaler ICESignaler) error {
+	ufrag, pwd, cands, same := s.snapshot()
+	if ufrag == "" || pwd == "" || same {
+		return nil
+	}
+	if err := iceCall(ctx, func() error {
+		return signaler.PostICE(ctx, ufrag, pwd, cands)
+	}); err != nil {
+		return err
+	}
+	s.markPosted(cands)
+	return nil
+}
+
+func pollRemoteICE(ctx context.Context, signaler ICESignaler, agent *ice.Agent, local *iceLocalSignal, seen map[string]struct{}, seenMu *sync.Mutex, ready chan<- icePollOutcome) {
+	backoff := 0
+	sentReady := false
+	fail := func(err error) {
+		if sentReady {
+			return
+		}
+		sentReady = true
+		select {
+		case ready <- icePollOutcome{err: err}:
+		default:
+		}
+	}
+	for {
+		if err := local.postIfChanged(ctx, signaler); err != nil {
+			if ctx.Err() != nil {
+				fail(ctx.Err())
+				return
+			}
+			fail(err)
+			return
+		}
+		var remote iceRemoteCreds
+		var cands []string
+		err := iceCall(ctx, func() error {
+			ufrag, pwd, got, getErr := signaler.GetICE(ctx)
+			if getErr != nil {
+				return getErr
+			}
+			remote = iceRemoteCreds{ufrag: ufrag, pwd: pwd}
+			cands = got
+			return nil
+		})
+		if err != nil {
+			if ctx.Err() != nil {
+				fail(ctx.Err())
+				return
+			}
+			fail(err)
+			return
+		}
+		_ = addRemoteCandidates(agent, cands, seen, seenMu)
+		if !sentReady && remote.ufrag != "" && remote.pwd != "" {
+			sentReady = true
+			select {
+			case ready <- icePollOutcome{creds: remote}:
+			default:
+			}
+		}
+		wait := icePollBackoff[len(icePollBackoff)-1]
+		if backoff < len(icePollBackoff) {
+			wait = icePollBackoff[backoff]
+			backoff++
+		}
+		timer := time.NewTimer(wait)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return
+		case <-local.changed:
+			timer.Stop()
+		case <-timer.C:
+		}
+	}
+}
+
+func iceCall(ctx context.Context, fn func() error) error {
+	backoff := 0
+	for {
+		err := fn()
+		if err == nil {
+			return nil
+		}
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if !iceRetryable(err) {
+			return err
+		}
+		wait := icePollBackoff[len(icePollBackoff)-1]
+		if backoff < len(icePollBackoff) {
+			wait = icePollBackoff[backoff]
+			backoff++
+		}
+		timer := time.NewTimer(wait)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return ctx.Err()
+		case <-timer.C:
+		}
+	}
+}
+
+func iceRetryable(err error) bool {
+	return errors.Is(err, connectorclient.ErrRateLimited) || errors.Is(err, connectorclient.ErrUnavailable)
+}
+
+func equalStrings(a, b []string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
 }
 
 func addRemoteCandidates(agent *ice.Agent, cands []string, seen map[string]struct{}, mu *sync.Mutex) error {

@@ -11,7 +11,7 @@
 
 ### Changed
 
-- `surface` connects with a direct WebSocket when the peer listen address is reachable, otherwise with ICE. `POST /relay/credentials` returning not entitled or not configured does not fail the attempt; ICE continues with host or STUN candidates, or with a self-hosted TURN URL from `--relay` or `SURFACE_RELAY`.
+- `surface` connects with a direct WebSocket when the peer listen address is reachable, otherwise with ICE. `POST /relay/credentials` returning not entitled or not configured does not fail the attempt; ICE continues with host or STUN candidates, or with a self-hosted TURN URL from `--relay` or `SURFACE_RELAY`. When connector credentials are unavailable, that self-hosted TURN URL uses `SURFACE_RELAY_USERNAME` and `SURFACE_RELAY_PASSWORD`.
 - `--punch` is accepted and ignored. The custom UDP ticket punch and the cleartext TCP relay header path are no longer used for chat.
 - Redis enablement is explicit. `SURFACE_REDIS=on|off` is trimmed and case-insensitive. `SURFACE_REDIS=off` disables Redis even when an address is set. `SURFACE_REDIS=on` requires a non-empty address. When `SURFACE_REDIS` is unset, a non-empty address enables Redis. `redis:6379` is a real address.
 - The supported connector topology is a single node. Redis stays optional and only keeps pending requests across a restart and a peer cache. Chat sessions never traverse the connector; reconnect and resume stay in `pkg/session`.
