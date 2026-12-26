@@ -40,6 +40,16 @@ func TestPreKeyUploadAuthAndSignature(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("upload status %d %s", rec.Code, rec.Body.String())
 	}
+	var uploaded struct {
+		OK        bool `json:"ok"`
+		Remaining int  `json:"remaining_one_time_prekeys"`
+	}
+	if err := json.NewDecoder(rec.Body).Decode(&uploaded); err != nil {
+		t.Fatal(err)
+	}
+	if !uploaded.OK {
+		t.Fatal("upload reply missing ok")
+	}
 
 	missing := callMuxSession(mux, http.MethodGet, "/prekeys/"+publicText(t, alice.PublicKey()), "", "", testBearer, aliceTok)
 	if missing.Code != http.StatusNotFound {
@@ -121,6 +131,57 @@ func TestConcurrentPreKeyFetchSingleUse(t *testing.T) {
 	if _, _, err := session.RespondX3DH(bobStore, initial, session.X3DHOptions{}); err == nil {
 		t.Fatal("replayed one-time prekey opened")
 	}
+}
+
+func TestPreKeyDrainThenRefillReportsRemaining(t *testing.T) {
+	store := testStore(t)
+	h := newTestHandlers(store, nil, nil)
+	mux := http.NewServeMux()
+	registerTestHandlers(h, mux)
+
+	bob, bobStore := testSessionIdentity(t)
+	if err := bobStore.GenerateOneTimePreKeys(2); err != nil {
+		t.Fatal(err)
+	}
+	bundle, opks := mustPublishMaterial(t, bobStore)
+	bobKey := publicText(t, bob.PublicKey())
+	bobTok := mintTestSession(mux, bobKey)
+	if got := uploadRemaining(t, mux, bobTok, bundle, opks); got != 2 {
+		t.Fatalf("initial remaining %d", got)
+	}
+	alice, _ := testSessionIdentity(t)
+	aliceTok := mintTestSession(mux, publicText(t, alice.PublicKey()))
+	for i := 0; i < 2; i++ {
+		rec := callMuxSession(mux, http.MethodGet, "/prekeys/"+bobKey, "", "", testBearer, aliceTok)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("fetch %d", rec.Code)
+		}
+	}
+	if got := uploadRemaining(t, mux, bobTok, bundle, opks); got != 0 {
+		t.Fatalf("drained remaining %d", got)
+	}
+	if err := bobStore.GenerateOneTimePreKeys(3); err != nil {
+		t.Fatal(err)
+	}
+	bundle, opks = mustPublishMaterial(t, bobStore)
+	if got := uploadRemaining(t, mux, bobTok, bundle, opks); got != 3 {
+		t.Fatalf("refilled remaining %d", got)
+	}
+}
+
+func uploadRemaining(t *testing.T, mux *http.ServeMux, token string, bundle session.PreKeyBundle, opks []session.OneTimePreKey) int {
+	t.Helper()
+	rec := callMuxSession(mux, http.MethodPut, "/prekeys", mustUploadJSON(t, bundle, opks), "", testBearer, token)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("upload %d %s", rec.Code, rec.Body.String())
+	}
+	var uploaded struct {
+		Remaining int `json:"remaining_one_time_prekeys"`
+	}
+	if err := json.NewDecoder(rec.Body).Decode(&uploaded); err != nil {
+		t.Fatal(err)
+	}
+	return uploaded.Remaining
 }
 
 func TestPreKeyReuploadDoesNotResurrectConsumed(t *testing.T) {

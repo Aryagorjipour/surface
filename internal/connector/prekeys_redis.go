@@ -34,7 +34,7 @@ for i = 1, n do
     end
   end
 end
-return 1
+return redis.call("HLEN", KEYS[3])
 `)
 
 var fetchPreKeyScript = redis.NewScript(`
@@ -57,9 +57,9 @@ func prekeyUnusedKey(peer string) string   { return "pku:" + peer }
 func prekeyHashKey(peer string) string     { return "pkh:" + peer }
 func prekeyConsumedKey(peer string) string { return "pkc:" + peer }
 
-func (r *RedisCache) publishPreKeys(ctx context.Context, peer string, stored *storedPreKeys, opks []session.OneTimePreKey) error {
+func (r *RedisCache) publishPreKeys(ctx context.Context, peer string, stored *storedPreKeys, opks []session.OneTimePreKey) (int, error) {
 	if r == nil || r.client == nil || stored == nil || peer == "" {
-		return errPreKeyNotFound
+		return 0, errPreKeyNotFound
 	}
 	body, err := json.Marshal(redisBundle{
 		IdentityKey:     sessionPublicText(stored.identityKey),
@@ -69,19 +69,23 @@ func (r *RedisCache) publishPreKeys(ctx context.Context, peer string, stored *st
 		SignedPreKeySig: encodeRaw(stored.signedPreKeySig),
 	})
 	if err != nil {
-		return err
+		return 0, err
 	}
 	args := make([]any, 0, 3+len(opks)*2)
 	args = append(args, string(body), maxOneTimeStored, len(opks))
 	for _, opk := range opks {
 		args = append(args, strconv.FormatUint(uint64(opk.ID), 10), sessionPublicText(opk.PublicKey))
 	}
-	return publishPreKeyScript.Run(ctx, r.client, []string{
+	n, err := publishPreKeyScript.Run(ctx, r.client, []string{
 		prekeyBundleKey(peer),
 		prekeyUnusedKey(peer),
 		prekeyHashKey(peer),
 		prekeyConsumedKey(peer),
-	}, args...).Err()
+	}, args...).Int()
+	if err != nil {
+		return 0, err
+	}
+	return n, nil
 }
 
 func (r *RedisCache) fetchPreKeys(ctx context.Context, peer string) (session.PreKeyBundle, error) {

@@ -60,7 +60,7 @@ func TestOfflineX3DHMailboxRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := bobClient.PublishPreKeyBundle(ctx, bundle, opks); err != nil {
+	if _, err := bobClient.PublishPreKeyBundle(ctx, bundle, opks); err != nil {
 		t.Fatal(err)
 	}
 

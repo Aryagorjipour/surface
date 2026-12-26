@@ -64,9 +64,9 @@ func newMemoryPreKeys() *memoryPreKeys {
 	return &memoryPreKeys{byPeer: make(map[string]*storedPreKeys)}
 }
 
-func (m *memoryPreKeys) publish(_ context.Context, peer string, next *storedPreKeys, incoming []session.OneTimePreKey) error {
+func (m *memoryPreKeys) publish(_ context.Context, peer string, next *storedPreKeys, incoming []session.OneTimePreKey) (int, error) {
 	if m == nil || peer == "" || next == nil {
-		return errPreKeyNotFound
+		return 0, errPreKeyNotFound
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -101,7 +101,7 @@ func (m *memoryPreKeys) publish(_ context.Context, peer string, next *storedPreK
 		}
 		cur.unused[opk.ID] = append([]byte(nil), opk.PublicKey...)
 	}
-	return nil
+	return len(cur.unused), nil
 }
 
 func (m *memoryPreKeys) fetch(_ context.Context, peer string) (session.PreKeyBundle, error) {
@@ -188,14 +188,15 @@ func (h *Handlers) handlePutPreKeys(w http.ResponseWriter, r *http.Request) {
 		signedPreKey:    append([]byte(nil), bundle.SignedPreKey...),
 		signedPreKeySig: append([]byte(nil), bundle.SignedPreKeySig...),
 	}
-	if err := h.publishPreKeys(r.Context(), identity, stored, opks); err != nil {
+	remaining, err := h.publishPreKeys(r.Context(), identity, stored, opks)
+	if err != nil {
 		if h.logger != nil {
 			h.logger.Error("prekeys publish", "err", err)
 		}
 		http.Error(w, "store error", http.StatusInternalServerError)
 		return
 	}
-	h.writeJSON(w, 0, map[string]bool{"ok": true})
+	h.writeJSON(w, 0, map[string]any{"ok": true, "remaining_one_time_prekeys": remaining})
 }
 
 func (h *Handlers) handleGetPreKeys(w http.ResponseWriter, r *http.Request) {
@@ -230,7 +231,7 @@ func (h *Handlers) handleGetPreKeys(w http.ResponseWriter, r *http.Request) {
 	h.writeJSON(w, 0, bundleJSON(bundle))
 }
 
-func (h *Handlers) publishPreKeys(ctx context.Context, peer string, stored *storedPreKeys, opks []session.OneTimePreKey) error {
+func (h *Handlers) publishPreKeys(ctx context.Context, peer string, stored *storedPreKeys, opks []session.OneTimePreKey) (int, error) {
 	if h.prekeyRedis != nil {
 		return h.prekeyRedis.publishPreKeys(ctx, peer, stored, opks)
 	}

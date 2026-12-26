@@ -29,7 +29,8 @@ type offlineSession struct {
 }
 
 type prekeyFile struct {
-	Snapshot session.PreKeySnapshot `json:"snapshot"`
+	Snapshot session.PreKeySnapshot          `json:"snapshot"`
+	Sessions map[string]session.RatchetState `json:"sessions,omitempty"`
 }
 
 func (a *app) prekeysRootDir() string {
@@ -63,9 +64,9 @@ func (a *app) ensurePreKeys() error {
 	ready := a.prekeys != nil
 	a.mu.Unlock()
 	if ready {
-		return nil
+		return a.ensureOfflineSessions()
 	}
-	store, err := a.loadPreKeyStore()
+	store, sessions, err := a.loadPreKeyStore()
 	if err != nil {
 		return err
 	}
@@ -74,39 +75,75 @@ func (a *app) ensurePreKeys() error {
 		a.prekeys = store
 	}
 	a.mu.Unlock()
+	a.offlineMu.Lock()
+	if a.offline == nil {
+		a.offline = sessions
+	}
+	a.offlineMu.Unlock()
 	return nil
 }
 
-func (a *app) loadPreKeyStore() (*session.PreKeyStore, error) {
+func (a *app) ensureOfflineSessions() error {
+	a.offlineMu.Lock()
+	ready := a.offline != nil
+	a.offlineMu.Unlock()
+	if ready {
+		return nil
+	}
+	_, sessions, err := a.loadPreKeyStore()
+	if err != nil {
+		return err
+	}
+	a.offlineMu.Lock()
+	if a.offline == nil {
+		a.offline = sessions
+	}
+	a.offlineMu.Unlock()
+	return nil
+}
+
+func (a *app) loadPreKeyStore() (*session.PreKeyStore, map[string]*offlineSession, error) {
 	path, err := prekeysPath(a.prekeysRootDir(), a.myKey)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	raw, err := os.ReadFile(path)
 	if err == nil {
 		var file prekeyFile
 		if jsonErr := json.Unmarshal(raw, &file); jsonErr != nil {
-			return nil, jsonErr
+			return nil, nil, jsonErr
 		}
-		return session.RestorePreKeyStore(a.sessionID, file.Snapshot)
+		store, err := session.RestorePreKeyStore(a.sessionID, file.Snapshot)
+		if err != nil {
+			return nil, nil, err
+		}
+		sessions := map[string]*offlineSession{}
+		for peer, state := range file.Sessions {
+			ratchet, err := session.RestoreRatchet(state)
+			if err != nil {
+				return nil, nil, err
+			}
+			sessions[peer] = &offlineSession{peer: peer, ratchet: ratchet}
+		}
+		return store, sessions, nil
 	}
 	if !os.IsNotExist(err) {
-		return nil, err
+		return nil, nil, err
 	}
 	store, err := session.NewPreKeyStore(a.sessionID)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if _, err := store.RotateSignedPreKey(); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if err := store.GenerateOneTimePreKeys(prekeyOPKTarget); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if err := a.savePreKeyStore(store); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	return store, nil
+	return store, map[string]*offlineSession{}, nil
 }
 
 func (a *app) savePreKeyStore(store *session.PreKeyStore) error {
@@ -124,12 +161,61 @@ func (a *app) savePreKeyStore(store *session.PreKeyStore) error {
 	if err != nil {
 		return err
 	}
-	raw, err := json.Marshal(prekeyFile{Snapshot: snap})
+	file := prekeyFile{Snapshot: snap, Sessions: map[string]session.RatchetState{}}
+	a.offlineMu.Lock()
+	for peer, sess := range a.offline {
+		if sess == nil || sess.ratchet == nil || !session.ValidPublic(peer) {
+			continue
+		}
+		state, err := sess.ratchet.Snapshot()
+		if err != nil {
+			a.offlineMu.Unlock()
+			return err
+		}
+		file.Sessions[peer] = state
+	}
+	a.offlineMu.Unlock()
+	raw, err := json.Marshal(file)
 	if err != nil {
 		return err
 	}
 	raw = append(raw, '\n')
-	return os.WriteFile(path, raw, 0o600)
+	return writeAtomic0600(path, raw)
+}
+
+func writeAtomic0600(path string, raw []byte) error {
+	dir := filepath.Dir(path)
+	tmp, err := os.CreateTemp(dir, "store-*.json")
+	if err != nil {
+		return err
+	}
+	tmpName := tmp.Name()
+	ok := false
+	defer func() {
+		if !ok {
+			_ = os.Remove(tmpName)
+		}
+	}()
+	if err := tmp.Chmod(0o600); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if _, err := tmp.Write(raw); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Sync(); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(tmpName, path); err != nil {
+		return err
+	}
+	ok = true
+	return nil
 }
 
 func (a *app) publishLocalPreKeys() error {
@@ -142,26 +228,38 @@ func (a *app) publishLocalPreKeys() error {
 	if store == nil {
 		return errSafetyIdentity
 	}
-	if len(store.UnusedOneTimePreKeys()) < prekeyOPKFloor {
-		if err := store.GenerateOneTimePreKeys(prekeyOPKTarget); err != nil {
+	remaining, err := a.publishBundle(store)
+	if err != nil {
+		return err
+	}
+	if remaining < prekeyOPKFloor {
+		need := prekeyOPKTarget - remaining
+		if need < 1 {
+			need = prekeyOPKTarget
+		}
+		if err := store.GenerateOneTimePreKeys(need); err != nil {
+			return err
+		}
+		if _, err := a.publishBundle(store); err != nil {
 			return err
 		}
 	}
+	return a.savePreKeyStore(store)
+}
+
+func (a *app) publishBundle(store *session.PreKeyStore) (int, error) {
 	bundle, opks, err := store.PublishMaterial()
 	if err != nil {
-		return err
+		return 0, err
 	}
 	if len(opks) > 100 {
 		opks = opks[:100]
 	}
 	c, err := a.connector()
 	if err != nil {
-		return err
+		return 0, err
 	}
-	if err := c.PublishPreKeyBundle(a.requestCtx(), bundle, opks); err != nil {
-		return err
-	}
-	return a.savePreKeyStore(store)
+	return c.PublishPreKeyBundle(a.requestCtx(), bundle, opks)
 }
 
 func (a *app) startOffline(ref, text string) error {
@@ -215,6 +313,12 @@ func (a *app) startOffline(ref, text string) error {
 	}
 	a.offline[key] = &offlineSession{peer: key, ratchet: ratchet}
 	a.offlineMu.Unlock()
+	a.mu.Lock()
+	store := a.prekeys
+	a.mu.Unlock()
+	if store != nil {
+		_ = a.savePreKeyStore(store)
+	}
 	a.println("started", key)
 	return nil
 }
@@ -279,7 +383,7 @@ func (a *app) openOfflineInitial(from string, raw []byte) {
 	if presented == "" {
 		return
 	}
-	if err := a.checkPeerPin(from, presented); err != nil {
+	if err := a.inspectPeerPin(from, presented); err != nil {
 		return
 	}
 	a.mu.Lock()
@@ -288,6 +392,9 @@ func (a *app) openOfflineInitial(from string, raw []byte) {
 	plain, ratchet, err := session.RespondX3DH(store, msg, session.X3DHOptions{})
 	if err != nil {
 		a.println("offline error:", err)
+		return
+	}
+	if err := a.checkPeerPin(from, presented); err != nil {
 		return
 	}
 	a.offlineMu.Lock()

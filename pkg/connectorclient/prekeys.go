@@ -34,17 +34,23 @@ type preKeyBundleJSON struct {
 	OneTimePreKey   *oneTimePreKeyJSON `json:"one_time_prekey,omitempty"`
 }
 
+type preKeyUploadReply struct {
+	OK                      bool `json:"ok"`
+	RemainingOneTimePreKeys int  `json:"remaining_one_time_prekeys"`
+}
+
 // PublishPreKeyBundle uploads this identity's signed prekey and unused one-time prekeys.
 // bundle.IdentityKey must be this client's identity public key.
-func (c *Client) PublishPreKeyBundle(ctx context.Context, bundle session.PreKeyBundle, oneTime []session.OneTimePreKey) error {
+// The returned count is the connector's remaining unused one-time prekeys after the upload.
+func (c *Client) PublishPreKeyBundle(ctx context.Context, bundle session.PreKeyBundle, oneTime []session.OneTimePreKey) (int, error) {
 	if c == nil {
-		return ErrInvalid
+		return 0, ErrInvalid
 	}
 	if err := session.VerifyPreKeyBundle(bundle); err != nil {
-		return ErrInvalid
+		return 0, ErrInvalid
 	}
 	if sessionPublicText(bundle.IdentityKey) != c.PublicKey() {
-		return ErrForbidden
+		return 0, ErrForbidden
 	}
 	body := preKeyUploadJSON{
 		IdentityKey:     sessionPublicText(bundle.IdentityKey),
@@ -57,16 +63,23 @@ func (c *Client) PublishPreKeyBundle(ctx context.Context, bundle session.PreKeyB
 	for _, opk := range oneTime {
 		text := sessionPublicText(opk.PublicKey)
 		if opk.ID == 0 || text == "" {
-			return ErrInvalid
+			return 0, ErrInvalid
 		}
 		body.OneTimePreKeys = append(body.OneTimePreKeys, oneTimePreKeyJSON{ID: opk.ID, PublicKey: text})
 	}
 	raw, err := json.Marshal(body)
 	if err != nil {
-		return err
+		return 0, err
 	}
-	_, err = c.do(ctx, http.MethodPut, "/prekeys", raw, true, "")
-	return err
+	resp, err := c.do(ctx, http.MethodPut, "/prekeys", raw, true, "")
+	if err != nil {
+		return 0, err
+	}
+	var reply preKeyUploadReply
+	if err := json.Unmarshal(resp, &reply); err != nil {
+		return 0, err
+	}
+	return reply.RemainingOneTimePreKeys, nil
 }
 
 // FetchPreKeyBundle returns targetPubKey's published bundle and pops at most one unused one-time prekey.

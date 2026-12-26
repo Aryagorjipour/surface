@@ -249,6 +249,60 @@ func presentedKey(p *peer) string {
 	return p.Key
 }
 
+func (a *app) inspectPeerPin(ref, presented string) error {
+	if a == nil || !session.ValidPublic(presented) {
+		return nil
+	}
+	if err := a.ensurePins(); err != nil {
+		return err
+	}
+	warning, err := a.inspectPeerPinLocked(ref, presented)
+	if warning != "" {
+		a.warnLoud(warning)
+	}
+	return err
+}
+
+func (a *app) inspectPeerPinLocked(ref, presented string) (string, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.pinnedKeys == nil {
+		a.pinnedKeys = map[string]struct{}{}
+	}
+	if a.labels == nil {
+		a.labels = map[string]string{}
+	}
+	if a.pinRedirects == nil {
+		a.pinRedirects = map[string]string{}
+	}
+	pinned := ""
+	if session.ValidPublic(ref) {
+		if redirected := a.pinRedirects[ref]; redirected != "" {
+			pinned = redirected
+		} else if _, ok := a.pinnedKeys[ref]; ok {
+			pinned = ref
+		}
+		expect := ref
+		if pinned != "" {
+			expect = pinned
+		}
+		if presented != expect {
+			if pinned == "" {
+				pinned = ref
+			}
+			return a.stageKeyChangeLocked(ref, pinned, presented, "")
+		}
+		return "", nil
+	}
+	if key := a.labels[ref]; key != "" {
+		pinned = key
+	}
+	if pinned != "" && pinned != presented {
+		return a.stageKeyChangeLocked(ref, pinned, presented, "")
+	}
+	return "", nil
+}
+
 func (a *app) checkPeerPin(ref, presented string) error {
 	return a.checkPeerPinID(ref, presented, "")
 }
