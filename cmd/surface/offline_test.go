@@ -51,7 +51,7 @@ func TestForgedKeyChangeLeavesVerifiedPinUntouched(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	initial, _, err := session.InitiateX3DH(forger, bundle, session.X3DHOptions{FirstPlaintext: []byte("forged")})
+	initial, _, _, err := session.InitiatePQXDH(forger, bundle, session.X3DHOptions{FirstPlaintext: []byte("forged")})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -86,7 +86,7 @@ func TestTamperedInitialDoesNotPin(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	initial, _, err := session.InitiateX3DH(alice, bundle, session.X3DHOptions{FirstPlaintext: []byte("nope")})
+	initial, _, _, err := session.InitiatePQXDH(alice, bundle, session.X3DHOptions{FirstPlaintext: []byte("nope")})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -123,7 +123,7 @@ func TestOfflineRestartDecryptsFollowUp(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	initial, aliceR, err := session.InitiateX3DH(alice, bundle, session.X3DHOptions{FirstPlaintext: []byte("hello")})
+	initial, aliceR, _, err := session.InitiatePQXDH(alice, bundle, session.X3DHOptions{FirstPlaintext: []byte("hello")})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -168,7 +168,7 @@ func TestCollectBatchOpensInitialBeforeFollowUp(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	initial, aliceR, err := session.InitiateX3DH(alice, bundle, session.X3DHOptions{FirstPlaintext: []byte("hello")})
+	initial, aliceR, _, err := session.InitiatePQXDH(alice, bundle, session.X3DHOptions{FirstPlaintext: []byte("hello")})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -247,6 +247,9 @@ func testOfflineApp(t *testing.T, name string) *app {
 		t.Fatal(err)
 	}
 	if _, err := store.RotateSignedPreKey(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.RotatePQPreKey(); err != nil {
 		t.Fatal(err)
 	}
 	if err := store.GenerateOneTimePreKeys(2); err != nil {

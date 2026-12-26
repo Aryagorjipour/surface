@@ -26,6 +26,14 @@ type MailboxHybridPrivate struct {
 	mlkem  *mlkem.DecapsulationKey1024
 }
 
+// MailboxHybridPrivateFromKeys rebuilds a hybrid mailbox private key from existing halves.
+func MailboxHybridPrivateFromKeys(x25519 *ecdh.PrivateKey, dk *mlkem.DecapsulationKey1024) (*MailboxHybridPrivate, error) {
+	if x25519 == nil || dk == nil {
+		return nil, ErrRefused
+	}
+	return &MailboxHybridPrivate{x25519: x25519, mlkem: dk}, nil
+}
+
 // GenerateMailboxHybridKey returns a fresh hybrid mailbox key pair.
 func GenerateMailboxHybridKey() (*MailboxHybridPrivate, error) {
 	xpriv, err := ecdh.X25519().GenerateKey(rand.Reader)

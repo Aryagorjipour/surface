@@ -17,6 +17,8 @@ const (
 
 	// ClassicFallbackWarning is the visible warning when a PQ handshake downgrades.
 	ClassicFallbackWarning = "peer has no signed ML-KEM-1024 prekey; handshake downgraded to classic X25519 X3DH"
+	// ClassicInboundFallbackWarning is the responder warning when an initial message has no PQ fields.
+	ClassicInboundFallbackWarning = "inbound initial message has no ML-KEM-1024 ciphertext; handshake downgraded to classic X25519 X3DH"
 )
 
 // RotatePQPreKey generates a new signed ML-KEM-1024 prekey and keeps the previous private key.
@@ -78,7 +80,7 @@ func RespondPQXDH(store *PreKeyStore, msg *X3DHInitialMessage, opts X3DHOptions)
 		if err != nil {
 			return nil, nil, X3DHNegotiation{}, err
 		}
-		return plain, ratchet, classicFallbackNegotiation(), nil
+		return plain, ratchet, classicInboundFallbackNegotiation(), nil
 	}
 	plain, ratchet, err := respondHybrid(store, msg, opts)
 	if err != nil {
@@ -92,6 +94,58 @@ func classicFallbackNegotiation() X3DHNegotiation {
 		DowngradedToClassic: true,
 		Warning:             ClassicFallbackWarning,
 	}
+}
+
+func classicInboundFallbackNegotiation() X3DHNegotiation {
+	return X3DHNegotiation{
+		DowngradedToClassic: true,
+		Warning:             ClassicInboundFallbackWarning,
+	}
+}
+
+// HasPQPreKey reports whether the store currently holds a signed ML-KEM-1024 prekey.
+func (s *PreKeyStore) HasPQPreKey() bool {
+	if s == nil {
+		return false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.currentPQ != 0 && s.pqSigned[s.currentPQ] != nil
+}
+
+// PQDecapsulationKeys returns copies of held ML-KEM-1024 private prekeys, current first.
+func (s *PreKeyStore) PQDecapsulationKeys() []*mlkem.DecapsulationKey1024 {
+	if s == nil {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := make([]*mlkem.DecapsulationKey1024, 0, len(s.pqSigned))
+	if dk := clonePQKey(s.pqSigned[s.currentPQ]); dk != nil {
+		out = append(out, dk)
+	}
+	for id, dk := range s.pqSigned {
+		if id == s.currentPQ {
+			continue
+		}
+		if cloned := clonePQKey(dk); cloned != nil {
+			out = append(out, cloned)
+		}
+	}
+	return out
+}
+
+func clonePQKey(dk *mlkem.DecapsulationKey1024) *mlkem.DecapsulationKey1024 {
+	if dk == nil {
+		return nil
+	}
+	raw := dk.Bytes()
+	cloned, err := mlkem.NewDecapsulationKey1024(raw)
+	clear(raw)
+	if err != nil {
+		return nil
+	}
+	return cloned
 }
 
 func hasPQInitial(msg *X3DHInitialMessage) bool {

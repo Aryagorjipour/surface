@@ -13,9 +13,27 @@ import (
 )
 
 const (
-	maxOneTimeUpload = 100
-	maxOneTimeStored = 200
+	maxOneTimeUpload     = 100
+	maxOneTimeStored     = 200
+	maxPreKeyUploadBytes = 16 << 10
+	pqPreKeyBytes        = 1568
+	pqPreKeySigBytes     = 64
 )
+
+func mailboxStageBodyLimit(configured int) int {
+	need := 32 << 10
+	if configured > need {
+		return configured
+	}
+	return need
+}
+
+func prekeyUploadBodyLimit(configured int) int {
+	if configured > maxPreKeyUploadBytes {
+		return configured
+	}
+	return maxPreKeyUploadBytes
+}
 
 var errPreKeyNotFound = errors.New("prekey bundle not found")
 
@@ -32,6 +50,9 @@ type PreKeyUpload struct {
 	SignedPreKeyID  uint32              `json:"signed_prekey_id"`
 	SignedPreKey    string              `json:"signed_prekey"`
 	SignedPreKeySig string              `json:"signed_prekey_sig"`
+	PQPreKeyID      uint32              `json:"pq_prekey_id,omitempty"`
+	PQPreKey        string              `json:"pq_prekey,omitempty"`
+	PQPreKeySig     string              `json:"pq_prekey_sig,omitempty"`
 	OneTimePreKeys  []OneTimePreKeyJSON `json:"one_time_prekeys"`
 }
 
@@ -42,6 +63,9 @@ type PreKeyBundleJSON struct {
 	SignedPreKeyID  uint32             `json:"signed_prekey_id"`
 	SignedPreKey    string             `json:"signed_prekey"`
 	SignedPreKeySig string             `json:"signed_prekey_sig"`
+	PQPreKeyID      uint32             `json:"pq_prekey_id,omitempty"`
+	PQPreKey        string             `json:"pq_prekey,omitempty"`
+	PQPreKeySig     string             `json:"pq_prekey_sig,omitempty"`
 	OneTimePreKey   *OneTimePreKeyJSON `json:"one_time_prekey,omitempty"`
 }
 
@@ -51,6 +75,9 @@ type storedPreKeys struct {
 	signedPreKeyID  uint32
 	signedPreKey    []byte
 	signedPreKeySig []byte
+	pqPreKeyID      uint32
+	pqPreKey        []byte
+	pqPreKeySig     []byte
 	unused          map[uint32][]byte
 	consumed        map[uint32]struct{}
 }
@@ -83,6 +110,9 @@ func (m *memoryPreKeys) publish(_ context.Context, peer string, next *storedPreK
 	cur.signedPreKeyID = next.signedPreKeyID
 	cur.signedPreKey = append([]byte(nil), next.signedPreKey...)
 	cur.signedPreKeySig = append([]byte(nil), next.signedPreKeySig...)
+	cur.pqPreKeyID = next.pqPreKeyID
+	cur.pqPreKey = append([]byte(nil), next.pqPreKey...)
+	cur.pqPreKeySig = append([]byte(nil), next.pqPreKeySig...)
 	if cur.unused == nil {
 		cur.unused = make(map[uint32][]byte)
 	}
@@ -120,6 +150,9 @@ func (m *memoryPreKeys) fetch(_ context.Context, peer string) (session.PreKeyBun
 		SignedPreKeyID:  cur.signedPreKeyID,
 		SignedPreKey:    append([]byte(nil), cur.signedPreKey...),
 		SignedPreKeySig: append([]byte(nil), cur.signedPreKeySig...),
+		PQPreKeyID:      cur.pqPreKeyID,
+		PQPreKey:        append([]byte(nil), cur.pqPreKey...),
+		PQPreKeySig:     append([]byte(nil), cur.pqPreKeySig...),
 	}
 	var picked uint32
 	var found bool
@@ -159,7 +192,7 @@ func (h *Handlers) handlePutPreKeys(w http.ResponseWriter, r *http.Request) {
 		h.reject(w, http.StatusTooManyRequests, "prekeys", "too many requests")
 		return
 	}
-	body, ok := h.readBody(w, r, "prekeys")
+	body, ok := h.readBodyLimit(w, r, "prekeys", prekeyUploadBodyLimit(h.lim().cfg.MaxBodyBytes))
 	if !ok {
 		return
 	}
@@ -177,7 +210,7 @@ func (h *Handlers) handlePutPreKeys(w http.ResponseWriter, r *http.Request) {
 		h.reject(w, http.StatusBadRequest, "prekeys", "invalid prekeys")
 		return
 	}
-	if err := session.VerifyPreKeyBundle(bundle); err != nil {
+	if err := session.VerifyBundle(bundle); err != nil {
 		h.reject(w, http.StatusBadRequest, "prekeys", "invalid prekeys")
 		return
 	}
@@ -187,6 +220,9 @@ func (h *Handlers) handlePutPreKeys(w http.ResponseWriter, r *http.Request) {
 		signedPreKeyID:  bundle.SignedPreKeyID,
 		signedPreKey:    append([]byte(nil), bundle.SignedPreKey...),
 		signedPreKeySig: append([]byte(nil), bundle.SignedPreKeySig...),
+		pqPreKeyID:      bundle.PQPreKeyID,
+		pqPreKey:        append([]byte(nil), bundle.PQPreKey...),
+		pqPreKeySig:     append([]byte(nil), bundle.PQPreKeySig...),
 	}
 	remaining, err := h.publishPreKeys(r.Context(), identity, stored, opks)
 	if err != nil {
@@ -272,6 +308,9 @@ func parsePreKeyUpload(req PreKeyUpload) (session.PreKeyBundle, []session.OneTim
 		SignedPreKey:    spk,
 		SignedPreKeySig: sig,
 	}
+	if err := parsePQUpload(req, &bundle); err != nil {
+		return session.PreKeyBundle{}, nil, err
+	}
 	opks := make([]session.OneTimePreKey, 0, len(req.OneTimePreKeys))
 	seen := make(map[uint32]struct{}, len(req.OneTimePreKeys))
 	for _, item := range req.OneTimePreKeys {
@@ -305,7 +344,33 @@ func bundleJSON(bundle session.PreKeyBundle) PreKeyBundleJSON {
 			PublicKey: sessionPublicText(bundle.OneTimePreKey),
 		}
 	}
+	if bundle.HasPQPreKey() {
+		out.PQPreKeyID = bundle.PQPreKeyID
+		out.PQPreKey = encodeRaw(bundle.PQPreKey)
+		out.PQPreKeySig = encodeRaw(bundle.PQPreKeySig)
+	}
 	return out
+}
+
+func parsePQUpload(req PreKeyUpload, bundle *session.PreKeyBundle) error {
+	if req.PQPreKeyID == 0 && req.PQPreKey == "" && req.PQPreKeySig == "" {
+		return nil
+	}
+	if req.PQPreKeyID == 0 || req.PQPreKey == "" || req.PQPreKeySig == "" {
+		return errPreKeyNotFound
+	}
+	key, err := decodeRaw(req.PQPreKey, pqPreKeyBytes)
+	if err != nil {
+		return err
+	}
+	sig, err := decodeRaw(req.PQPreKeySig, pqPreKeySigBytes)
+	if err != nil {
+		return err
+	}
+	bundle.PQPreKeyID = req.PQPreKeyID
+	bundle.PQPreKey = key
+	bundle.PQPreKeySig = sig
+	return nil
 }
 
 func decodeKey32(text string) ([]byte, error) {

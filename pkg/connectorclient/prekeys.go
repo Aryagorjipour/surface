@@ -22,6 +22,9 @@ type preKeyUploadJSON struct {
 	SignedPreKeyID  uint32              `json:"signed_prekey_id"`
 	SignedPreKey    string              `json:"signed_prekey"`
 	SignedPreKeySig string              `json:"signed_prekey_sig"`
+	PQPreKeyID      uint32              `json:"pq_prekey_id,omitempty"`
+	PQPreKey        string              `json:"pq_prekey,omitempty"`
+	PQPreKeySig     string              `json:"pq_prekey_sig,omitempty"`
 	OneTimePreKeys  []oneTimePreKeyJSON `json:"one_time_prekeys"`
 }
 
@@ -31,6 +34,9 @@ type preKeyBundleJSON struct {
 	SignedPreKeyID  uint32             `json:"signed_prekey_id"`
 	SignedPreKey    string             `json:"signed_prekey"`
 	SignedPreKeySig string             `json:"signed_prekey_sig"`
+	PQPreKeyID      uint32             `json:"pq_prekey_id,omitempty"`
+	PQPreKey        string             `json:"pq_prekey,omitempty"`
+	PQPreKeySig     string             `json:"pq_prekey_sig,omitempty"`
 	OneTimePreKey   *oneTimePreKeyJSON `json:"one_time_prekey,omitempty"`
 }
 
@@ -46,7 +52,7 @@ func (c *Client) PublishPreKeyBundle(ctx context.Context, bundle session.PreKeyB
 	if c == nil {
 		return 0, ErrInvalid
 	}
-	if err := session.VerifyPreKeyBundle(bundle); err != nil {
+	if err := session.VerifyBundle(bundle); err != nil {
 		return 0, ErrInvalid
 	}
 	if sessionPublicText(bundle.IdentityKey) != c.PublicKey() {
@@ -59,6 +65,11 @@ func (c *Client) PublishPreKeyBundle(ctx context.Context, bundle session.PreKeyB
 		SignedPreKey:    sessionPublicText(bundle.SignedPreKey),
 		SignedPreKeySig: base64.RawURLEncoding.EncodeToString(bundle.SignedPreKeySig),
 		OneTimePreKeys:  make([]oneTimePreKeyJSON, 0, len(oneTime)),
+	}
+	if bundle.HasPQPreKey() {
+		body.PQPreKeyID = bundle.PQPreKeyID
+		body.PQPreKey = base64.RawURLEncoding.EncodeToString(bundle.PQPreKey)
+		body.PQPreKeySig = base64.RawURLEncoding.EncodeToString(bundle.PQPreKeySig)
 	}
 	for _, opk := range oneTime {
 		text := sessionPublicText(opk.PublicKey)
@@ -99,7 +110,7 @@ func (c *Client) FetchPreKeyBundle(ctx context.Context, targetPubKey string) (se
 	if sessionPublicText(bundle.IdentityKey) != targetPubKey {
 		return session.PreKeyBundle{}, ErrForbidden
 	}
-	if err := session.VerifyPreKeyBundle(bundle); err != nil {
+	if err := session.VerifyBundle(bundle); err != nil {
 		return session.PreKeyBundle{}, ErrInvalid
 	}
 	return bundle, nil
@@ -137,7 +148,31 @@ func decodeFetchedBundle(got preKeyBundleJSON) (session.PreKeyBundle, error) {
 		bundle.OneTimePreKeyID = got.OneTimePreKey.ID
 		bundle.OneTimePreKey = pub
 	}
+	if err := decodeFetchedPQ(got, &bundle); err != nil {
+		return session.PreKeyBundle{}, err
+	}
 	return bundle, nil
+}
+
+func decodeFetchedPQ(got preKeyBundleJSON, bundle *session.PreKeyBundle) error {
+	if got.PQPreKeyID == 0 && got.PQPreKey == "" && got.PQPreKeySig == "" {
+		return nil
+	}
+	if got.PQPreKeyID == 0 || got.PQPreKey == "" || got.PQPreKeySig == "" {
+		return ErrInvalid
+	}
+	key, err := decodeFixed(got.PQPreKey, 1568)
+	if err != nil {
+		return err
+	}
+	sig, err := decodeFixed(got.PQPreKeySig, 64)
+	if err != nil {
+		return err
+	}
+	bundle.PQPreKeyID = got.PQPreKeyID
+	bundle.PQPreKey = key
+	bundle.PQPreKeySig = sig
+	return nil
 }
 
 func decodePublic(text string) ([]byte, error) {

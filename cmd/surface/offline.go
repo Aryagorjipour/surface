@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 
+	"github.com/Aryagorjipour/surface/internal/shared"
 	"github.com/Aryagorjipour/surface/pkg/mailboxclient"
 	"github.com/Aryagorjipour/surface/pkg/session"
 )
@@ -21,6 +22,8 @@ const (
 var (
 	errOfflineMailbox = errors.New("mailbox is off")
 	errOfflineBundle  = errors.New("peer prekey bundle identity mismatch")
+	errOfflinePQ      = errors.New("post-quantum prekey required")
+	offlineHPKEAAD    = []byte("surface-offline-hpke-v1")
 )
 
 type offlineSession struct {
@@ -66,7 +69,7 @@ func (a *app) ensurePreKeys() error {
 	if ready {
 		return a.ensureOfflineSessions()
 	}
-	store, sessions, err := a.loadPreKeyStore()
+	store, sessions, migrated, err := a.loadPreKeyStore()
 	if err != nil {
 		return err
 	}
@@ -76,6 +79,9 @@ func (a *app) ensurePreKeys() error {
 	}
 	a.mu.Unlock()
 	a.installOfflineSessions(sessions)
+	if migrated {
+		return a.savePreKeyStore(store)
+	}
 	return nil
 }
 
@@ -86,11 +92,14 @@ func (a *app) ensureOfflineSessions() error {
 	if ready {
 		return nil
 	}
-	_, sessions, err := a.loadPreKeyStore()
+	store, sessions, migrated, err := a.loadPreKeyStore()
 	if err != nil {
 		return err
 	}
 	a.installOfflineSessions(sessions)
+	if migrated {
+		return a.savePreKeyStore(store)
+	}
 	return nil
 }
 
@@ -114,48 +123,55 @@ func (a *app) installOfflineSessions(sessions map[string]*offlineSession) {
 	a.offlineLoaded = true
 }
 
-func (a *app) loadPreKeyStore() (*session.PreKeyStore, map[string]*offlineSession, error) {
+func (a *app) loadPreKeyStore() (*session.PreKeyStore, map[string]*offlineSession, bool, error) {
 	path, err := prekeysPath(a.prekeysRootDir(), a.myKey)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, false, err
 	}
 	raw, err := os.ReadFile(path)
 	if err == nil {
 		var file prekeyFile
 		if jsonErr := json.Unmarshal(raw, &file); jsonErr != nil {
-			return nil, nil, jsonErr
+			return nil, nil, false, jsonErr
 		}
 		store, err := session.RestorePreKeyStore(a.sessionID, file.Snapshot)
 		if err != nil {
-			return nil, nil, err
+			return nil, nil, false, err
+		}
+		migrated := !store.HasPQPreKey()
+		if err := ensurePQPreKey(store); err != nil {
+			return nil, nil, false, err
 		}
 		sessions := map[string]*offlineSession{}
 		for peer, state := range file.Sessions {
 			ratchet, err := session.RestoreRatchet(state)
 			if err != nil {
-				return nil, nil, err
+				return nil, nil, false, err
 			}
 			sessions[peer] = &offlineSession{peer: peer, ratchet: ratchet}
 		}
-		return store, sessions, nil
+		return store, sessions, migrated, nil
 	}
 	if !os.IsNotExist(err) {
-		return nil, nil, err
+		return nil, nil, false, err
 	}
 	store, err := session.NewPreKeyStore(a.sessionID)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, false, err
 	}
 	if _, err := store.RotateSignedPreKey(); err != nil {
-		return nil, nil, err
+		return nil, nil, false, err
+	}
+	if err := ensurePQPreKey(store); err != nil {
+		return nil, nil, false, err
 	}
 	if err := store.GenerateOneTimePreKeys(prekeyOPKTarget); err != nil {
-		return nil, nil, err
+		return nil, nil, false, err
 	}
 	if err := a.savePreKeyStore(store); err != nil {
-		return nil, nil, err
+		return nil, nil, false, err
 	}
-	return store, map[string]*offlineSession{}, nil
+	return store, map[string]*offlineSession{}, false, nil
 }
 
 func (a *app) savePreKeyStore(store *session.PreKeyStore) error {
@@ -240,6 +256,9 @@ func (a *app) publishLocalPreKeys() error {
 	if store == nil {
 		return errSafetyIdentity
 	}
+	if err := ensurePQPreKey(store); err != nil {
+		return err
+	}
 	remaining, err := a.publishBundle(store)
 	if err != nil {
 		return err
@@ -303,15 +322,29 @@ func (a *app) startOffline(ref, text string) error {
 	if a.sessionID == nil {
 		return errSafetyIdentity
 	}
-	initial, ratchet, err := session.InitiateX3DH(a.sessionID, bundle, session.X3DHOptions{FirstPlaintext: []byte(text)})
+	opts := session.X3DHOptions{
+		FirstPlaintext:       []byte(text),
+		AllowClassicFallback: a.allowClassicFallback(),
+	}
+	initial, ratchet, neg, err := session.InitiatePQXDH(a.sessionID, bundle, opts)
 	if err != nil {
+		if errors.Is(err, session.ErrPQRequired) {
+			return errOfflinePQ
+		}
 		return err
+	}
+	if neg.DowngradedToClassic && neg.Warning != "" {
+		a.warnLoud(neg.Warning)
 	}
 	raw, err := session.EncodeInitial(initial)
 	if err != nil {
 		return err
 	}
 	line, err := mailboxclient.EncodeSessionLine(raw)
+	if err != nil {
+		return err
+	}
+	line, err = a.sealOfflineMailbox(ref, bundle, line)
 	if err != nil {
 		return err
 	}
@@ -408,13 +441,22 @@ func (a *app) openOfflineInitial(from string, raw []byte) {
 	a.mu.Lock()
 	store := a.prekeys
 	a.mu.Unlock()
-	plain, ratchet, err := session.RespondX3DH(store, msg, session.X3DHOptions{})
+	plain, ratchet, neg, err := session.RespondPQXDH(store, msg, session.X3DHOptions{
+		AllowClassicFallback: a.allowClassicFallback(),
+	})
 	if err != nil {
+		if errors.Is(err, session.ErrPQRequired) {
+			a.println("offline error:", errOfflinePQ)
+			return
+		}
 		a.println("offline error:", err)
 		return
 	}
 	if err := a.checkPeerPin(from, presented); err != nil {
 		return
+	}
+	if neg.DowngradedToClassic && neg.Warning != "" {
+		a.warnLoud(neg.Warning)
 	}
 	a.offlineMu.Lock()
 	if a.offline == nil {
@@ -446,6 +488,93 @@ func (a *app) openOfflineRatchet(from string, raw []byte) bool {
 	}
 	a.say("offline:", from, string(plain))
 	return true
+}
+
+func ensurePQPreKey(store *session.PreKeyStore) error {
+	if store == nil {
+		return errSafetyIdentity
+	}
+	if store.HasPQPreKey() {
+		return nil
+	}
+	_, err := store.RotatePQPreKey()
+	return err
+}
+
+func classicFallbackEnabled(lookup func(string) (string, bool)) (bool, error) {
+	if lookup == nil {
+		return false, nil
+	}
+	raw, ok := lookup("SURFACE_ALLOW_CLASSIC_FALLBACK")
+	if !ok {
+		return false, nil
+	}
+	return shared.ParseBoolSetting("SURFACE_ALLOW_CLASSIC_FALLBACK", raw)
+}
+
+func (a *app) allowClassicFallback() bool {
+	return a != nil && a.allowClassic
+}
+
+func (a *app) sealOfflineMailbox(ref string, bundle session.PreKeyBundle, line string) (string, error) {
+	if !bundle.HasPQPreKey() {
+		return line, nil
+	}
+	box := a.mailboxBox()
+	if box == nil {
+		return "", errOfflineMailbox
+	}
+	held, ok := box.HeldRecipient(ref)
+	if !ok || held.PublicKey() == nil {
+		return "", mailboxclient.ErrNoKey
+	}
+	blob, err := session.SealMailboxHybrid(session.MailboxHybridPublic{
+		X25519: held.PublicKey().Bytes(),
+		MLKEM:  bundle.PQPreKey,
+	}, []byte(line), offlineHPKEAAD)
+	if err != nil {
+		return "", err
+	}
+	return mailboxclient.EncodeHybridMailboxLine(blob)
+}
+
+func (a *app) openMailboxPayload(text string) (string, bool, error) {
+	blob, hybrid, err := mailboxclient.DecodeHybridMailboxLine(text)
+	if err != nil || !hybrid {
+		return text, hybrid, err
+	}
+	plain, err := a.openOfflineHybrid(blob)
+	if err != nil {
+		return "", true, err
+	}
+	return string(plain), true, nil
+}
+
+func (a *app) openOfflineHybrid(blob []byte) ([]byte, error) {
+	box := a.mailboxBox()
+	if box == nil || box.PrivateKey() == nil {
+		return nil, errOfflineMailbox
+	}
+	if err := a.ensurePreKeys(); err != nil {
+		return nil, err
+	}
+	a.mu.Lock()
+	store := a.prekeys
+	a.mu.Unlock()
+	if store == nil {
+		return nil, errSafetyIdentity
+	}
+	for _, dk := range store.PQDecapsulationKeys() {
+		priv, err := session.MailboxHybridPrivateFromKeys(box.PrivateKey(), dk)
+		if err != nil {
+			continue
+		}
+		plain, err := session.OpenMailboxHybrid(priv, blob, offlineHPKEAAD)
+		if err == nil {
+			return plain, nil
+		}
+	}
+	return nil, session.ErrRefused
 }
 
 func sessionPublicText(raw []byte) string {

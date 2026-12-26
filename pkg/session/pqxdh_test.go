@@ -5,6 +5,7 @@ import (
 	"crypto/ecdh"
 	"crypto/mlkem"
 	"crypto/rand"
+	"encoding/json"
 	"errors"
 	"os"
 	"strings"
@@ -202,11 +203,54 @@ func TestPQNegotiationRejectsClassicByDefault(t *testing.T) {
 	if err != nil || string(plain) != "fallback" {
 		t.Fatalf("fallback respond %q %v", plain, err)
 	}
-	if !rneg.DowngradedToClassic || rneg.Warning == "" {
+	if !rneg.DowngradedToClassic || rneg.Warning != ClassicInboundFallbackWarning {
 		t.Fatalf("responder fallback %+v", rneg)
 	}
 	if _, _, _, err := RespondPQXDH(store, msg, X3DHOptions{}); !errors.Is(err, ErrPQRequired) {
 		t.Fatalf("strict responder accepted classic initial %v", err)
+	}
+}
+
+func TestRestoreLegacyS09SnapshotWithoutPQ(t *testing.T) {
+	_, bob, store := identities(t)
+	if err := store.GenerateOneTimePreKeys(2); err != nil {
+		t.Fatal(err)
+	}
+	bundle, err := store.Bundle()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bundle.HasPQPreKey() {
+		t.Fatal("classic store published a PQ prekey")
+	}
+	snap, err := store.Snapshot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := json.Marshal(snap)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Contains(raw, []byte("current_pq")) || bytes.Contains(raw, []byte("pq_signed")) {
+		t.Fatalf("legacy snapshot carried PQ fields: %s", raw)
+	}
+	var legacy PreKeySnapshot
+	if err := json.Unmarshal(raw, &legacy); err != nil {
+		t.Fatal(err)
+	}
+	restored, err := RestorePreKeyStore(bob, legacy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	again, err := restored.Bundle()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if again.SignedPreKeyID != bundle.SignedPreKeyID || !bytes.Equal(again.SignedPreKey, bundle.SignedPreKey) {
+		t.Fatal("legacy restore changed the signed prekey")
+	}
+	if again.HasPQPreKey() {
+		t.Fatal("legacy restore invented a PQ prekey")
 	}
 }
 

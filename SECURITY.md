@@ -68,9 +68,9 @@ Separate Double Ratchet header encryption is deferred. An observer of a decrypte
 
 X3DH uses HKDF-SHA256 with the Signal `0xFF*32` prefix, salt of 32 zero bytes, and info `surface-x3dh-v1` (or `surface-x3dh-v1-pq` when the S09 optional PQ slot is filled). Signed prekeys are Ed25519 signatures over `surface-spk-v1 || IdentityKey || IdentitySignKey || SignedPreKeyID || SignedPreKey`, which binds the signing key to the X25519 identity. Safety numbers iterate SHA-256 5200 times and display 60 decimal digits.
 
-## Post-quantum key agreement (S10-1)
+## Post-quantum key agreement (S10)
 
-S10-1 adds hybrid post-quantum primitives in `pkg/session`. Connector publish/fetch of PQ prekey bundles and `surface` handshake wiring land in S10-2. Until that wiring lands, live `surface` offline start still uses classic `InitiateX3DH` / `RespondX3DH`.
+S10 adds hybrid post-quantum key agreement. `internal/connector`, `pkg/connectorclient`, and `cmd/surface` default to hybrid PQXDH (`X25519 + ML-KEM-1024`). Classic fallback is explicit opt-in and prints a visible warning. The internal review is [docs/reviews/s10-pq-review.md](docs/reviews/s10-pq-review.md).
 
 ### What S10-1 protects against
 
@@ -79,18 +79,18 @@ S10-1 adds hybrid post-quantum primitives in `pkg/session`. Connector publish/fe
 
 ### Negotiation
 
-- Default PQXDH requires a valid signed ML-KEM-1024 prekey. A classic-only bundle returns `ErrPQRequired`.
-- Classic fallback is explicit: `AllowClassicFallback: true`. The result then sets `DowngradedToClassic` and a non-empty warning (`ClassicFallbackWarning`) so a caller can show it.
-- A bad PQ prekey signature returns `ErrInvalidPQPreKeySignature`. A malformed ML-KEM-1024 encapsulation key returns `ErrInvalidPQPreKey`.
+- Default PQXDH requires a valid signed ML-KEM-1024 prekey. A classic-only bundle returns `ErrPQRequired`. `surface` prints that post-quantum prekeys are required.
+- Classic fallback is explicit: `SURFACE_ALLOW_CLASSIC_FALLBACK=1` or `AllowClassicFallback: true`. The result then sets `DowngradedToClassic` and a non-empty warning (`ClassicFallbackWarning` on initiate, `ClassicInboundFallbackWarning` on respond) so a caller can show it.
+- A bad PQ prekey signature returns `ErrInvalidPQPreKeySignature`. A malformed ML-KEM-1024 encapsulation key returns `ErrInvalidPQPreKey`. Connector upload of those bundles returns `400 Bad Request`.
 - Signed PQ prekeys are Ed25519 signatures over `surface-pqpk-v1 || IdentityKey || IdentitySignKey || PQPreKeyID || PQPreKey`.
 - Mailbox envelopes stay version 1 for classic initial messages. Hybrid initial messages use envelope version 2 and carry `PQPreKeyID` plus the 1568-byte ML-KEM ciphertext. The ML-KEM shared secret is never serialized.
+- When the peer bundle carries an ML-KEM-1024 key, `surface` wraps the offline mailbox line with `SealMailboxHybrid` to the peer mailbox X25519 key plus that PQ prekey.
 
-### What S10-1 does not cover
+### What S10 does not cover
 
 - Post-quantum identity signatures. Prekeys and identity authentication stay Ed25519.
 - Post-quantum MLS. Group messaging remains S07 work and is not part of this change.
 - A post-quantum Double Ratchet / SPQR. After the hybrid handshake, the existing classic Double Ratchet continues. PQ ratchet work is future work.
-- Connector and client wiring of PQ prekey bundles (S10-2).
 - An external cryptographic audit, which is still pending.
 
 Measured bundle sizes and handshake latency are in [docs/reviews/s10-pq-measurements.md](docs/reviews/s10-pq-measurements.md).
