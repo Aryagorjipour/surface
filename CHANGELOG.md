@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Added
+
+- `pkg/conv` pairwise small groups. A group fans each line out once per remote member over that member's existing 1:1 session, caps membership at 32, and authenticates add, remove, and leave with ed25519. Failed members are reported without blocking delivery to the rest of the group.
+
 ### Changed
 
 - Redis enablement is explicit. `SURFACE_REDIS=on|off` is trimmed and case-insensitive. `SURFACE_REDIS=off` disables Redis even when an address is set. `SURFACE_REDIS=on` requires a non-empty address. When `SURFACE_REDIS` is unset, a non-empty address enables Redis. `redis:6379` is a real address.
