@@ -334,7 +334,14 @@ func (h *Handlers) reject(w http.ResponseWriter, status int, op, class string) {
 }
 
 func (h *Handlers) readBody(w http.ResponseWriter, r *http.Request, op string) ([]byte, bool) {
-	r.Body = http.MaxBytesReader(w, r.Body, int64(h.lim().cfg.MaxBodyBytes))
+	return h.readBodyLimit(w, r, op, h.lim().cfg.MaxBodyBytes)
+}
+
+func (h *Handlers) readBodyLimit(w http.ResponseWriter, r *http.Request, op string, limit int) ([]byte, bool) {
+	if limit < 1 {
+		limit = h.lim().cfg.MaxBodyBytes
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, int64(limit))
 	body, err := io.ReadAll(r.Body)
 	if err != nil {
 		var tooBig *http.MaxBytesError

@@ -89,7 +89,7 @@ func (h *Handlers) stageDrop(shelf *mailbox.Shelf) http.HandlerFunc {
 			h.reject(w, http.StatusForbidden, "stage", "forbidden")
 			return
 		}
-		body, ok := h.readBody(w, r, "stage")
+		body, ok := h.readBodyLimit(w, r, "stage", mailboxStageBodyLimit(h.lim().cfg.MaxBodyBytes))
 		if !ok {
 			return
 		}

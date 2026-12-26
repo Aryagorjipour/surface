@@ -34,7 +34,8 @@ const (
 	maxNameRunes = 128
 	maxNameBytes = 512
 	// MaxPlain is the longest line in bytes after UTF-8 validation.
-	MaxPlain = 1024
+	// 16 KiB holds a hybrid PQXDH v2 envelope and a hybrid HPKE mailbox blob.
+	MaxPlain = 16 << 10
 	// MaxBytes is the longest sealed blob, including header and tag.
 	MaxBytes = headerLen + 2 + maxNameBytes + MaxPlain + tagLen
 	// MinBytes is the shortest sealed blob the shelf accepts.
@@ -156,6 +157,11 @@ func (k RecipientKey) String() string {
 // PublicKey returns the X25519 public key, or nil.
 func (k RecipientKey) PublicKey() *ecdh.PublicKey {
 	return k.pub
+}
+
+// PrivateKey returns this mailbox identity's X25519 private key, or nil.
+func (id Identity) PrivateKey() *ecdh.PrivateKey {
+	return id.priv
 }
 
 func (k RecipientKey) equal(o RecipientKey) bool {

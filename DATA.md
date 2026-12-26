@@ -61,7 +61,7 @@ The TTL is the request lifetime. The default is 10 minutes.
 
 ## Prekey bundles
 
-`PUT /prekeys` and `POST /prekeys` store the caller's X3DH identity key, signing key, signed prekey, signed-prekey signature, and unused one-time prekey public keys. The identity key must match the S01 session. `GET /prekeys/{pubkey}` returns that public bundle and removes at most one unused one-time prekey. Consumed one-time prekey ids stay recorded so a later upload cannot hand the same id out again.
+`PUT /prekeys` and `POST /prekeys` store the caller's X3DH identity key, signing key, signed prekey, signed-prekey signature, unused one-time prekey public keys, and the optional signed ML-KEM-1024 prekey (`pq_prekey_id`, `pq_prekey`, `pq_prekey_sig`). The identity key must match the S01 session. A partial or invalid PQ bundle is rejected. `GET /prekeys/{pubkey}` returns that public bundle and removes at most one unused one-time prekey. Consumed one-time prekey ids stay recorded so a later upload cannot hand the same id out again.
 
 Without Redis, those rows live in connector process memory and a restart drops them. When Redis is on, the connector keeps the same public material under `pkb:`, `pku:`, `pkh:`, and `pkc:` so a restart can still serve published bundles. Private prekey halves stay on the `surface` machine in `surface-prekeys/<my-key>/store.json`.
 
@@ -83,7 +83,7 @@ On the connector, a positive duration creates the SQLite table `mailbox` and mou
 
 `slot` is the SHA-256 of the recipient public key. `body` is the sealed blob. The table has no column for a peer name or a public key. The blob format version is 2. The blob header still contains a SHA-256 fingerprint of the sender public key and an ephemeral X25519 public key. The sealing key mixes the ephemeral-recipient X25519 secret with the sender-recipient static X25519 secret, so a blob that only claims a sender fingerprint cannot open. The sender name and the line are inside the AES-GCM ciphertext. Version 1 blobs are rejected.
 
-`Leave` stages one line. The line is at most 1024 bytes.
+`Leave` stages one line. The line is at most 16384 bytes.
 
 `expires_at` is the stage time plus the connector duration. A maintenance pass deletes the row once `expires_at` has passed. The default pass interval is 1 second.
 

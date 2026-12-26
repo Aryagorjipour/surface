@@ -67,6 +67,7 @@ type app struct {
 	offlineMu     sync.Mutex
 	offline       map[string]*offlineSession
 	offlineLoaded bool
+	allowClassic  bool
 	direct        shared.CertPair
 	directSecure  bool
 	directRoots   *x509.CertPool
@@ -159,6 +160,10 @@ func run(args []string, lookup func(string) (string, bool), logger *slog.Logger,
 	if err != nil {
 		return err
 	}
+	allowClassic, err := classicFallbackEnabled(lookup)
+	if err != nil {
+		return err
+	}
 	roots, err := loadDirectRoots(cfg.directCA)
 	if err != nil {
 		return err
@@ -191,6 +196,7 @@ func run(args []string, lookup func(string) (string, bool), logger *slog.Logger,
 		identity:     identity,
 		sessionID:    sessionID,
 		offline:      map[string]*offlineSession{},
+		allowClassic: allowClassic,
 		direct:       cfg.direct,
 		directSecure: cfg.direct.Cert != "",
 		directRoots:  roots,
@@ -693,10 +699,18 @@ func (a *app) collect() {
 	}
 	var envelopes []mailboxclient.Delivered
 	err := box.Collect(ctx, func(d mailboxclient.Delivered) error {
-		if _, ok, decErr := mailboxclient.DecodeSessionLine(d.Text); decErr != nil {
+		text, hybrid, openErr := a.openMailboxPayload(d.Text)
+		if openErr != nil {
 			return nil
-		} else if ok {
+		}
+		if _, isSession, decErr := mailboxclient.DecodeSessionLine(text); decErr != nil {
+			return nil
+		} else if isSession {
+			d.Text = text
 			envelopes = append(envelopes, d)
+			return nil
+		}
+		if hybrid {
 			return nil
 		}
 		a.say("left:", d.From, d.Text)

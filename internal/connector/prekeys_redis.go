@@ -16,6 +16,9 @@ type redisBundle struct {
 	SignedPreKeyID  uint32 `json:"signed_prekey_id"`
 	SignedPreKey    string `json:"signed_prekey"`
 	SignedPreKeySig string `json:"signed_prekey_sig"`
+	PQPreKeyID      uint32 `json:"pq_prekey_id,omitempty"`
+	PQPreKey        string `json:"pq_prekey,omitempty"`
+	PQPreKeySig     string `json:"pq_prekey_sig,omitempty"`
 }
 
 var publishPreKeyScript = redis.NewScript(`
@@ -61,13 +64,19 @@ func (r *RedisCache) publishPreKeys(ctx context.Context, peer string, stored *st
 	if r == nil || r.client == nil || stored == nil || peer == "" {
 		return 0, errPreKeyNotFound
 	}
-	body, err := json.Marshal(redisBundle{
+	storedJSON := redisBundle{
 		IdentityKey:     sessionPublicText(stored.identityKey),
 		IdentitySignKey: encodeRaw(stored.identitySignKey),
 		SignedPreKeyID:  stored.signedPreKeyID,
 		SignedPreKey:    sessionPublicText(stored.signedPreKey),
 		SignedPreKeySig: encodeRaw(stored.signedPreKeySig),
-	})
+	}
+	if stored.pqPreKeyID != 0 && len(stored.pqPreKey) == pqPreKeyBytes && len(stored.pqPreKeySig) == pqPreKeySigBytes {
+		storedJSON.PQPreKeyID = stored.pqPreKeyID
+		storedJSON.PQPreKey = encodeRaw(stored.pqPreKey)
+		storedJSON.PQPreKeySig = encodeRaw(stored.pqPreKeySig)
+	}
+	body, err := json.Marshal(storedJSON)
 	if err != nil {
 		return 0, err
 	}
@@ -138,6 +147,22 @@ func (r *RedisCache) fetchPreKeys(ctx context.Context, peer string) (session.Pre
 		SignedPreKeyID:  stored.SignedPreKeyID,
 		SignedPreKey:    spk,
 		SignedPreKeySig: sig,
+	}
+	if stored.PQPreKeyID != 0 || stored.PQPreKey != "" || stored.PQPreKeySig != "" {
+		if stored.PQPreKeyID == 0 || stored.PQPreKey == "" || stored.PQPreKeySig == "" {
+			return session.PreKeyBundle{}, errPreKeyNotFound
+		}
+		pq, err := decodeRaw(stored.PQPreKey, pqPreKeyBytes)
+		if err != nil {
+			return session.PreKeyBundle{}, err
+		}
+		pqSig, err := decodeRaw(stored.PQPreKeySig, pqPreKeySigBytes)
+		if err != nil {
+			return session.PreKeyBundle{}, err
+		}
+		bundle.PQPreKeyID = stored.PQPreKeyID
+		bundle.PQPreKey = pq
+		bundle.PQPreKeySig = pqSig
 	}
 	if len(items) >= 3 && items[1] != nil && items[2] != nil {
 		idText, _ := items[1].(string)

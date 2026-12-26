@@ -4,6 +4,10 @@
 
 ### Added
 
+- Connector and `pkg/connectorclient` publish and fetch optional signed ML-KEM-1024 prekeys (`pq_prekey_id`, `pq_prekey`, `pq_prekey_sig`). Upload verifies the full bundle and rejects a partial or invalid PQ bundle with `400`. Classic S09 bundles stay accepted.
+- `surface` offline start defaults to hybrid PQXDH (`InitiatePQXDH` / `RespondPQXDH`). Classic fallback requires `SURFACE_ALLOW_CLASSIC_FALLBACK=1` and prints a visible downgrade warning. Offline mailbox lines wrap with hybrid HPKE when the peer ML-KEM-1024 key is available.
+- Mailbox lines may be up to 16384 bytes so hybrid PQXDH v2 envelopes and hybrid HPKE blobs transit the shelf.
+- Internal S10 hybrid PQ review in `docs/reviews/s10-pq-review.md`.
 - Hybrid PQXDH in `pkg/session`: signed ML-KEM-1024 prekeys, `InitiatePQXDH` / `RespondPQXDH` (`X25519 + ML-KEM-1024`), versioned envelope v2 for hybrid initial messages, and explicit classic fallback with a visible warning. Classic `InitiateX3DH` callers stay compatible.
 - Hybrid HPKE mailbox seal (`SealMailboxHybrid` / `OpenMailboxHybrid`) using Go stdlib `crypto/hpke` with nested X25519 and ML-KEM-1024.
 - S10-1 bundle-size and handshake-latency measurements in `docs/reviews/s10-pq-measurements.md`.

@@ -226,6 +226,103 @@ func TestPreKeyReuploadDoesNotResurrectConsumed(t *testing.T) {
 	}
 }
 
+func TestPreKeyUploadRejectsBadPQBundle(t *testing.T) {
+	store := testStore(t)
+	h := newTestHandlers(store, nil, nil)
+	mux := http.NewServeMux()
+	registerTestHandlers(h, mux)
+
+	bob, bobStore := testSessionIdentity(t)
+	if _, err := bobStore.RotatePQPreKey(); err != nil {
+		t.Fatal(err)
+	}
+	bundle, opks := mustPublishMaterial(t, bobStore)
+	if !bundle.HasPQPreKey() {
+		t.Fatal("expected PQ bundle")
+	}
+	bobTok := mintTestSession(mux, publicText(t, bob.PublicKey()))
+
+	badSig := bundle
+	badSig.PQPreKeySig = append([]byte(nil), bundle.PQPreKeySig...)
+	badSig.PQPreKeySig[0] ^= 0xff
+	rec := callMuxSession(mux, http.MethodPut, "/prekeys", mustUploadJSON(t, badSig, opks), "", testBearer, bobTok)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("bad pq sig status %d %s", rec.Code, rec.Body.String())
+	}
+
+	badKey := bundle
+	badKey.PQPreKey = append([]byte(nil), bundle.PQPreKey...)
+	badKey.PQPreKey[0] ^= 0xff
+	rec = callMuxSession(mux, http.MethodPut, "/prekeys", mustUploadJSON(t, badKey, opks), "", testBearer, bobTok)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("malformed pq key status %d %s", rec.Code, rec.Body.String())
+	}
+
+	classic := bundle
+	classic.PQPreKeyID = 0
+	classic.PQPreKey = nil
+	classic.PQPreKeySig = nil
+	partialBody := PreKeyUpload{
+		IdentityKey:     sessionPublicText(classic.IdentityKey),
+		IdentitySignKey: encodeRaw(classic.IdentitySignKey),
+		SignedPreKeyID:  classic.SignedPreKeyID,
+		SignedPreKey:    sessionPublicText(classic.SignedPreKey),
+		SignedPreKeySig: encodeRaw(classic.SignedPreKeySig),
+		PQPreKeyID:      bundle.PQPreKeyID,
+	}
+	partialRaw, err := json.Marshal(partialBody)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec = callMuxSession(mux, http.MethodPut, "/prekeys", string(partialRaw), "", testBearer, bobTok)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("partial pq status %d %s", rec.Code, rec.Body.String())
+	}
+
+	rec = callMuxSession(mux, http.MethodPut, "/prekeys", mustUploadJSON(t, bundle, opks), "", testBearer, bobTok)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("good pq upload %d %s", rec.Code, rec.Body.String())
+	}
+	alice, _ := testSessionIdentity(t)
+	aliceTok := mintTestSession(mux, publicText(t, alice.PublicKey()))
+	got := callMuxSession(mux, http.MethodGet, "/prekeys/"+publicText(t, bob.PublicKey()), "", "", testBearer, aliceTok)
+	if got.Code != http.StatusOK {
+		t.Fatalf("fetch %d", got.Code)
+	}
+	var fetched PreKeyBundleJSON
+	if err := json.NewDecoder(got.Body).Decode(&fetched); err != nil {
+		t.Fatal(err)
+	}
+	decoded, err := decodeTestBundle(fetched)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !decoded.HasPQPreKey() {
+		t.Fatal("fetch dropped PQ prekey")
+	}
+	if err := session.VerifyBundle(decoded); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestPreKeyUploadFitsPQBundleAndOPKs(t *testing.T) {
+	_, bobStore := testSessionIdentity(t)
+	if _, err := bobStore.RotatePQPreKey(); err != nil {
+		t.Fatal(err)
+	}
+	if err := bobStore.GenerateOneTimePreKeys(100); err != nil {
+		t.Fatal(err)
+	}
+	bundle, opks := mustPublishMaterial(t, bobStore)
+	body := mustUploadJSON(t, bundle, opks)
+	if len(body) > maxPreKeyUploadBytes {
+		t.Fatalf("pq upload %d exceeds %d", len(body), maxPreKeyUploadBytes)
+	}
+	if len(body) <= DefaultConfig().MaxBodyBytes {
+		t.Fatalf("pq upload %d still fits default body cap", len(body))
+	}
+}
+
 func testSessionIdentity(t *testing.T) (*session.Identity, *session.PreKeyStore) {
 	t.Helper()
 	id, err := session.GenerateIdentity()
@@ -259,6 +356,11 @@ func mustUploadJSON(t *testing.T, bundle session.PreKeyBundle, opks []session.On
 		SignedPreKeyID:  bundle.SignedPreKeyID,
 		SignedPreKey:    sessionPublicText(bundle.SignedPreKey),
 		SignedPreKeySig: encodeRaw(bundle.SignedPreKeySig),
+	}
+	if bundle.HasPQPreKey() {
+		body.PQPreKeyID = bundle.PQPreKeyID
+		body.PQPreKey = encodeRaw(bundle.PQPreKey)
+		body.PQPreKeySig = encodeRaw(bundle.PQPreKeySig)
 	}
 	for _, opk := range opks {
 		body.OneTimePreKeys = append(body.OneTimePreKeys, OneTimePreKeyJSON{ID: opk.ID, PublicKey: sessionPublicText(opk.PublicKey)})
@@ -310,6 +412,19 @@ func decodeTestBundle(got PreKeyBundleJSON) (session.PreKeyBundle, error) {
 		}
 		bundle.OneTimePreKeyID = got.OneTimePreKey.ID
 		bundle.OneTimePreKey = pub
+	}
+	if got.PQPreKeyID != 0 || got.PQPreKey != "" || got.PQPreKeySig != "" {
+		pq, err := decodeRaw(got.PQPreKey, pqPreKeyBytes)
+		if err != nil {
+			return session.PreKeyBundle{}, err
+		}
+		pqSig, err := decodeRaw(got.PQPreKeySig, pqPreKeySigBytes)
+		if err != nil {
+			return session.PreKeyBundle{}, err
+		}
+		bundle.PQPreKeyID = got.PQPreKeyID
+		bundle.PQPreKey = pq
+		bundle.PQPreKeySig = pqSig
 	}
 	return bundle, nil
 }

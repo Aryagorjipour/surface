@@ -171,6 +171,32 @@ func (b *Box) Public() RecipientKey {
 	return b.id.Public()
 }
 
+// PrivateKey returns this box's mailbox X25519 private key, or nil.
+func (b *Box) PrivateKey() *ecdh.PrivateKey {
+	if b == nil {
+		return nil
+	}
+	return b.id.PrivateKey()
+}
+
+// HeldRecipient returns the held mailbox recipient key for peer.
+func (b *Box) HeldRecipient(peer string) (RecipientKey, bool) {
+	if b == nil {
+		return RecipientKey{}, false
+	}
+	name, err := ParsePeer(peer)
+	if err != nil {
+		return RecipientKey{}, false
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	held, ok := b.heldByName(name)
+	if !ok {
+		return RecipientKey{}, false
+	}
+	return held.key, true
+}
+
 // ProveMailbox returns the mailbox public key and a challenge proof for that key.
 func (b *Box) ProveMailbox(serverPub, challengeID, nonce, clientPub string) (string, string, error) {
 	if b == nil || b.id.priv == nil {
