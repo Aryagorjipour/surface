@@ -4,6 +4,7 @@
 
 ### Added
 
+- `pkg/session` X3DH prekey bundles, Double Ratchet, and deterministic safety numbers. Async initiation works while the responder is offline, one-time prekeys are single-use, and the live wire-v2 `Session` codec is unchanged.
 - Authenticated ICE signaling on the connector (`POST`/`GET /requests/{id}/ice`) scoped to the two request parties. The connector keeps credentials and candidates in memory with a bounded size and TTL, and stores no chat content.
 - `pion/ice/v4` transport adapter. Session frames are length-prefixed and sealed on the ICE path so request ids, peer names, and chat text do not appear on a TURN relay.
 - Operator-run TURN relay (`cmd/relay`, `internal/relay`) using pion/turn. Credentials are short-lived TURN REST tokens bound to the identity public key. Paid/enterprise entitlement gating, live revoke, and per-identity byte accounting with quota enforcement are included. `POST /relay/credentials` issues those credentials to an authenticated connector session.
