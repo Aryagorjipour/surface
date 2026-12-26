@@ -12,7 +12,7 @@ Two people can chat in a terminal after the connector introduces them. One `surf
 
 A live chat still uses the wire-v2 session codec. Offline start is separate. `start <key> <text>` fetches the peer prekey bundle, runs hybrid PQXDH (`X25519 + ML-KEM-1024`), and leaves the first Double Ratchet message in the mailbox. Follow-up offline lines use that ratchet. Default offline start requires a signed ML-KEM-1024 prekey. A classic-only bundle fails unless `SURFACE_ALLOW_CLASSIC_FALLBACK` is `1`, `true`, or `t`. Fallback prints a visible warning.
 
-`pkg/conv` can fan a line out over existing 1:1 sessions as a pairwise group of at most 32 members. Membership changes are ed25519-signed. The `surface` command list has no group verbs. The packages under `pkg/` are internal and pre-release. They are not a public or stable Go library. Public library release waits on S11.
+`pkg/conv` can fan a line out over existing 1:1 sessions as a pairwise group of at most 32 members. Membership changes are ed25519-signed. The `surface` command list has no group verbs. The packages under `pkg/` are internal and pre-release. They are not a public or stable Go library. Public library release waits on v0.5.0.
 
 The second `surface` argument is a local identity file name. The connector identity is the public key derived from that seed. After start, `lookup` of that local name prints this client's public key. `lookup` and `connect` take a peer public key, or a local label bound with `label`. `fingerprint` prints a short hash of a public key. `safety` prints the 60-digit safety number for a peer. `verify` records that safety number locally. `unverify` clears that record. `surface` pins a peer key on first use in `surface-peers/<my-key>/pins.json`. A changed key keeps the old pin until `trust` and clears any stored safety-number verification.
 
@@ -24,7 +24,7 @@ The connector speaks cleartext unless `--tls-cert` and `--tls-key` are both set.
 
 The supported connector topology is a single node. Peers live in SQLite or libSQL. Pending connect requests, ICE signaling, published prekey bundles, and the rate limiter stay in that process. Redis is optional. When it is on, pending requests survive a connector restart, the connector keeps a peer cache, and published prekey bundles survive a restart. Leave the Redis address empty, or set `SURFACE_REDIS=off`, to run without Redis. Set a Redis address, including `redis:6379`, to enable it. `SURFACE_REDIS=on` requires that address. Chat sessions never traverse the connector. Long-lived connection continuity, reconnect, and resume belong to the client and `pkg/session` resume.
 
-The TURN relay is optional. It records relayed byte counts and never stores chat content. Stored fields are in [DATA.md](DATA.md). The run book is [deployments/README.md](deployments/README.md). The release notes are in [CHANGELOG.md](CHANGELOG.md). Cryptography notes are in [SECURITY.md](SECURITY.md). The license is [MIT](LICENSE).
+The TURN relay is optional. It records relayed byte counts and never stores chat content. Stored fields are in [DATA.md](DATA.md). The run book is [deployments/README.md](deployments/README.md). The release notes are in [CHANGELOG.md](CHANGELOG.md). Cryptography notes are in [SECURITY.md](SECURITY.md). The license is [AGPL-3.0](LICENSE).
 
 ## Run
 
@@ -79,6 +79,10 @@ The checksum file is GNU `sha256sum` format.
 macOS and Windows may still warn before you open the program.
 Their check is separate from the attestation.
 
+## License
+
+Surface on `main` is licensed under the GNU Affero General Public License v3.0. See [LICENSE](LICENSE) and [NOTICE](NOTICE). A commercial license is available for uses that AGPL-3.0 does not allow; see [LICENSE-COMMERCIAL.md](LICENSE-COMMERCIAL.md). The already-published v0.4.0 release remains MIT-licensed at that tag.
+
 ## Other pages
 
 - [Run a connector](deployments/README.md)
@@ -87,4 +91,7 @@ Their check is separate from the attestation.
 - [Contributing](CONTRIBUTING.md)
 - [Code of conduct](CODE_OF_CONDUCT.md)
 - [Security](SECURITY.md)
-- [MIT license](LICENSE)
+- [AGPL-3.0 license](LICENSE)
+- [NOTICE](NOTICE)
+- [Commercial license](LICENSE-COMMERCIAL.md)
+- [Contributor License Agreement](CLA.md)
