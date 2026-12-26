@@ -1,8 +1,8 @@
 // Package connectorclient is the Connector HTTP client.
 //
-// A [Client] registers this identity, looks up peers, creates and decides
-// connect requests, posts ICE signals, requests TURN relay credentials,
-// and stages offline mailbox drops.
+// A [Client] registers this identity, looks up peers, publishes and fetches
+// X3DH prekey bundles, creates and decides connect requests, posts ICE
+// signals, requests TURN relay credentials, and stages offline mailbox drops.
 // Session tokens come from X25519 proof of possession on /auth/challenge
 // and /auth/verify. Peer identifiers are unpadded base64url X25519 identity
 // public keys.

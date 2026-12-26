@@ -82,6 +82,9 @@ type Handlers struct {
 	challenges     *challengeBook
 	sessionSecret  []byte
 	relay          *relayIssuer
+	prekeyOnce     sync.Once
+	prekeys        *memoryPreKeys
+	prekeyRedis    *RedisCache
 }
 
 // NewHandlers returns handlers backed by presence and an optional request log.
@@ -90,14 +93,19 @@ func NewHandlers(presence Presence, requests RequestLog, logger *slog.Logger, tp
 	if tp == nil {
 		tp = noop.NewTracerProvider()
 	}
-	return &Handlers{
+	h := &Handlers{
 		presence:       livePresence(presence),
 		requests:       liveRequests(requests),
 		logger:         logger,
 		tracerProvider: tp,
 		byID:           make(map[string]*ConnectRequest),
 		byToKey:        make(map[string][]string),
+		prekeys:        newMemoryPreKeys(),
 	}
+	if cache, ok := requests.(*RedisCache); ok && cache != nil {
+		h.prekeyRedis = cache
+	}
+	return h
 }
 
 func (h *Handlers) SetLimits(l *Limits) {
@@ -185,6 +193,9 @@ func (h *Handlers) Register(mux *http.ServeMux) {
 	h.routeJoin(mux, "POST /auth/verify", "verify", h.handleVerify)
 	h.routeUser(mux, "POST /peers", "register", h.handleUpsertPeer)
 	h.routeUser(mux, "GET /peers/{key}", "lookup", h.handleGetPeer)
+	h.routeUser(mux, "PUT /prekeys", "prekeys", h.handlePutPreKeys)
+	h.routeUser(mux, "POST /prekeys", "prekeys", h.handlePutPreKeys)
+	h.routeUser(mux, "GET /prekeys/{pubkey}", "prekeys", h.handleGetPreKeys)
 	h.routeUser(mux, "POST /connect", "connect", h.handleConnect)
 	h.routeUser(mux, "GET /pending", "pending", h.handlePending)
 	h.routeUser(mux, "POST /requests/{id}/accept", "accept", h.handleAccept)

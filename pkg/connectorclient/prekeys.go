@@ -1,0 +1,152 @@
+package connectorclient
+
+import (
+	"context"
+	"crypto/ecdh"
+	"encoding/base64"
+	"encoding/json"
+	"net/http"
+	"net/url"
+
+	"github.com/Aryagorjipour/surface/pkg/session"
+)
+
+type oneTimePreKeyJSON struct {
+	ID        uint32 `json:"id"`
+	PublicKey string `json:"public_key"`
+}
+
+type preKeyUploadJSON struct {
+	IdentityKey     string              `json:"identity_key"`
+	IdentitySignKey string              `json:"identity_sign_key"`
+	SignedPreKeyID  uint32              `json:"signed_prekey_id"`
+	SignedPreKey    string              `json:"signed_prekey"`
+	SignedPreKeySig string              `json:"signed_prekey_sig"`
+	OneTimePreKeys  []oneTimePreKeyJSON `json:"one_time_prekeys"`
+}
+
+type preKeyBundleJSON struct {
+	IdentityKey     string             `json:"identity_key"`
+	IdentitySignKey string             `json:"identity_sign_key"`
+	SignedPreKeyID  uint32             `json:"signed_prekey_id"`
+	SignedPreKey    string             `json:"signed_prekey"`
+	SignedPreKeySig string             `json:"signed_prekey_sig"`
+	OneTimePreKey   *oneTimePreKeyJSON `json:"one_time_prekey,omitempty"`
+}
+
+// PublishPreKeyBundle uploads this identity's signed prekey and unused one-time prekeys.
+// bundle.IdentityKey must be this client's identity public key.
+func (c *Client) PublishPreKeyBundle(ctx context.Context, bundle session.PreKeyBundle, oneTime []session.OneTimePreKey) error {
+	if c == nil {
+		return ErrInvalid
+	}
+	if err := session.VerifyPreKeyBundle(bundle); err != nil {
+		return ErrInvalid
+	}
+	if sessionPublicText(bundle.IdentityKey) != c.PublicKey() {
+		return ErrForbidden
+	}
+	body := preKeyUploadJSON{
+		IdentityKey:     sessionPublicText(bundle.IdentityKey),
+		IdentitySignKey: base64.RawURLEncoding.EncodeToString(bundle.IdentitySignKey),
+		SignedPreKeyID:  bundle.SignedPreKeyID,
+		SignedPreKey:    sessionPublicText(bundle.SignedPreKey),
+		SignedPreKeySig: base64.RawURLEncoding.EncodeToString(bundle.SignedPreKeySig),
+		OneTimePreKeys:  make([]oneTimePreKeyJSON, 0, len(oneTime)),
+	}
+	for _, opk := range oneTime {
+		text := sessionPublicText(opk.PublicKey)
+		if opk.ID == 0 || text == "" {
+			return ErrInvalid
+		}
+		body.OneTimePreKeys = append(body.OneTimePreKeys, oneTimePreKeyJSON{ID: opk.ID, PublicKey: text})
+	}
+	raw, err := json.Marshal(body)
+	if err != nil {
+		return err
+	}
+	_, err = c.do(ctx, http.MethodPut, "/prekeys", raw, true, "")
+	return err
+}
+
+// FetchPreKeyBundle returns targetPubKey's published bundle and pops at most one unused one-time prekey.
+// The returned IdentityKey must match targetPubKey.
+func (c *Client) FetchPreKeyBundle(ctx context.Context, targetPubKey string) (session.PreKeyBundle, error) {
+	if c == nil || !session.ValidPublic(targetPubKey) {
+		return session.PreKeyBundle{}, ErrInvalid
+	}
+	var got preKeyBundleJSON
+	if err := c.doJSON(ctx, http.MethodGet, "/prekeys/"+url.PathEscape(targetPubKey), nil, true, &got); err != nil {
+		return session.PreKeyBundle{}, err
+	}
+	bundle, err := decodeFetchedBundle(got)
+	if err != nil {
+		return session.PreKeyBundle{}, err
+	}
+	if sessionPublicText(bundle.IdentityKey) != targetPubKey {
+		return session.PreKeyBundle{}, ErrForbidden
+	}
+	if err := session.VerifyPreKeyBundle(bundle); err != nil {
+		return session.PreKeyBundle{}, ErrInvalid
+	}
+	return bundle, nil
+}
+
+func decodeFetchedBundle(got preKeyBundleJSON) (session.PreKeyBundle, error) {
+	ik, err := decodePublic(got.IdentityKey)
+	if err != nil {
+		return session.PreKeyBundle{}, err
+	}
+	sign, err := decodeFixed(got.IdentitySignKey, 32)
+	if err != nil {
+		return session.PreKeyBundle{}, err
+	}
+	spk, err := decodePublic(got.SignedPreKey)
+	if err != nil {
+		return session.PreKeyBundle{}, err
+	}
+	sig, err := decodeFixed(got.SignedPreKeySig, 64)
+	if err != nil {
+		return session.PreKeyBundle{}, err
+	}
+	bundle := session.PreKeyBundle{
+		IdentityKey:     ik,
+		IdentitySignKey: sign,
+		SignedPreKeyID:  got.SignedPreKeyID,
+		SignedPreKey:    spk,
+		SignedPreKeySig: sig,
+	}
+	if got.OneTimePreKey != nil {
+		pub, err := decodePublic(got.OneTimePreKey.PublicKey)
+		if err != nil || got.OneTimePreKey.ID == 0 {
+			return session.PreKeyBundle{}, ErrInvalid
+		}
+		bundle.OneTimePreKeyID = got.OneTimePreKey.ID
+		bundle.OneTimePreKey = pub
+	}
+	return bundle, nil
+}
+
+func decodePublic(text string) ([]byte, error) {
+	pub, err := session.ParsePublic(text)
+	if err != nil {
+		return nil, ErrInvalid
+	}
+	return pub.Bytes(), nil
+}
+
+func decodeFixed(text string, n int) ([]byte, error) {
+	raw, err := base64.RawURLEncoding.DecodeString(text)
+	if err != nil || len(raw) != n || base64.RawURLEncoding.EncodeToString(raw) != text {
+		return nil, ErrInvalid
+	}
+	return raw, nil
+}
+
+func sessionPublicText(raw []byte) string {
+	pub, err := ecdh.X25519().NewPublicKey(raw)
+	if err != nil {
+		return ""
+	}
+	return session.PublicText(pub)
+}

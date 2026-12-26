@@ -9,6 +9,7 @@ import (
 	"crypto/subtle"
 	"encoding/binary"
 	"errors"
+	"sort"
 	"sync"
 )
 
@@ -63,6 +64,14 @@ func IdentityFromSeeds(dhSeed, signSeed []byte) (*Identity, error) {
 	return &Identity{priv: priv, sign: ed25519.NewKeyFromSeed(signSeed)}, nil
 }
 
+// IdentityFromKeys rebuilds an identity from an existing X25519 private key and an Ed25519 signing key.
+func IdentityFromKeys(priv *ecdh.PrivateKey, sign ed25519.PrivateKey) (*Identity, error) {
+	if priv == nil || len(sign) != ed25519.PrivateKeySize {
+		return nil, ErrRefused
+	}
+	return &Identity{priv: priv, sign: append(ed25519.PrivateKey(nil), sign...)}, nil
+}
+
 // PublicKey is the 32-byte X25519 identity public key.
 func (id *Identity) PublicKey() []byte {
 	if id == nil || id.priv == nil {
@@ -101,6 +110,12 @@ type PreKeyBundle struct {
 // HasOneTimePreKey reports whether the bundle carries a one-time prekey.
 func (b PreKeyBundle) HasOneTimePreKey() bool {
 	return len(b.OneTimePreKey) == x25519Size
+}
+
+// OneTimePreKey is one unused one-time prekey published with a bundle.
+type OneTimePreKey struct {
+	ID        uint32
+	PublicKey []byte
 }
 
 // PreKeyStore holds a responder's identity, signed prekeys, and unused one-time prekeys.
@@ -205,6 +220,37 @@ func (s *PreKeyStore) Bundle() (PreKeyBundle, error) {
 		}
 	}
 	return bundle, nil
+}
+
+// UnusedOneTimePreKeys returns every unused one-time prekey public key.
+// Publishing these keys does not consume them.
+func (s *PreKeyStore) UnusedOneTimePreKeys() []OneTimePreKey {
+	if s == nil {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := make([]OneTimePreKey, 0, len(s.oneTime))
+	for id, priv := range s.oneTime {
+		if priv == nil {
+			continue
+		}
+		out = append(out, OneTimePreKey{ID: id, PublicKey: append([]byte(nil), priv.PublicKey().Bytes()...)})
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
+	return out
+}
+
+// PublishMaterial returns the current signed-prekey bundle without a one-time
+// prekey, plus every unused one-time prekey public key.
+func (s *PreKeyStore) PublishMaterial() (PreKeyBundle, []OneTimePreKey, error) {
+	bundle, err := s.Bundle()
+	if err != nil {
+		return PreKeyBundle{}, nil, err
+	}
+	bundle.OneTimePreKeyID = 0
+	bundle.OneTimePreKey = nil
+	return bundle, s.UnusedOneTimePreKeys(), nil
 }
 
 // X3DHOptions configures [InitiateX3DH] and [RespondX3DH].

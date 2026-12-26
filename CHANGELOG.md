@@ -4,6 +4,10 @@
 
 ### Added
 
+- Connector prekey-bundle publish and fetch (`PUT`/`POST /prekeys`, `GET /prekeys/{pubkey}`). Upload requires the S01 session identity to match `IdentityKey` and a valid signed-prekey signature. Fetch pops at most one unused one-time prekey and still returns the bundle when none remain.
+- Offline X3DH mailbox envelopes. Alice can fetch Bob's bundle, deposit the initial and follow-up Double Ratchet messages while Bob is offline, and Bob can `RespondX3DH` after collecting the mailbox.
+- `surface` safety-number display, local verified-state persistence, and key-change clearing of that verified flag. Commands: `safety`, `verify`, `unverify`, and `start`.
+- Internal S09 cryptographic review in `docs/reviews/s09-crypto-review.md`.
 - `pkg/session` X3DH prekey bundles, Double Ratchet, and deterministic safety numbers. Async initiation works while the responder is offline, one-time prekeys are single-use, and the live wire-v2 `Session` codec is unchanged.
 - Authenticated ICE signaling on the connector (`POST`/`GET /requests/{id}/ice`) scoped to the two request parties. The connector keeps credentials and candidates in memory with a bounded size and TTL, and stores no chat content.
 - `pion/ice/v4` transport adapter. Session frames are length-prefixed and sealed on the ICE path so request ids, peer names, and chat text do not appear on a TURN relay.

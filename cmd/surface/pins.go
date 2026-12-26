@@ -31,11 +31,17 @@ var (
 	renamePins     = os.Rename
 )
 
+type verifiedPin struct {
+	SafetyNumber string `json:"safety_number"`
+	VerifiedAt   string `json:"verified_at"`
+}
+
 type pinDocument struct {
-	Version   int               `json:"version"`
-	Keys      []string          `json:"keys"`
-	Labels    map[string]string `json:"labels"`
-	Redirects map[string]string `json:"redirects,omitempty"`
+	Version   int                    `json:"version"`
+	Keys      []string               `json:"keys"`
+	Labels    map[string]string      `json:"labels"`
+	Redirects map[string]string      `json:"redirects,omitempty"`
+	Verified  map[string]verifiedPin `json:"verified,omitempty"`
 }
 
 type pendingPin struct {
@@ -108,6 +114,7 @@ func (a *app) loadPins() error {
 	keys := map[string]struct{}{}
 	labels := map[string]string{}
 	redirects := map[string]string{}
+	verified := map[string]verifiedPin{}
 	if err == nil {
 		raw, readErr := os.ReadFile(path)
 		if readErr == nil {
@@ -138,6 +145,13 @@ func (a *app) loadPins() error {
 				redirects[from] = to
 				keys[to] = struct{}{}
 			}
+			for key, row := range doc.Verified {
+				if !session.ValidPublic(key) || strings.TrimSpace(row.SafetyNumber) == "" || strings.TrimSpace(row.VerifiedAt) == "" {
+					return errPinsFile
+				}
+				verified[key] = row
+				keys[key] = struct{}{}
+			}
 		} else if !os.IsNotExist(readErr) {
 			return readErr
 		}
@@ -149,6 +163,7 @@ func (a *app) loadPins() error {
 	}
 	a.pinnedKeys = keys
 	a.pinRedirects = redirects
+	a.verifiedPins = verified
 	if a.labels == nil {
 		a.labels = labels
 	} else {
@@ -170,7 +185,7 @@ func (a *app) savePinsLocked() error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return errPinsPersist
 	}
-	doc := pinDocument{Version: pinsVersion, Labels: map[string]string{}, Redirects: map[string]string{}}
+	doc := pinDocument{Version: pinsVersion, Labels: map[string]string{}, Redirects: map[string]string{}, Verified: map[string]verifiedPin{}}
 	for key := range a.pinnedKeys {
 		doc.Keys = append(doc.Keys, key)
 	}
@@ -183,6 +198,11 @@ func (a *app) savePinsLocked() error {
 	for from, to := range a.pinRedirects {
 		if session.ValidPublic(from) && session.ValidPublic(to) {
 			doc.Redirects[from] = to
+		}
+	}
+	for key, row := range a.verifiedPins {
+		if session.ValidPublic(key) && strings.TrimSpace(row.SafetyNumber) != "" && strings.TrimSpace(row.VerifiedAt) != "" {
+			doc.Verified[key] = row
 		}
 	}
 	raw, err := json.Marshal(doc)
@@ -263,6 +283,9 @@ func (a *app) checkPeerPinLocked(ref, presented, requestID string) (string, erro
 	if a.pinRedirects == nil {
 		a.pinRedirects = map[string]string{}
 	}
+	if a.verifiedPins == nil {
+		a.verifiedPins = map[string]verifiedPin{}
+	}
 	pinned := ""
 	if session.ValidPublic(ref) {
 		if redirected := a.pinRedirects[ref]; redirected != "" {
@@ -327,7 +350,16 @@ func (a *app) stageKeyChangeLocked(ref, oldKey, newKey, requestID string) (strin
 		a.pendingPins = map[string]pendingPin{}
 	}
 	a.pendingPins[ref] = pendingPin{ref: ref, oldKey: oldKey, newKey: newKey, oldPrint: oldPrint, newPrint: newPrint}
+	a.clearVerifiedLocked(oldKey)
+	_ = a.savePinsLocked()
 	return keyChangeWarning(ref, oldPrint, newPrint, requestID), errKeyChanged
+}
+
+func (a *app) clearVerifiedLocked(key string) {
+	if a == nil || a.verifiedPins == nil || key == "" {
+		return
+	}
+	delete(a.verifiedPins, key)
 }
 
 func keyChangeWarning(ref, oldPrint, newPrint, requestID string) string {
@@ -338,6 +370,7 @@ func keyChangeWarning(ref, oldPrint, newPrint, requestID string) string {
 		"presented fingerprint:",
 		newPrint,
 		"the pinned key was not updated",
+		"safety number verification was cleared",
 		"type trust " + ref + " to accept the new key",
 	}
 	if requestID != "" {
@@ -385,6 +418,8 @@ func (a *app) acceptPin(ref string) error {
 		}
 		a.pinRedirects[ref] = pending.newKey
 	}
+	a.clearVerifiedLocked(pending.oldKey)
+	a.clearVerifiedLocked(pending.newKey)
 	delete(a.pendingPins, ref)
 	err := a.savePinsLocked()
 	a.mu.Unlock()
