@@ -86,7 +86,7 @@ func run(args []string, lookup func(string) (string, bool), logger *slog.Logger,
 	if op.CacheSet {
 		cacheAddr = op.CacheAddr
 	}
-	cache, err := connector.OpenCache(ctx, cacheAddr, secrets.RedisPassword, secrets.EncryptionKey)
+	cache, err := connector.OpenCache(ctx, op.RedisMode, cacheAddr, secrets.RedisPassword, secrets.EncryptionKey)
 	if err != nil {
 		return err
 	}

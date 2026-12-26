@@ -24,6 +24,7 @@ type Operator struct {
 	Limits          Config
 	CacheAddr       string
 	CacheSet        bool
+	RedisMode       string
 	TraceEndpoint   string
 	TraceSet        bool
 	Punch           string
@@ -94,6 +95,7 @@ var connectorFileKeys = map[string]struct{}{
 	"SURFACE_MAX_ID_CHARS":         {},
 	"SURFACE_MAX_BODY_BYTES":       {},
 	"SURFACE_CACHE_ADDR":           {},
+	"SURFACE_REDIS":                {},
 	"OTEL_EXPORTER_OTLP_ENDPOINT":  {},
 	"SURFACE_PUNCH_ADDR":           {},
 	"SURFACE_MAILBOX":              {},
@@ -220,6 +222,10 @@ func ParseOperator(args []string, lookup func(string) (string, bool)) (Operator,
 
 	listenAddr, _ := pick(set["listen"], *listen, lookup, file, "SURFACE_LISTEN_ADDR", ":8080", true)
 	cache, cacheSet := pick(set["cache-addr"], *cacheAddr, lookup, file, "SURFACE_CACHE_ADDR", "", false)
+	redisMode, err := resolveRedisMode(lookup, file)
+	if err != nil {
+		return Operator{}, err
+	}
 	traceEndpoint, traceSet := pick(set["trace-endpoint"], *trace, lookup, file, "OTEL_EXPORTER_OTLP_ENDPOINT", "", true)
 	punchAddr, punchSet := resolvePunch(set["punch"], *punch, lookup, file)
 	mailboxTTL, err := mailboxDuration(set["mailbox"], *mailboxFlag, lookup, file)
@@ -249,6 +255,7 @@ func ParseOperator(args []string, lookup func(string) (string, bool)) (Operator,
 		Limits:          limits,
 		CacheAddr:       cache,
 		CacheSet:        cacheSet,
+		RedisMode:       redisMode,
 		TraceEndpoint:   traceEndpoint,
 		TraceSet:        traceSet,
 		Punch:           punchAddr,
@@ -259,6 +266,22 @@ func ParseOperator(args []string, lookup func(string) (string, bool)) (Operator,
 		Insecure:        insecure,
 		TLS:             pair,
 	}, nil
+}
+
+func resolveRedisMode(lookup func(string) (string, bool), file map[string]string) (string, error) {
+	raw := ""
+	if v, ok := lookup("SURFACE_REDIS"); ok {
+		raw = v
+	} else if v, ok := file["SURFACE_REDIS"]; ok {
+		raw = v
+	}
+	mode := strings.ToLower(strings.TrimSpace(raw))
+	switch mode {
+	case "", "on", "off":
+		return mode, nil
+	default:
+		return "", fmt.Errorf("SURFACE_REDIS must be on or off")
+	}
 }
 
 func resolveInsecure(flagSet, flagVal bool, lookup func(string) (string, bool), file map[string]string) (bool, error) {

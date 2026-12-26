@@ -19,7 +19,8 @@ Working directory for the stack is `deployments/`. The recipe runs
 That starts the Connector and the cache, with the local-stack secrets
 in the compose environment. The Connector listens on TCP port 8080. The
 process listens for punch on UDP port 8081. Compose publishes
-`8081:8081/udp`.
+`8081:8081/udp`. This local stack sets `SURFACE_REDIS=on` and
+`SURFACE_REDIS_ADDR=cache:6379`, so Redis is enabled for that stack.
 `GET /health` answers `ok` when it is up, and the compose
 healthcheck runs `connector --ready`.
 
@@ -93,8 +94,8 @@ Each recipe reads `SURFACE_TURSO_URL`, `SURFACE_TURSO_TOKEN`, and
 `SURFACE_ENCRYPTION_KEY` from the environment. Each of those names may
 instead be set as `NAME_FILE`, whose value is a path the Connector can
 read. `SURFACE_CONNECTOR_TOKEN` is an optional network-join token.
-`SURFACE_REDIS_ADDR` and `SURFACE_REDIS_PASSWORD` are optional and use
-the same `_FILE` form.
+`SURFACE_REDIS` is `on` or `off`. `SURFACE_REDIS_ADDR` and
+`SURFACE_REDIS_PASSWORD` are optional and use the same `_FILE` form.
 
 If a required variable is missing, empty, or whitespace, the recipe
 exits non-zero before a container starts. The message names the
@@ -146,9 +147,21 @@ is required even when the URL is a `file:` database.
 `SURFACE_CONNECTOR_TOKEN` is an optional join token. Leave it unset for
 an open public network.
 
-`SURFACE_REDIS_ADDR` and `SURFACE_REDIS_PASSWORD` are optional. Leave
-`SURFACE_REDIS_ADDR` empty, or set it to `redis:6379`, to leave Redis
-off. Any other address requires `SURFACE_REDIS_PASSWORD`.
+The supported connector topology is a single node. Peers live in
+SQLite or libSQL. Pending connect requests, punch state, and the rate
+limiter stay in that process.
+
+Redis is optional. It keeps pending connect requests across a connector
+restart and holds a peer cache. Leave `SURFACE_REDIS_ADDR` empty, or
+set `SURFACE_REDIS=off`, to run without Redis. `SURFACE_REDIS=off`
+disables Redis even when an address is set. Set a Redis address,
+including `redis:6379`, to enable Redis. `SURFACE_REDIS=on` requires a
+non-empty address. When `SURFACE_REDIS` is unset, a non-empty address
+enables Redis. An enabled address requires `SURFACE_REDIS_PASSWORD`.
+
+Chat sessions never traverse the connector. Long-lived connection
+continuity, reconnect, and resume are a client and transport concern
+(`pkg/session` resume).
 
 Do not copy the local-stack token or encryption key.
 [DATA.md](../DATA.md) lists those values.
@@ -235,8 +248,8 @@ this file in the same change when any of these change:
   `connector --ready`
 - Compose services, images, published ports, or the local-stack
   credential
-- Which environment may use the dev token, or `redis:6379` as the
-  disabled cache address
+- Which environment may use the dev token, or how Redis is enabled
+  with `SURFACE_REDIS` and `SURFACE_REDIS_ADDR`
 - Punch or relay settings a person must set in order to run
 - The set of just recipes, their names, or their arguments
 

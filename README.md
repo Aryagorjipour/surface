@@ -18,6 +18,8 @@ v0.2.0 clients, mailbox drops, and relay headers do not interoperate with v0.3.0
 
 The connector speaks cleartext unless `--tls-cert` and `--tls-key` are both set. A non-loopback listen, including `0.0.0.0`, without those flags is refused unless `--insecure` or `SURFACE_INSECURE` is set. Loopback listens stay available for local dev. A direct socket uses `ws` unless you set `--direct-cert` and `--direct-key`. With both set, the socket uses `wss`. The same non-loopback rule applies to that listen address. Do not put a cleartext connector on a public address. The network can read peer addresses, peer keys, and the connector token.
 
+The supported connector topology is a single node. Peers live in SQLite or libSQL. Pending connect requests, punch state, and the rate limiter stay in that process. Redis is optional. When it is on, pending requests survive a connector restart and the connector keeps a peer cache. Leave the Redis address empty, or set `SURFACE_REDIS=off`, to run without Redis. Set a Redis address, including `redis:6379`, to enable it. `SURFACE_REDIS=on` requires that address. Chat sessions never traverse the connector. Long-lived connection continuity, reconnect, and resume belong to the client and `pkg/session` resume.
+
 The relay is temporary and optional. Stored fields are in [DATA.md](DATA.md). The run book is [deployments/README.md](deployments/README.md). The release notes are in [CHANGELOG.md](CHANGELOG.md). The license is [MIT](LICENSE).
 
 ## Run

@@ -2,6 +2,26 @@
 
 This page lists stored data for v0.3.0. Run steps are in [deployments/README.md](deployments/README.md).
 
+## Connector topology
+
+The supported connector topology is a single node. Peers live in SQLite
+or libSQL. Pending connect requests stay in process memory. Punch state
+and the rate limiter are also process-local.
+
+Redis is optional. It provides two things: pending connect requests
+survive a connector restart, and the connector keeps a peer cache.
+
+Leave the Redis address empty, or set `SURFACE_REDIS=off`, to disable
+Redis. `SURFACE_REDIS=off` disables Redis even when an address is set.
+Set a Redis address, including `redis:6379`, to enable Redis.
+`SURFACE_REDIS=on` requires a non-empty address. When `SURFACE_REDIS`
+is unset, a non-empty address enables Redis. An enabled address
+requires `SURFACE_REDIS_PASSWORD`.
+
+Chat sessions never traverse the connector. Long-lived connection
+continuity, reconnect, and resume are a client and transport concern
+(`pkg/session` resume).
+
 ## Peer rows
 
 The connector stores peers in the SQLite table `peers`.
@@ -26,7 +46,7 @@ The value is JSON. The fields are `key`, `address`, `state`, `identity`, and `la
 
 The TTL is the silence window.
 
-Redis is off when the address is empty or `redis:6379`. Any other address requires `redis_password`.
+Redis is off when `SURFACE_REDIS=off`, or when `SURFACE_REDIS` is unset and the address is empty. `redis:6379` is a real address. An enabled address requires `SURFACE_REDIS_PASSWORD`.
 
 Anyone who can read that Redis can read the peer cache.
 
@@ -102,7 +122,7 @@ The first time a peer key or local label is seen, `surface` records that public 
 
 The connector reads secrets from the environment at startup.
 
-The required variables are `SURFACE_TURSO_URL`, `SURFACE_TURSO_TOKEN`, and `SURFACE_ENCRYPTION_KEY`. `SURFACE_ENCRYPTION_KEY` is base64 of 32 bytes. `SURFACE_TURSO_TOKEN` is required even when `SURFACE_TURSO_URL` is a `file:` database. The optional variables are `SURFACE_CONNECTOR_TOKEN`, `SURFACE_REDIS_ADDR`, and `SURFACE_REDIS_PASSWORD`. Each of these names also accepts a `_FILE` variant whose value is a path; the file contents are trimmed.
+The required variables are `SURFACE_TURSO_URL`, `SURFACE_TURSO_TOKEN`, and `SURFACE_ENCRYPTION_KEY`. `SURFACE_ENCRYPTION_KEY` is base64 of 32 bytes. `SURFACE_TURSO_TOKEN` is required even when `SURFACE_TURSO_URL` is a `file:` database. The optional variables are `SURFACE_CONNECTOR_TOKEN`, `SURFACE_REDIS_ADDR`, and `SURFACE_REDIS_PASSWORD`. Each of these names also accepts a `_FILE` variant whose value is a path; the file contents are trimmed. `SURFACE_REDIS` is `on` or `off` and is not a secret.
 
 A missing required secret fails startup. The error names the variable and does not print the value.
 
@@ -118,7 +138,7 @@ The connector does not register or resolve unique display names. A client may ke
 
 The dev compose file writes these values for the local stack only.
 
-`SURFACE_CONNECTOR_TOKEN` is `dev`. `SURFACE_TURSO_TOKEN` is `dev`. `SURFACE_TURSO_URL` is `file:/app/data/surface.db`. `SURFACE_REDIS_ADDR` is `cache:6379`. `SURFACE_REDIS_PASSWORD` is `dev-redis`. `SURFACE_ENCRYPTION_KEY` is `ZGV2LXN1cmZhY2Uta2V5LWRldi1zdXJmYWNlLWtleSE=`, which decodes to 32 bytes.
+`SURFACE_CONNECTOR_TOKEN` is `dev`. `SURFACE_TURSO_TOKEN` is `dev`. `SURFACE_TURSO_URL` is `file:/app/data/surface.db`. `SURFACE_REDIS` is `on`. `SURFACE_REDIS_ADDR` is `cache:6379`. `SURFACE_REDIS_PASSWORD` is `dev-redis`. `SURFACE_ENCRYPTION_KEY` is `ZGV2LXN1cmZhY2Uta2V5LWRldi1zdXJmYWNlLWtleSE=`, which decodes to 32 bytes.
 
 Do not use the dev token on a reachable connector.
 

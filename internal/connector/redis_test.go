@@ -16,6 +16,84 @@ func redisEncKey() []byte {
 	return bytes.Repeat([]byte{4}, 32)
 }
 
+func TestClassifyRedis(t *testing.T) {
+	off, err := ClassifyRedis("", "")
+	if err != nil || off {
+		t.Fatalf("empty address: on=%v err=%v", off, err)
+	}
+	off, err = ClassifyRedis("  ", "  ")
+	if err != nil || off {
+		t.Fatalf("blank address: on=%v err=%v", off, err)
+	}
+
+	for _, mode := range []string{"", "on", " ON ", "On"} {
+		got, err := ClassifyRedis(mode, "redis:6379")
+		if err != nil || !got {
+			t.Fatalf("mode %q redis:6379: on=%v err=%v", mode, got, err)
+		}
+	}
+
+	got, err := ClassifyRedis("off", "redis:6379")
+	if err != nil || got {
+		t.Fatalf("off with address: on=%v err=%v", got, err)
+	}
+	got, err = ClassifyRedis(" OFF ", "cache:6379")
+	if err != nil || got {
+		t.Fatalf("OFF with address: on=%v err=%v", got, err)
+	}
+
+	_, err = ClassifyRedis("on", "")
+	if err == nil || !strings.Contains(err.Error(), "SURFACE_REDIS") || !strings.Contains(err.Error(), "empty") {
+		t.Fatalf("on with empty address: %v", err)
+	}
+	_, err = ClassifyRedis("on", "  ")
+	if err == nil || !strings.Contains(err.Error(), "SURFACE_REDIS") {
+		t.Fatalf("on with blank address: %v", err)
+	}
+
+	_, err = ClassifyRedis("maybe", "redis:6379")
+	if err == nil || !strings.Contains(err.Error(), "SURFACE_REDIS") || strings.Contains(err.Error(), "maybe") {
+		t.Fatalf("invalid mode: %v", err)
+	}
+}
+
+func TestOpenCacheHonorsRedisMode(t *testing.T) {
+	ctx := context.Background()
+	key := redisEncKey()
+
+	cache, err := OpenCache(ctx, "", "", "", key)
+	if err != nil || cache != nil {
+		t.Fatalf("default off: cache=%v err=%v", cache, err)
+	}
+	cache, err = OpenCache(ctx, "off", "redis:6379", "secret", key)
+	if err != nil || cache != nil {
+		t.Fatalf("explicit off: cache=%v err=%v", cache, err)
+	}
+	_, err = OpenCache(ctx, "on", "", "secret", key)
+	if err == nil || !strings.Contains(err.Error(), "SURFACE_REDIS") {
+		t.Fatalf("on without address: %v", err)
+	}
+	_, err = OpenCache(ctx, "maybe", "redis:6379", "secret", key)
+	if err == nil || !strings.Contains(err.Error(), "SURFACE_REDIS") || strings.Contains(err.Error(), "maybe") {
+		t.Fatalf("invalid mode: %v", err)
+	}
+
+	cache, err = OpenCache(ctx, "on", "redis:6379", "secret", key)
+	if cache == nil && err == nil {
+		t.Fatal("redis:6379 with SURFACE_REDIS=on was treated as off")
+	}
+	if cache != nil {
+		_ = cache.Close()
+	}
+	cache, err = OpenCache(ctx, "", "redis:6379", "secret", key)
+	if cache == nil && err == nil {
+		t.Fatal("redis:6379 with SURFACE_REDIS unset was treated as off")
+	}
+	if cache != nil {
+		_ = cache.Close()
+	}
+}
+
 func TestRedisExpiry(t *testing.T) {
 	addr := os.Getenv("SURFACE_TEST_REDIS")
 	if addr == "" {
