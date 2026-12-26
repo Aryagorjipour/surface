@@ -11,6 +11,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/Aryagorjipour/surface/pkg/connectorclient"
 	"github.com/Aryagorjipour/surface/pkg/session"
 )
 
@@ -318,7 +319,15 @@ func (a *app) checkPeerPinID(ref, presented, requestID string) error {
 	return err
 }
 
+func pinRef(ref string) string {
+	if remote, err := connectorclient.ParseRemoteAddr(ref); err == nil {
+		return remote.PubKey
+	}
+	return ref
+}
+
 func (a *app) observePeerPin(ref, presented, requestID string) (string, error) {
+	ref = pinRef(ref)
 	if a == nil || !session.ValidPublic(presented) {
 		return "", nil
 	}
@@ -520,6 +529,9 @@ func (a *app) resolvePeer(ref string) string {
 	_ = a.ensurePins()
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	if remote, err := connectorclient.ParseRemoteAddr(ref); err == nil {
+		ref = remote.PubKey
+	}
 	if session.ValidPublic(ref) {
 		if redirected := a.pinRedirects[ref]; redirected != "" {
 			return redirected

@@ -51,6 +51,8 @@ type Request struct {
 	Status string `json:"status"`
 	// Created is the request creation time.
 	Created time.Time `json:"created"`
+	// FromOrigin is the remote connector origin for a federated request.
+	FromOrigin string `json:"from_origin,omitempty"`
 }
 
 // Register upserts this identity at address with state.
@@ -101,15 +103,34 @@ func (c *Client) registerOnce(ctx context.Context, address, state, token string)
 }
 
 // Lookup returns the peer record for key.
-// key is an unpadded base64url identity public key.
+// key is an unpadded base64url identity public key, or a remote
+// `<pubkey>@<connector-url>` address. A remote lookup is forwarded by the
+// local connector. The returned identity key must match the address pubkey.
 func (c *Client) Lookup(ctx context.Context, key string) (*Peer, error) {
 	if c == nil || key == "" {
 		return nil, ErrInvalid
+	}
+	if remote, err := ParseRemoteAddr(key); err == nil {
+		return c.lookupRemote(ctx, remote)
 	}
 	var peer Peer
 	if err := c.doJSON(ctx, http.MethodGet, "/peers/"+url.PathEscape(key), nil, true, &peer); err != nil {
 		return nil, err
 	}
+	return &peer, nil
+}
+
+func (c *Client) lookupRemote(ctx context.Context, remote RemotePeer) (*Peer, error) {
+	var peer Peer
+	path := "/remote/lookup?peer=" + url.QueryEscape(remote.Address())
+	if err := c.doJSON(ctx, http.MethodGet, path, nil, true, &peer); err != nil {
+		return nil, err
+	}
+	if peer.Identity != remote.PubKey || (peer.Key != "" && peer.Key != remote.PubKey) {
+		return nil, ErrIdentityMismatch
+	}
+	peer.Key = remote.PubKey
+	peer.Identity = remote.PubKey
 	return &peer, nil
 }
 
@@ -127,9 +148,13 @@ func (c *Client) Pending(ctx context.Context, key string) ([]Request, error) {
 }
 
 // Connect creates a connect request from fromKey at fromAddress to toKey.
+// toKey may be a local public key or a remote `<pubkey>@<connector-url>` address.
 func (c *Client) Connect(ctx context.Context, fromKey, toKey, fromAddress string) (*ConnectResult, error) {
 	if c == nil || fromKey == "" || toKey == "" || fromAddress == "" {
 		return nil, ErrInvalid
+	}
+	if remote, err := ParseRemoteAddr(toKey); err == nil {
+		toKey = remote.Address()
 	}
 	body, err := json.Marshal(map[string]string{
 		"from_key": fromKey, "to_key": toKey, "from_address": fromAddress,

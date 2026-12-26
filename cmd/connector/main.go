@@ -123,6 +123,11 @@ func run(args []string, lookup func(string) (string, bool), logger *slog.Logger,
 		}
 	}
 	h.SetChannels(chCfg)
+	fedCfg, err := connector.LoadFederation(lookup, secrets.TursoURL, op.Federation, op.FederationOrigin, op.FederationAllow, op.FederationBlock)
+	if err != nil {
+		return err
+	}
+	h.SetFederation(fedCfg)
 	h.SetCensus(op.Census)
 	h.SetLimits(connector.NewLimits(op.Limits))
 	h.SetLifetime(op.RequestLifetime)

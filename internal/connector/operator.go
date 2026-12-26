@@ -17,24 +17,28 @@ var ErrHelp = errors.New("help")
 
 // Operator is the Connector configuration after flags, environment, and file.
 type Operator struct {
-	Listen          string
-	RequestLifetime time.Duration
-	Heartbeat       time.Duration
-	Maintenance     time.Duration
-	Limits          Config
-	CacheAddr       string
-	CacheSet        bool
-	RedisMode       string
-	TraceEndpoint   string
-	TraceSet        bool
-	Punch           string
-	PunchSet        bool
-	Mailbox         time.Duration
-	Channels        bool
-	Census          bool
-	Ready           bool
-	Insecure        bool
-	TLS             shared.CertPair
+	Listen           string
+	RequestLifetime  time.Duration
+	Heartbeat        time.Duration
+	Maintenance      time.Duration
+	Limits           Config
+	CacheAddr        string
+	CacheSet         bool
+	RedisMode        string
+	TraceEndpoint    string
+	TraceSet         bool
+	Punch            string
+	PunchSet         bool
+	Mailbox          time.Duration
+	Channels         bool
+	Census           bool
+	Federation       bool
+	FederationOrigin string
+	FederationAllow  string
+	FederationBlock  string
+	Ready            bool
+	Insecure         bool
+	TLS              shared.CertPair
 }
 
 func ConnectorHelp() string {
@@ -69,6 +73,10 @@ func ConnectorHelp() string {
         mailbox TTL (default unset)
   --channels
         shared-channel delivery service (default off)
+  --federation
+        connector-to-connector federation (default off)
+  --federation-origin url
+        this connector federation origin (default unset)
   --census
         operator peer and pending counts (default off)
   --tls-cert path
@@ -105,6 +113,10 @@ var connectorFileKeys = map[string]struct{}{
 	"SURFACE_CHANNELS":                   {},
 	"SURFACE_CHANNELS_POLICY":            {},
 	"SURFACE_CHANNELS_ENTITLEMENTS_FILE": {},
+	"SURFACE_FEDERATION":                 {},
+	"SURFACE_FEDERATION_ORIGIN":          {},
+	"SURFACE_FEDERATION_ALLOW":           {},
+	"SURFACE_FEDERATION_BLOCK":           {},
 	"SURFACE_CENSUS":                     {},
 	"SURFACE_CONFIG":                     {},
 	"SURFACE_TLS_CERT":                   {},
@@ -136,6 +148,8 @@ var secretFileNames = map[string]struct{}{
 	"SURFACE_REDIS_PASSWORD":       {},
 	"SURFACE_REDIS_PASSWORD_FILE":  {},
 	"SURFACE_IDENTITY_SEED":        {},
+	"SURFACE_FEDERATION_KEY":       {},
+	"SURFACE_FEDERATION_KEY_FILE":  {},
 }
 
 // ParseOperator applies defaults, then the file, then the environment, then set flags.
@@ -162,6 +176,8 @@ func ParseOperator(args []string, lookup func(string) (string, bool)) (Operator,
 	punch := fs.String("punch", "127.0.0.1:8081", "punch listen address")
 	mailboxFlag := fs.String("mailbox", "", "mailbox TTL")
 	channelsFlag := fs.Bool("channels", false, "shared-channel delivery service")
+	federationFlag := fs.Bool("federation", false, "connector federation")
+	federationOrigin := fs.String("federation-origin", "", "federation origin")
 	censusFlag := fs.Bool("census", false, "operator census")
 	tlsCert := fs.String("tls-cert", "", "tls certificate")
 	tlsKey := fs.String("tls-key", "", "tls private key")
@@ -247,6 +263,13 @@ func ParseOperator(args []string, lookup func(string) (string, bool)) (Operator,
 	if err != nil {
 		return Operator{}, err
 	}
+	federationOn, err := resolveFederation(set["federation"], *federationFlag, lookup, file)
+	if err != nil {
+		return Operator{}, err
+	}
+	fedOrigin, _ := pick(set["federation-origin"], *federationOrigin, lookup, file, "SURFACE_FEDERATION_ORIGIN", "", true)
+	fedAllow, _ := pick(false, "", lookup, file, "SURFACE_FEDERATION_ALLOW", "", true)
+	fedBlock, _ := pick(false, "", lookup, file, "SURFACE_FEDERATION_BLOCK", "", true)
 	certPath, _ := pick(set["tls-cert"], *tlsCert, lookup, file, "SURFACE_TLS_CERT", "", true)
 	keyPath, _ := pick(set["tls-key"], *tlsKey, lookup, file, "SURFACE_TLS_KEY", "", true)
 	pair, err := shared.ResolveCertPair(certPath, keyPath)
@@ -259,24 +282,28 @@ func ParseOperator(args []string, lookup func(string) (string, bool)) (Operator,
 	}
 
 	return Operator{
-		Listen:          listenAddr,
-		RequestLifetime: reqLife,
-		Heartbeat:       hb,
-		Maintenance:     maint,
-		Limits:          limits,
-		CacheAddr:       cache,
-		CacheSet:        cacheSet,
-		RedisMode:       redisMode,
-		TraceEndpoint:   traceEndpoint,
-		TraceSet:        traceSet,
-		Punch:           punchAddr,
-		PunchSet:        punchSet,
-		Mailbox:         mailboxTTL,
-		Channels:        channelsOn,
-		Census:          census,
-		Ready:           *ready,
-		Insecure:        insecure,
-		TLS:             pair,
+		Listen:           listenAddr,
+		RequestLifetime:  reqLife,
+		Heartbeat:        hb,
+		Maintenance:      maint,
+		Limits:           limits,
+		CacheAddr:        cache,
+		CacheSet:         cacheSet,
+		RedisMode:        redisMode,
+		TraceEndpoint:    traceEndpoint,
+		TraceSet:         traceSet,
+		Punch:            punchAddr,
+		PunchSet:         punchSet,
+		Mailbox:          mailboxTTL,
+		Channels:         channelsOn,
+		Census:           census,
+		Federation:       federationOn,
+		FederationOrigin: fedOrigin,
+		FederationAllow:  fedAllow,
+		FederationBlock:  fedBlock,
+		Ready:            *ready,
+		Insecure:         insecure,
+		TLS:              pair,
 	}, nil
 }
 
@@ -331,6 +358,19 @@ func resolveChannels(flagSet, flagVal bool, lookup func(string) (string, bool), 
 	}
 	if raw, ok := file["SURFACE_CHANNELS"]; ok {
 		return parseChannelsFlag(raw)
+	}
+	return false, nil
+}
+
+func resolveFederation(flagSet, flagVal bool, lookup func(string) (string, bool), file map[string]string) (bool, error) {
+	if flagSet {
+		return flagVal, nil
+	}
+	if raw, ok := lookup("SURFACE_FEDERATION"); ok {
+		return parseFederationFlag(raw)
+	}
+	if raw, ok := file["SURFACE_FEDERATION"]; ok {
+		return parseFederationFlag(raw)
 	}
 	return false, nil
 }

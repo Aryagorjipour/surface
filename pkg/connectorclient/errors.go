@@ -3,6 +3,7 @@ package connectorclient
 import (
 	"errors"
 	"net/http"
+	"strings"
 )
 
 var (
@@ -24,6 +25,12 @@ var (
 	ErrRelayNotEntitled = errors.New("relay requires an active paid or enterprise entitlement")
 	// ErrRelayNotConfigured is returned when the connector is not issuing TURN credentials.
 	ErrRelayNotConfigured = errors.New("relay credential issuance is not configured")
+	// ErrFederationDisabled is returned when federation is off on the local connector.
+	ErrFederationDisabled = errors.New("federation is disabled")
+	// ErrFederationVersion is returned when the federation protocol version is missing or unsupported.
+	ErrFederationVersion = errors.New("federation version mismatch")
+	// ErrIdentityMismatch is returned when a remote connector presents a different identity key.
+	ErrIdentityMismatch = errors.New("remote identity key does not match the address")
 )
 
 func mapStatus(code int) error {
@@ -45,4 +52,15 @@ func mapStatus(code int) error {
 	default:
 		return ErrUnavailable
 	}
+}
+
+func mapStatusBody(code int, raw []byte) error {
+	text := strings.TrimSpace(string(raw))
+	switch text {
+	case ErrFederationDisabled.Error():
+		return ErrFederationDisabled
+	case ErrFederationVersion.Error():
+		return ErrFederationVersion
+	}
+	return mapStatus(code)
 }

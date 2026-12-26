@@ -107,7 +107,7 @@ func (h *Handlers) handleICE(w http.ResponseWriter, r *http.Request) {
 	case http.MethodPost:
 		h.postICE(w, r, id, identity)
 	case http.MethodGet:
-		h.getICE(w, id, identity, fromKey, toKey)
+		h.getICEFederated(w, r, id, identity, fromKey, toKey)
 	default:
 		h.reject(w, http.StatusMethodNotAllowed, "ice", "method not allowed")
 	}
@@ -159,7 +159,36 @@ func (h *Handlers) postICE(w http.ResponseWriter, r *http.Request, id, identity 
 		side.candidates = append(side.candidates, cand)
 	}
 	note.expires = h.clock().Add(h.iceTTL())
+	h.mu.RLock()
+	cr := h.byID[id]
+	var snapshot *ConnectRequest
+	if cr != nil {
+		cp := *cr
+		snapshot = &cp
+	}
+	h.mu.RUnlock()
+	if federatedRequest(snapshot) {
+		h.relayFederatedICE(r.Context(), snapshot, identity, iceSignalOf(side))
+	}
 	h.writeJSON(w, http.StatusOK, iceSignalOf(side))
+}
+
+func (h *Handlers) getICEFederated(w http.ResponseWriter, r *http.Request, id, identity, fromKey, toKey string) {
+	h.mu.RLock()
+	cr := h.byID[id]
+	var snapshot *ConnectRequest
+	if cr != nil {
+		cp := *cr
+		snapshot = &cp
+	}
+	h.mu.RUnlock()
+	if federatedRequest(snapshot) {
+		if got, ok := h.fetchFederatedICE(r.Context(), snapshot, identity); ok {
+			h.writeJSON(w, http.StatusOK, got)
+			return
+		}
+	}
+	h.getICE(w, id, identity, fromKey, toKey)
 }
 
 func (h *Handlers) getICE(w http.ResponseWriter, id, identity, fromKey, toKey string) {

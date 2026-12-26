@@ -30,6 +30,9 @@ type ConnectRequest struct {
 	ToIdentity   string    `json:"to_identity"`
 	Status       string    `json:"status"`
 	Created      time.Time `json:"created"`
+	FromOrigin   string    `json:"from_origin,omitempty"`
+	RemoteOrigin string    `json:"remote_origin,omitempty"`
+	RemoteID     string    `json:"remote_id,omitempty"`
 	expiresAt    time.Time `json:"-"`
 }
 
@@ -53,6 +56,7 @@ type requestView struct {
 	ToIdentity   string    `json:"to_identity"`
 	Status       string    `json:"status"`
 	Created      time.Time `json:"created"`
+	FromOrigin   string    `json:"from_origin,omitempty"`
 }
 
 type statusBody struct {
@@ -86,6 +90,7 @@ type Handlers struct {
 	prekeys        *memoryPreKeys
 	prekeyRedis    *RedisCache
 	channels       *channelsService
+	federation     *fedService
 }
 
 // NewHandlers returns handlers backed by presence and an optional request log.
@@ -207,6 +212,7 @@ func (h *Handlers) Register(mux *http.ServeMux) {
 	h.routeUser(mux, "GET /requests/{id}/ice", "ice", h.handleICE)
 	h.routeUser(mux, "POST /relay/credentials", "relay-credentials", h.handleRelayCredentials)
 	h.registerDS(mux)
+	h.registerFed(mux)
 	h.routeOperator(mux, "GET /operator/peers", "census-peers", h.handleCensusPeers)
 	h.routeOperator(mux, "GET /operator/pending", "census-pending", h.handleCensusPending)
 	mux.HandleFunc("GET /health", h.handleHealth)
@@ -492,6 +498,22 @@ func (h *Handlers) handleConnect(w http.ResponseWriter, r *http.Request) {
 	var req connectBody
 	if err := json.Unmarshal(body, &req); err != nil {
 		h.reject(w, http.StatusBadRequest, "connect", "invalid json")
+		return
+	}
+	if remote, ok := parseRemotePeer(req.ToKey); ok {
+		if req.FromKey == "" || req.FromAddress == "" {
+			h.reject(w, http.StatusBadRequest, "connect", "from_key, to_key, from_address required")
+			return
+		}
+		if fault, ok := ValidateConnect(h.lim().cfg, req.FromKey, remote.PubKey, req.FromAddress); !ok {
+			h.reject(w, fault.Status, "connect", fault.Phrase)
+			return
+		}
+		h.handleFederatedConnect(w, r, req, remote)
+		return
+	}
+	if strings.Contains(req.ToKey, "@") {
+		h.reject(w, http.StatusBadRequest, "connect", "invalid key")
 		return
 	}
 	if fault, ok := ValidateConnect(h.lim().cfg, req.FromKey, req.ToKey, req.FromAddress); !ok {
@@ -824,10 +846,18 @@ func (h *Handlers) handleRequestStatus(w http.ResponseWriter, r *http.Request) {
 		h.reject(w, http.StatusForbidden, "status", "forbidden")
 		return
 	}
-	view := requestViewOf(cr)
+	needRefresh := cr.RemoteOrigin != "" && cr.Status == "pending"
+	snapshot := *cr
 	h.mu.Unlock()
-
-	h.writeJSON(w, 0, view)
+	if needRefresh {
+		h.refreshFederated(r.Context(), &snapshot)
+		h.mu.Lock()
+		if current := h.byID[id]; current != nil {
+			snapshot = *current
+		}
+		h.mu.Unlock()
+	}
+	h.writeJSON(w, 0, requestViewOf(&snapshot))
 }
 
 func requestViewOf(cr *ConnectRequest) requestView {
@@ -840,6 +870,7 @@ func requestViewOf(cr *ConnectRequest) requestView {
 		ToIdentity:   cr.ToIdentity,
 		Status:       cr.Status,
 		Created:      cr.Created,
+		FromOrigin:   cr.FromOrigin,
 	}
 }
 

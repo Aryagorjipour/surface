@@ -155,6 +155,18 @@ The default policy is paid-only. `SURFACE_CHANNELS_POLICY=open` admits any valid
 
 The file stores the unused local KeyPackage and its private keys, each joined channel's MLS group state, the local display label, handshake and message cursors, seen message ids, and decrypted lines already opened on this client. Anyone who can read this file can use those private keys and read the stored lines.
 
+## Federation
+
+Federation stays off unless `--federation` or `SURFACE_FEDERATION=1` is set. When it is on, the connector keeps a long-term Ed25519 key. The key comes from `SURFACE_FEDERATION_KEY`, `SURFACE_FEDERATION_KEY_FILE`, or `federation.key` in the data directory. The file mode is 0600. The public half is sent as `X-Surface-Fed-Key`. The origin URL is `--federation-origin` or `SURFACE_FEDERATION_ORIGIN`.
+
+`/fed/v1/` requests carry `X-Surface-Fed-Version`, `X-Surface-Fed-Origin`, `X-Surface-Fed-Key`, `X-Surface-Fed-Timestamp`, and `X-Surface-Fed-Sig`. The signature covers the version, method, path, timestamp, and body SHA-256. A timestamp outside ±60 seconds is rejected. `SURFACE_FEDERATION_ALLOW` lists allowed origins and optional `origin=pubkey` pins. `SURFACE_FEDERATION_BLOCK` lists blocked origins.
+
+A federated lookup returns the peer listen address, presence, identity key, and published prekey bundle. A federated connect stores the same pending-request fields as a local request, plus `from_origin`. ICE credentials and candidates stay in process memory and are relayed between the two connectors. The connectors do not store chat plaintext.
+
+Federated routes use a separate rate limiter keyed by source network and remote identity. That limiter does not share counters with local source or identity allowances.
+
+`surface` treats a remote connector as untrusted for identity. The pubkey in `<pubkey>@<connector-url>` is the identity that is pinned. A lookup whose returned identity key differs is refused. `SURFACE_REFUSE_UNKNOWN_NETWORKS` and `SURFACE_ALLOWED_NETWORKS` control whether incoming requests from other origins are shown.
+
 ## Pairwise group frames
 
 A pairwise group fans each line out once per remote member over that member's existing 1:1 session. Membership is capped at 32. Add, remove, and leave frames carry an ed25519 signature. Those frames travel on the live 1:1 path. The connector does not store group membership, group lines, or group control frames. `surface` does not write a group file.
@@ -163,7 +175,7 @@ A pairwise group fans each line out once per remote member over that member's ex
 
 The connector reads secrets from the environment at startup.
 
-The required variables are `SURFACE_TURSO_URL`, `SURFACE_TURSO_TOKEN`, and `SURFACE_ENCRYPTION_KEY`. `SURFACE_ENCRYPTION_KEY` is base64 of 32 bytes. `SURFACE_TURSO_TOKEN` is required even when `SURFACE_TURSO_URL` is a `file:` database. The optional variables are `SURFACE_CONNECTOR_TOKEN`, `SURFACE_REDIS_ADDR`, and `SURFACE_REDIS_PASSWORD`. Each of these names also accepts a `_FILE` variant whose value is a path; the file contents are trimmed. `SURFACE_REDIS` is `on` or `off` and is not a secret.
+The required variables are `SURFACE_TURSO_URL`, `SURFACE_TURSO_TOKEN`, and `SURFACE_ENCRYPTION_KEY`. `SURFACE_ENCRYPTION_KEY` is base64 of 32 bytes. `SURFACE_TURSO_TOKEN` is required even when `SURFACE_TURSO_URL` is a `file:` database. The optional variables are `SURFACE_CONNECTOR_TOKEN`, `SURFACE_REDIS_ADDR`, `SURFACE_REDIS_PASSWORD`, and `SURFACE_FEDERATION_KEY`. Each of these names also accepts a `_FILE` variant whose value is a path; the file contents are trimmed. `SURFACE_REDIS` is `on` or `off` and is not a secret.
 
 A missing required secret fails startup. The error names the variable and does not print the value.
 
