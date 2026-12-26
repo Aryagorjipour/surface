@@ -62,6 +62,31 @@ The MLS implementation is unaudited until an external audit is funded. Passing
 RFC 9420 vectors is evidence of interoperability, not a substitute for that
 audit.
 
-## Deferred to PR 2
+## Client and Delivery Service
 
-CLI and desk UX, a 250-member load benchmark, and operator/user documentation.
+`surface` talks to the connector `/ds/` routes for KeyPackages, channel
+create/info, handshake blobs, and application ciphertext. Local MLS group
+state, the unused KeyPackage, the display label, handshake and message
+cursors, and decrypted lines live in `surface-channels/<my-key>/store.json`.
+1:1 chat stays on the existing session path and never uses MLS.
+
+## 250-member load
+
+`BenchmarkMLSChannel250Members` creates a group, adds members until the
+channel has 250 members in one commit, has every other member decrypt one
+application message, then removes one member.
+
+Command:
+
+```
+go test -bench=BenchmarkMLSChannel250Members -benchmem -run='^$' ./pkg/mls
+```
+
+Measured on this runner:
+
+- Go: `go1.27.5 linux/amd64`
+- CPU: Intel(R) Xeon(R) Processor, 4 hardware threads
+- Result: `4827835850 ns/op` `2033905072 B/op` `11719820 allocs/op`
+
+These numbers are from one Linux amd64 runner and are not a performance SLA.
+The benchmark is not part of `go test ./...`.

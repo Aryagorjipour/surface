@@ -35,6 +35,7 @@ type surfaceConfig struct {
 
 func surfaceHelp() string {
 	return `usage: surface <connector-url> <my-key> [listen-addr]
+  surface channel <connector-url> <my-key> <verb> [args]
   --heartbeat-interval duration
         heartbeat interval (default 30s)
   --resume-window duration

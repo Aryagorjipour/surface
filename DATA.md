@@ -139,6 +139,22 @@ The file stores pinned peer public keys, local display labels, redirects, and op
 
 The first time a peer key or local label is seen, `surface` records that public key. A later lookup, connect, accept, or label bind that presents a different identity key does not overwrite the pin. The client prints both fingerprints, clears any verified safety number, and waits for `trust`. `fingerprint` prints a short grouped hash of a public key. `safety` prints the 60-digit safety number. `verify` stores that number. `unverify` deletes the stored number.
 
+## Shared-channel Delivery Service
+
+The Delivery Service stays off unless the connector is started with `--channels` or `SURFACE_CHANNELS=1`. When it is on, the connector creates SQLite tables `ds_key_packages`, `ds_channels`, `ds_handshake`, and `ds_messages`.
+
+`ds_key_packages` stores one MLS KeyPackage blob per identity public key. `ds_channels` stores the channel id, mode, epoch, owner public key, publisher list, and member list. Those membership fields are public routing metadata. `ds_handshake` stores Welcome, proposal, and Commit blobs. `ds_messages` stores application blobs.
+
+Handshake and application `blob` columns hold MLS ciphertext or handshake messages. The connector inspects public MLS headers and public Commit proposals. It does not decrypt application plaintext. A blob that is not MLS ciphertext is rejected. Anyone who can read the database file can read the public membership metadata and the stored ciphertext. They cannot read channel plaintext from those blobs.
+
+The default policy is paid-only. `SURFACE_CHANNELS_POLICY=open` admits any valid identity. `SURFACE_CHANNELS_ENTITLEMENTS_FILE` loads paid or enterprise grants.
+
+## Local channel store
+
+`surface` writes `surface-channels/<my-key>/store.json`. The file mode is 0600. The directory mode is 0700. The connector does not read this file.
+
+The file stores the unused local KeyPackage and its private keys, each joined channel's MLS group state, the local display label, handshake and message cursors, seen message ids, and decrypted lines already opened on this client. Anyone who can read this file can use those private keys and read the stored lines.
+
 ## Pairwise group frames
 
 A pairwise group fans each line out once per remote member over that member's existing 1:1 session. Membership is capped at 32. Add, remove, and leave frames carry an ed25519 signature. Those frames travel on the live 1:1 path. The connector does not store group membership, group lines, or group control frames. `surface` does not write a group file.

@@ -12,7 +12,13 @@ Two people can chat in a terminal after the connector introduces them. One `surf
 
 A live chat still uses the wire-v2 session codec. Offline start is separate. `start <key> <text>` fetches the peer prekey bundle, runs hybrid PQXDH (`X25519 + ML-KEM-1024`), and leaves the first Double Ratchet message in the mailbox. Follow-up offline lines use that ratchet. Default offline start requires a signed ML-KEM-1024 prekey. A classic-only bundle fails unless `SURFACE_ALLOW_CLASSIC_FALLBACK` is `1`, `true`, or `t`. Fallback prints a visible warning.
 
-`pkg/conv` can fan a line out over existing 1:1 sessions as a pairwise group of at most 32 members. Membership changes are ed25519-signed. The `surface` command list has no group verbs. The packages under `pkg/` are internal and pre-release. They are not a public or stable Go library. Public library release waits on v0.5.0.
+`pkg/conv` can fan a line out over existing 1:1 sessions as a pairwise group of at most 32 members. Membership changes are ed25519-signed. Shared MLS group chats and one-way broadcast channels are separate. They stay off unless the connector is started with `--channels` or `SURFACE_CHANNELS=1`. The default channel policy is paid-only, matching the relay. `SURFACE_CHANNELS_POLICY=open` admits any valid identity. 1:1 chat never uses MLS.
+
+On `surface`, `channel keypackage` publishes an MLS KeyPackage. `channel create group <id> [label]` or `channel create broadcast <id> [label]` starts a channel. `channel invite <id> <key>` adds a member. The invitee runs `channel sync <id>` to join from the Welcome. `channel send <id> <text>` and `channel read <id>` exchange lines. `channel list` and `channel info <id>` show local channels and members or roles. Admins use `channel remove`, `channel promote`, and `channel demote`. The same verbs work in the desk compose line, and as one-shot commands: `surface channel <connector-url> <my-key> <verb> ...`.
+
+The MLS library `github.com/thomas-vilte/mls-go` is currently unaudited. Passing RFC 9420 vectors is not a substitute for an external audit.
+
+The packages under `pkg/` are internal and pre-release. They are not a public or stable Go library. Public library release waits on v0.5.0.
 
 The second `surface` argument is a local identity file name. The connector identity is the public key derived from that seed. After start, `lookup` of that local name prints this client's public key. `lookup` and `connect` take a peer public key, or a local label bound with `label`. `fingerprint` prints a short hash of a public key. `safety` prints the 60-digit safety number for a peer. `verify` records that safety number locally. `unverify` clears that record. `surface` pins a peer key on first use in `surface-peers/<my-key>/pins.json`. A changed key keeps the old pin until `trust` and clears any stored safety-number verification.
 

@@ -12,6 +12,7 @@
 - S07 MLS shared-channel core (`pkg/mls`) with RFC 9420 suite 1, group and broadcast modes, and official working-group test vectors.
 - Connector Delivery Service routes under `/ds/` that store MLS ciphertext, enforce commit epochs, and gate broadcast uploads. The service stays off unless `SURFACE_CHANNELS` or `--channels` is set.
 - Internal S07 MLS review in `docs/reviews/s07-mls-review.md`.
+- S07 shared MLS group chats and one-way broadcast channels: `surface channel` CLI and desk verbs, Delivery Service client calls, local channel state, end-to-end HTTP tests, and a 250-member load benchmark.
 
 ## [0.4.0] - 2026-12-26
 

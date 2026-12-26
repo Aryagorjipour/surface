@@ -13,4 +13,6 @@ var (
 	ErrRemoved = errors.New("mls member removed")
 	// ErrPlaintext is returned when a blob is not an MLS ciphertext or handshake message.
 	ErrPlaintext = errors.New("mls blob is not ciphertext")
+	// ErrOwnMessage is returned when Receive is given a ciphertext this member sent.
+	ErrOwnMessage = errors.New("mls own message")
 )
