@@ -102,6 +102,11 @@ func run(args []string, lookup func(string) (string, bool), logger *slog.Logger,
 	}
 	h := connector.NewHandlers(store, requests, logger, otel.GetTracerProvider())
 	h.SetBearer(secrets.ConnectorToken)
+	relayCfg, err := connector.LoadRelayIssuer(lookup)
+	if err != nil {
+		return err
+	}
+	h.SetRelay(relayCfg)
 	h.SetCensus(op.Census)
 	h.SetLimits(connector.NewLimits(op.Limits))
 	h.SetLifetime(op.RequestLifetime)

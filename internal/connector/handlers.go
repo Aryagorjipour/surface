@@ -79,6 +79,7 @@ type Handlers struct {
 	authOnce       sync.Once
 	challenges     *challengeBook
 	sessionSecret  []byte
+	relay          *relayIssuer
 }
 
 // NewHandlers returns handlers backed by presence and an optional request log.
@@ -188,6 +189,7 @@ func (h *Handlers) Register(mux *http.ServeMux) {
 	h.routeUser(mux, "POST /requests/{id}/reject", "reject", h.handleReject)
 	h.routeUser(mux, "GET /requests/{id}", "status", h.handleRequestStatus)
 	h.routeUser(mux, "POST /requests/{id}/punch", "punch", h.handlePunch)
+	h.routeUser(mux, "POST /relay/credentials", "relay-credentials", h.handleRelayCredentials)
 	h.routeOperator(mux, "GET /operator/peers", "census-peers", h.handleCensusPeers)
 	h.routeOperator(mux, "GET /operator/pending", "census-pending", h.handleCensusPending)
 	mux.HandleFunc("GET /health", h.handleHealth)

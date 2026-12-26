@@ -4,6 +4,7 @@
 
 ### Added
 
+- Operator-run TURN relay (`cmd/relay`, `internal/relay`) using pion/turn. Credentials are short-lived TURN REST tokens bound to the identity public key. Paid/enterprise entitlement gating, live revoke, and per-identity byte accounting with quota enforcement are included. `POST /relay/credentials` issues those credentials to an authenticated connector session.
 - `pkg/conv` pairwise small groups. A group fans each line out once per remote member over that member's existing 1:1 session, caps membership at 32, and authenticates add, remove, and leave with ed25519. Failed members are reported without blocking delivery to the rest of the group.
 
 ### Changed

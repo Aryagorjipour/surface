@@ -157,6 +157,14 @@ func (s *popServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			_, _ = w.Write([]byte(`[]`))
 		case r.Method == http.MethodDelete && r.URL.Path == "/mailbox/drop":
 			w.WriteHeader(http.StatusOK)
+		case r.Method == http.MethodPost && r.URL.Path == "/relay/credentials":
+			_ = json.NewEncoder(w).Encode(RelayCredentials{
+				Username:   "1:abc",
+				Password:   "pw",
+				TTLSeconds: 60,
+				URLs:       []string{"turn:127.0.0.1:3478"},
+				Realm:      "surface",
+			})
 		default:
 			http.Error(w, "missing", http.StatusNotFound)
 		}
@@ -237,6 +245,57 @@ func TestPOPAuthJoinTokenAndCalls(t *testing.T) {
 	}
 	if err := c.MailboxDelete(ctx, "drop", "mbox"); err != nil {
 		t.Fatal(err)
+	}
+	creds, err := c.RelayCredentials(ctx)
+	if err != nil || creds.Username != "1:abc" || creds.Realm != "surface" {
+		t.Fatalf("relay %+v %v", creds, err)
+	}
+}
+
+func TestRelayCredentialsDomainErrors(t *testing.T) {
+	inner := newPOPServer("")
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/relay/credentials" {
+			token := r.Header.Get("X-Surface-Session")
+			inner.mu.Lock()
+			_, ok := inner.sessions[token]
+			inner.mu.Unlock()
+			if !ok {
+				http.Error(w, "unauthorized", http.StatusUnauthorized)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = w.Write([]byte(`{"error":"relay requires an active paid or enterprise entitlement"}`))
+			return
+		}
+		inner.ServeHTTP(w, r)
+	}))
+	defer srv.Close()
+	c, err := New(Config{BaseURL: srv.URL, Identity: testIdentity(t), HTTPClient: srv.Client()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.RelayCredentials(context.Background()); !errors.Is(err, ErrRelayNotEntitled) {
+		t.Fatalf("not entitled: %v", err)
+	}
+
+	off := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/relay/credentials" {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusServiceUnavailable)
+			_, _ = w.Write([]byte(`{"error":"relay credential issuance is not configured"}`))
+			return
+		}
+		inner.ServeHTTP(w, r)
+	}))
+	defer off.Close()
+	c2, err := New(Config{BaseURL: off.URL, Identity: testIdentity(t), HTTPClient: off.Client()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c2.RelayCredentials(context.Background()); !errors.Is(err, ErrRelayNotConfigured) {
+		t.Fatalf("not configured: %v", err)
 	}
 }
 

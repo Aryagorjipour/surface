@@ -20,6 +20,10 @@ var (
 	ErrRateLimited = errors.New("too many requests")
 	// ErrUnavailable is returned when the connector fails for any other reason.
 	ErrUnavailable = errors.New("unavailable")
+	// ErrRelayNotEntitled is returned when the identity has no active paid or enterprise relay entitlement.
+	ErrRelayNotEntitled = errors.New("relay requires an active paid or enterprise entitlement")
+	// ErrRelayNotConfigured is returned when the connector is not issuing TURN credentials.
+	ErrRelayNotConfigured = errors.New("relay credential issuance is not configured")
 )
 
 func mapStatus(code int) error {

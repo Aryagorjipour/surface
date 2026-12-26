@@ -30,6 +30,7 @@ jobs:
         run: |
           go build -o bin/connector ./cmd/connector
           go build -o bin/surface ./cmd/surface
+          go build -o bin/relay ./cmd/relay
 
   vuln:
     name: Vuln
