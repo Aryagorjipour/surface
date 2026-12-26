@@ -1,6 +1,6 @@
-# What v0.3.0 stores
+# What v0.4.0 stores
 
-This page lists stored data for v0.3.0. Run steps are in [deployments/README.md](deployments/README.md).
+This page lists stored data for v0.4.0. Run steps are in [deployments/README.md](deployments/README.md). v0.4.0 is MIT-licensed.
 
 ## Connector topology
 
@@ -9,8 +9,9 @@ or libSQL. Pending connect requests stay in process memory. ICE signaling
 state, published prekey bundles, and the rate limiter are also
 process-local.
 
-Redis is optional. It provides two things: pending connect requests
-survive a connector restart, and the connector keeps a peer cache.
+Redis is optional. It provides three things: pending connect requests
+survive a connector restart, the connector keeps a peer cache, and
+published prekey bundles survive a restart.
 
 Leave the Redis address empty, or set `SURFACE_REDIS=off`, to disable
 Redis. `SURFACE_REDIS=off` disables Redis even when an address is set.
@@ -21,7 +22,8 @@ requires `SURFACE_REDIS_PASSWORD`.
 
 Chat sessions never traverse the connector. Long-lived connection
 continuity, reconnect, and resume are a client and transport concern
-(`pkg/session` resume).
+(`pkg/session` resume). The packages under `pkg/` are internal and
+pre-release until S11.
 
 ## Peer rows
 
@@ -61,9 +63,19 @@ The TTL is the request lifetime. The default is 10 minutes.
 
 ## Prekey bundles
 
-`PUT /prekeys` and `POST /prekeys` store the caller's X3DH identity key, signing key, signed prekey, signed-prekey signature, unused one-time prekey public keys, and the optional signed ML-KEM-1024 prekey (`pq_prekey_id`, `pq_prekey`, `pq_prekey_sig`). The identity key must match the S01 session. A partial or invalid PQ bundle is rejected. `GET /prekeys/{pubkey}` returns that public bundle and removes at most one unused one-time prekey. Consumed one-time prekey ids stay recorded so a later upload cannot hand the same id out again.
+`PUT /prekeys` and `POST /prekeys` store the caller's X3DH identity key, signing key, signed prekey, signed-prekey signature, unused one-time prekey public keys, and the optional signed ML-KEM-1024 prekey (`pq_prekey_id`, `pq_prekey`, `pq_prekey_sig`). The identity key must match the S01 session. A partial or invalid PQ bundle is rejected. Classic bundles without PQ fields stay accepted. `GET /prekeys/{pubkey}` returns that public bundle and removes at most one unused one-time prekey. Consumed one-time prekey ids stay recorded so a later upload cannot hand the same id out again.
 
-Without Redis, those rows live in connector process memory and a restart drops them. When Redis is on, the connector keeps the same public material under `pkb:`, `pku:`, `pkh:`, and `pkc:` so a restart can still serve published bundles. Private prekey halves stay on the `surface` machine in `surface-prekeys/<my-key>/store.json`.
+An upload may carry at most 100 one-time prekeys. The connector stores at most 200 unused one-time prekeys for one peer. The ML-KEM-1024 encapsulation key is 1568 bytes. Its Ed25519 signature is 64 bytes.
+
+Without Redis, those rows live in connector process memory and a restart drops them. When Redis is on, the connector keeps the same public material under `pkb:`, `pku:`, `pkh:`, and `pkc:` so a restart can still serve published bundles. `pkb:` holds the public bundle JSON, including any PQ fields. Private prekey halves stay on the `surface` machine.
+
+## Local prekey and ratchet store
+
+`surface` writes `surface-prekeys/<my-key>/store.json`. The file mode is 0600. The directory mode is 0700. The connector does not read this file.
+
+The file stores a prekey snapshot and optional offline ratchet sessions. The snapshot holds signed-prekey private halves, unused one-time prekey private halves, consumed one-time prekey ids, and signed ML-KEM-1024 decapsulation keys. Each session entry is the Double Ratchet state for one peer public key: local and remote ratchet keys, root and chain keys, counters, skipped message keys, and associated data.
+
+An S09 `store.json` without PQ fields loads, generates a signed ML-KEM-1024 prekey, and keeps existing sessions. Anyone who can read this file can use those private keys.
 
 ## Process memory
 
@@ -81,13 +93,15 @@ The mailbox stays off unless `SURFACE_MAILBOX` is a positive duration on the con
 
 On the connector, a positive duration creates the SQLite table `mailbox` and mounts the mailbox routes. The columns are `id`, `slot`, `body`, and `expires_at`. A missing or empty duration leaves the mailbox off. The connector then drops the table and mounts nothing. A duration that is set and not positive is refused at startup.
 
-`slot` is the SHA-256 of the recipient public key. `body` is the sealed blob. The table has no column for a peer name or a public key. The blob format version is 2. The blob header still contains a SHA-256 fingerprint of the sender public key and an ephemeral X25519 public key. The sealing key mixes the ephemeral-recipient X25519 secret with the sender-recipient static X25519 secret, so a blob that only claims a sender fingerprint cannot open. The sender name and the line are inside the AES-GCM ciphertext. Version 1 blobs are rejected.
+`slot` is the SHA-256 of the recipient public key. `body` is the sealed blob. The table has no column for a peer name or a public key. The outer blob format version is 2. The blob header still contains a SHA-256 fingerprint of the sender public key and an ephemeral X25519 public key. The sealing key mixes the ephemeral-recipient X25519 secret with the sender-recipient static X25519 secret, so a blob that only claims a sender fingerprint cannot open. The sender name and the line are inside the AES-GCM ciphertext. Version 1 blobs are rejected.
 
-`Leave` stages one line. The line is at most 16384 bytes.
+`Leave` stages one line. The line is at most 16384 bytes. That bound holds a hybrid PQXDH v2 envelope and a hybrid HPKE mailbox blob. The connector stage route accepts a body of at least 32 KiB so those sealed drops fit.
+
+When `start` finds a peer ML-KEM-1024 prekey, `surface` first wraps the session line with nested `crypto/hpke` (`SealMailboxHybrid`) to the peer mailbox X25519 key plus that PQ prekey. The wrapped line uses the prefix `surface-hpke-v1:`. Opening that wrap needs both the mailbox X25519 private key and the ML-KEM-1024 private key. The outer mailbox seal still applies after that wrap. A classic mailbox line has no hybrid wrap.
 
 `expires_at` is the stage time plus the connector duration. A maintenance pass deletes the row once `expires_at` has passed. The default pass interval is 1 second.
 
-A caller proves possession of its mailbox private key during `/auth/verify`. The issued session token binds that verified mailbox key. `PUT /mailbox/{id}` requires that verified key and a matching sender fingerprint. `GET /mailbox/{slot}` and `DELETE /mailbox/{id}` allow only the slot of the verified mailbox key. Knowing another peer's mailbox public key is not enough. Opening the line needs the recipient mailbox private key and the sender public key in that client's mailbox book.
+A caller proves possession of its mailbox private key during `/auth/verify`. The issued session token binds that verified mailbox key. `PUT /mailbox/{id}` requires that verified key and a matching sender fingerprint. `GET /mailbox/{slot}` and `DELETE /mailbox/{id}` allow only the slot of the verified mailbox key. Knowing another peer's mailbox public key is not enough. Opening a classic line needs the recipient mailbox private key and the sender public key in that client's mailbox book. Opening a hybrid line also needs the local ML-KEM-1024 private key.
 
 ## Mailbox files on the surface machine
 
@@ -121,9 +135,13 @@ If the variable is unset or blank, `surface` uses `surface-identity/<my-key>`. A
 
 `surface` keeps `surface-peers/<my-key>/pins.json` in its working directory. The file mode is 0600. The directory mode is 0700. The connector does not read this file.
 
-The file stores pinned peer public keys, local display labels, and optional verified safety numbers with timestamps. Peers are identified by the unpadded base64url public key. Labels stay local to the client.
+The file stores pinned peer public keys, local display labels, redirects, and optional verified safety numbers with timestamps. Peers are identified by the unpadded base64url public key. Labels stay local to the client.
 
-The first time a peer key or local label is seen, `surface` records that public key. A later lookup, connect, accept, or label bind that presents a different identity key does not overwrite the pin. The client prints both fingerprints, clears any verified safety number, and waits for `trust`. `fingerprint` prints a short grouped hash of a public key. `safety` prints the 60-digit safety number.
+The first time a peer key or local label is seen, `surface` records that public key. A later lookup, connect, accept, or label bind that presents a different identity key does not overwrite the pin. The client prints both fingerprints, clears any verified safety number, and waits for `trust`. `fingerprint` prints a short grouped hash of a public key. `safety` prints the 60-digit safety number. `verify` stores that number. `unverify` deletes the stored number.
+
+## Pairwise group frames
+
+A pairwise group fans each line out once per remote member over that member's existing 1:1 session. Membership is capped at 32. Add, remove, and leave frames carry an ed25519 signature. Those frames travel on the live 1:1 path. The connector does not store group membership, group lines, or group control frames. `surface` does not write a group file.
 
 ## Connector token
 
@@ -159,7 +177,9 @@ If `OTEL_STDOUT` is `1`, spans go to stdout and the OTLP exporter is not started
 
 The connector does not store chat plaintext.
 
-`session.Seal` seals each line with AES-GCM. The message key comes from `chainStep`. The frame header is authenticated as GCM additional data. The HKDF labels are `surface-chain-dialer-v2` and `surface-chain-listener-v2`. Handshake, resume, and chat frames carry wire version 2.
+A live chat still uses `session.Seal`. That seals each line with AES-GCM. The message key comes from `chainStep`. The frame header is authenticated as GCM additional data. The HKDF labels are `surface-chain-dialer-v2` and `surface-chain-listener-v2`. Handshake, resume, and chat frames carry wire version 2.
+
+An offline line uses the Double Ratchet after X3DH or hybrid PQXDH. The connector stores only the sealed mailbox blob.
 
 ## ICE signaling
 
@@ -167,8 +187,8 @@ After a request is accepted, each party may `POST /requests/{id}/ice` and `GET /
 
 ## TURN relay
 
-`cmd/relay` is a `pion/turn/v5` server. The connector issues short-lived TURN REST credentials on `POST /relay/credentials` when issuance is configured. Paid policy admits only an active paid or enterprise entitlement. Open policy admits any valid identity. An unentitled caller receives `403` and `surface` continues with ICE host or STUN candidates.
+`cmd/relay` is a `pion/turn/v5` server. The connector issues short-lived TURN REST credentials on `POST /relay/credentials` when issuance is configured. Credentials last 10 minutes. The username is `<unix_expiry>:<pubkey>`. Paid policy admits only an active paid or enterprise entitlement. Open policy admits any valid identity. An unentitled caller receives `403` and `surface` continues with ICE host or STUN candidates.
 
-The relay authenticates allocations and counts relayed payload bytes per identity. It does not store packet content. `surface` seals each ICE frame with a key derived from the request handshake key, so the relayed payload does not contain the request id, a local display name, or chat text. TURN REST usernames still include the identity public key.
+The relay authenticates allocations and counts relayed payload bytes per identity. Default paid quota is 10 GiB. Default enterprise quota is 100 GiB. A quota of 0 or less is unlimited. `SURFACE_RELAY_DEFAULT_QUOTA_BYTES` overrides those defaults when it is positive. The relay does not store packet content. `surface` seals each ICE frame with a key derived from the request handshake key, so the relayed payload does not contain the request id, a local display name, or chat text. TURN REST usernames still include the identity public key. Byte accounting stores counts only.
 
 `--relay` or `SURFACE_RELAY` may name a self-hosted TURN URL. `SURFACE_RELAY_USERNAME` and `SURFACE_RELAY_PASSWORD` supply static credentials for that server.
