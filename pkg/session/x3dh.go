@@ -105,6 +105,14 @@ func (id *Identity) PrivateKey() *ecdh.PrivateKey {
 	return id.priv
 }
 
+// SignPrivateKey is the Ed25519 private key that signs prekeys.
+func (id *Identity) SignPrivateKey() ed25519.PrivateKey {
+	if id == nil || len(id.sign) != ed25519.PrivateKeySize {
+		return nil
+	}
+	return append(ed25519.PrivateKey(nil), id.sign...)
+}
+
 // PreKeyBundle is the published X3DH material for one responder.
 // PQPreKey, when present, is a signed ML-KEM-1024 encapsulation key for PQXDH.
 type PreKeyBundle struct {
