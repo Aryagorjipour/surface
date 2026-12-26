@@ -19,7 +19,7 @@ This path is not for conduct reports. Conduct reports are described in
 
 ## Supported release
 
-v0.4.0 is the supported release. v0.4.0 is MIT-licensed. v0.3.0, v0.2.0, v0.1.1, and v0.1.0 are older tags. Run a matching v0.4.0 connector and v0.4.0 `surface` together.
+v0.5.0 is the supported release. v0.5.0 is licensed under GNU AGPL-3.0. v0.4.0 and earlier are older tags. Run a matching v0.5.0 connector and v0.5.0 `surface` together.
 
 No external third-party cryptographic audit has been performed. Internal reviews are [docs/reviews/s09-crypto-review.md](docs/reviews/s09-crypto-review.md), [docs/reviews/s10-pq-review.md](docs/reviews/s10-pq-review.md), [docs/reviews/s10-pq-measurements.md](docs/reviews/s10-pq-measurements.md), and [docs/reviews/s07-mls-review.md](docs/reviews/s07-mls-review.md). The MLS implementation is unaudited until an external audit is funded.
 
@@ -33,6 +33,8 @@ A flaw report can cover these parts of Surface:
 - session sealing
 - mailbox sealing
 - X3DH, Double Ratchet, and hybrid PQXDH session start
+- MLS shared-channel sealing and the Delivery Service
+- connector-to-connector federation request signing
 - the release binaries and `SHA256SUMS`
 
 ## Out of scope
@@ -51,7 +53,7 @@ The connector speaks cleartext unless `--tls-cert` and `--tls-key` are both set.
 
 Live chats still use the wire-v2 session codec. S09 adds a separate X3DH + Double Ratchet path for asynchronous session start. The connector stores published prekey bundles and pops at most one unused one-time prekey per fetch. `surface` can show a safety number, persist a local verified flag, and clear that flag when a pinned identity key changes. Commands are `safety`, `verify`, `unverify`, and `start`.
 
-The packages under `pkg/` are internal and pre-release. They are not a public or stable Go library. Public library release waits on S11.
+`pkg/session`, `pkg/conv`, `pkg/mls`, and `pkg/connectorclient` are public `v0.x` Go core packages. Those `v0.x` APIs may still evolve before `v1.0`.
 
 ### Header encryption (R4)
 
@@ -100,3 +102,17 @@ S10 adds hybrid post-quantum key agreement. The connector, the connector client,
 - An external cryptographic audit, which is still pending.
 
 Measured bundle sizes and handshake latency are in [docs/reviews/s10-pq-measurements.md](docs/reviews/s10-pq-measurements.md).
+
+## Shared MLS channels (S07)
+
+S07 adds shared MLS group chats and one-way broadcast channels. The MLS core is `pkg/mls` on RFC 9420 suite 1. The library is `github.com/thomas-vilte/mls-go`. The internal review is [docs/reviews/s07-mls-review.md](docs/reviews/s07-mls-review.md). `mls-go` is unaudited. Passing RFC 9420 vectors is not a substitute for an external audit.
+
+The connector Delivery Service stays off unless `--channels` or `SURFACE_CHANNELS` is set. `/ds/` stores MLS KeyPackages, public membership metadata, handshake blobs, and application ciphertext. The connector inspects public MLS headers and public Commit proposals. It does not decrypt application plaintext. Broadcast uploads are gated to designated publishers. 1:1 chat never uses MLS. [DATA.md](DATA.md) lists the stored fields.
+
+## Connector federation (S12)
+
+S12 adds connector-to-connector federation between self-hosted networks. Federation stays off unless `--federation` or `SURFACE_FEDERATION` is set. Each federating connector holds a long-term Ed25519 key and signs `/fed/v1/` requests. The signature covers the version, method, path, timestamp, and body SHA-256. A timestamp outside ±60 seconds is rejected.
+
+`SURFACE_FEDERATION_ALLOW` lists allowed origins and optional `origin=pubkey` pins. `SURFACE_FEDERATION_BLOCK` lists blocked origins. A blocked origin is refused even when it also appears on the allow list. An empty allow list admits any origin that is not blocked.
+
+`surface` treats a remote connector as untrusted for identity. The pubkey in `<pubkey>@<connector-url>` is the identity that is pinned. A lookup whose returned identity key differs is refused. Chat stays end-to-end encrypted on the direct path.

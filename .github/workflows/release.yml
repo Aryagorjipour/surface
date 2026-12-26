@@ -64,4 +64,4 @@ jobs:
                   labels: |
                       org.opencontainers.image.source=https://github.com/Aryagorjipour/surface
                       org.opencontainers.image.description=Surface Connector (rendezvous + signaling)
-                      org.opencontainers.image.licenses=MIT
+                      org.opencontainers.image.licenses=AGPL-3.0-only
