@@ -2,11 +2,11 @@
 
 Surface is terminal chat. Each person runs `surface`. A connector introduces the peers. The connector does not carry the chat.
 
-In v0.4.0, a peer is the unpadded base64url X25519 public key. Display labels stay on the client. The peers try a direct WebSocket, then ICE (`pion/ice/v4`) using authenticated connector signaling. ICE can use host candidates, STUN, or a TURN relay (`pion/turn/v5`, `cmd/relay`). Paid identities receive short-lived TURN credentials from `POST /relay/credentials`. An unentitled identity still connects with ICE direct or STUN. A self-hosted TURN URL can be set with `--relay` or `SURFACE_RELAY`.
+In v0.5.0, a peer is the unpadded base64url X25519 public key. Display labels stay on the client. The peers try a direct WebSocket, then ICE (`pion/ice/v4`) using authenticated connector signaling. ICE can use host candidates, STUN, or a TURN relay (`pion/turn/v5`, `cmd/relay`). Paid identities receive short-lived TURN credentials from `POST /relay/credentials`. An unentitled identity still connects with ICE direct or STUN. A self-hosted TURN URL can be set with `--relay` or `SURFACE_RELAY`.
 
 ## Status
 
-The release is [v0.4.0](https://github.com/Aryagorjipour/surface/releases/tag/v0.4.0), The Turning Key, published on 2026-12-26. v0.4.0 is MIT-licensed.
+The release is [v0.5.0](https://github.com/Aryagorjipour/surface/releases/tag/v0.5.0), The Second Server, published on 2026-12-26. v0.5.0 is licensed under GNU AGPL-3.0. A commercial license option is in [LICENSE-COMMERCIAL.md](LICENSE-COMMERCIAL.md). v0.4.0 and earlier tags remain MIT-licensed.
 
 Two people can chat in a terminal after the connector introduces them. One `surface` can keep several direct chats open. The limit commands are in [CHANGELOG.md](CHANGELOG.md). ICE is the fallback when a direct socket is unreachable. The TURN relay is optional. The mailbox stays off unless `SURFACE_MAILBOX` is a positive duration on the connector and on `surface`.
 
@@ -18,13 +18,13 @@ On `surface`, `channel keypackage` publishes an MLS KeyPackage. `channel create 
 
 The MLS library `github.com/thomas-vilte/mls-go` is currently unaudited. Passing RFC 9420 vectors is not a substitute for an external audit.
 
-The packages under `pkg/` are internal and pre-release. They are not a public or stable Go library. Public library release waits on v0.5.0.
+`pkg/session`, `pkg/conv`, `pkg/mls`, and `pkg/connectorclient` are the first public `v0.x` Go core packages. Those `v0.x` APIs may still evolve before `v1.0`.
 
 The second `surface` argument is a local identity file name. The connector identity is the public key derived from that seed. After start, `lookup` of that local name prints this client's public key. `lookup` and `connect` take a peer public key, a local label bound with `label`, or a remote address `<pubkey>@<connector-url>`. `fingerprint` prints a short hash of a public key. `safety` prints the 60-digit safety number for a peer. `verify` records that safety number locally. `unverify` clears that record. `surface` pins a peer key on first use in `surface-peers/<my-key>/pins.json`. A changed key keeps the old pin until `trust` and clears any stored safety-number verification.
 
 Each caller proves possession of its identity key on `POST /auth/challenge` and `POST /auth/verify`, then sends a short-lived session token in `X-Surface-Session`. The connector may also require an optional network-join token in `SURFACE_CONNECTOR_TOKEN`. When that token is unset, the connector runs as an open public network and still requires the session token. This repository does not publish a connector address. You get the URL, and the join token when one is set, from the operator.
 
-Run a matching v0.4.0 connector and v0.4.0 `surface` together. Offline hybrid start needs published ML-KEM-1024 prekeys.
+Run a matching v0.5.0 connector and v0.5.0 `surface` together. Offline hybrid start needs published ML-KEM-1024 prekeys.
 
 The connector speaks cleartext unless `--tls-cert` and `--tls-key` are both set. A non-loopback listen, including `0.0.0.0`, without those flags is refused unless `--insecure` or `SURFACE_INSECURE` is set. Loopback listens stay available for local dev. A direct socket uses `ws` unless you set `--direct-cert` and `--direct-key`. With both set, the socket uses `wss`. The same non-loopback rule applies to that listen address. Do not put a cleartext connector on a public address. The network can read peer addresses, peer keys, and the connector token.
 
@@ -40,11 +40,11 @@ The dev stack, stage, and production steps are in [deployments/README.md](deploy
 
 ## Use a connector
 
-The operator gives you the connector URL, and the join token when one is set. Run a v0.4.0 release binary. The steps are in [deployments/README.md](deployments/README.md).
+The operator gives you the connector URL, and the join token when one is set. Run a v0.5.0 release binary. The steps are in [deployments/README.md](deployments/README.md).
 
 ```sh
 export SURFACE_CONNECTOR_TOKEN=<token>
-./surface_v0.4.0_linux_amd64 <connector-url> <my-key> <listen-addr>
+./surface_v0.5.0_linux_amd64 <connector-url> <my-key> <listen-addr>
 ```
 
 Omit `SURFACE_CONNECTOR_TOKEN` when the operator left the join token unset. `<my-key>` is the local identity file name. It is one path segment. It is not the connector peer key.
@@ -55,20 +55,20 @@ The listen address is the address the other peer dials. The default is `127.0.0.
 
 ## Publish a release
 
-The latest release is [v0.4.0](https://github.com/Aryagorjipour/surface/releases/tag/v0.4.0).
+The latest release is [v0.5.0](https://github.com/Aryagorjipour/surface/releases/tag/v0.5.0).
 
 Push a tag that matches `vMAJOR.MINOR.PATCH`.
 The tag has no leading zeros and no pre-release suffix.
 The release workflow then builds `connector` and `surface`, writes `SHA256SUMS`, attests SLSA provenance, and uploads the GitHub release.
 A second run for the same tag replaces the uploaded files.
 The workflow pushes `ghcr.io/aryagorjipour/surface-connector` with the git tag and with `latest`.
-For this release the image is `ghcr.io/aryagorjipour/surface-connector:v0.4.0`.
+For this release the image is `ghcr.io/aryagorjipour/surface-connector:v0.5.0`.
 This workflow does not sign the connector container image.
 This workflow does not publish a `relay` binary. Build `cmd/relay` from source when you run a TURN relay.
 
 The binaries cover `linux_amd64`, `linux_arm64`, `darwin_amd64`, `darwin_arm64`, and `windows_amd64`.
 Windows file names end in `.exe`.
-A file name looks like `surface_v0.4.0_linux_amd64`.
+A file name looks like `surface_v0.5.0_linux_amd64`.
 
 ## Verify a release
 
@@ -77,7 +77,7 @@ In the directory that contains both files, check the digest and the signed prove
 
 ```sh
 sha256sum -c SHA256SUMS
-gh attestation verify surface_v0.4.0_linux_amd64 --repo Aryagorjipour/surface
+gh attestation verify surface_v0.5.0_linux_amd64 --repo Aryagorjipour/surface
 ```
 
 `sha256sum -c` compares the file with `SHA256SUMS`.
@@ -89,12 +89,12 @@ Their check is separate from the attestation.
 
 ## License
 
-Surface on `main` is licensed under the GNU Affero General Public License v3.0. See [LICENSE](LICENSE) and [NOTICE](NOTICE). A commercial license is available for uses that AGPL-3.0 does not allow; see [LICENSE-COMMERCIAL.md](LICENSE-COMMERCIAL.md). The already-published v0.4.0 release remains MIT-licensed at that tag.
+v0.5.0 is licensed under the GNU Affero General Public License v3.0. See [LICENSE](LICENSE) and [NOTICE](NOTICE). A commercial license option is available; see [LICENSE-COMMERCIAL.md](LICENSE-COMMERCIAL.md). v0.4.0 and earlier tags remain MIT-licensed.
 
 ## Other pages
 
 - [Run a connector](deployments/README.md)
-- [What v0.4.0 stores](DATA.md)
+- [What v0.5.0 stores](DATA.md)
 - [Changelog](CHANGELOG.md)
 - [Contributing](CONTRIBUTING.md)
 - [Code of conduct](CODE_OF_CONDUCT.md)

@@ -251,11 +251,55 @@ A client can also set `--relay` or `SURFACE_RELAY` to a self-hosted
 TURN URL, with `SURFACE_RELAY_USERNAME` and `SURFACE_RELAY_PASSWORD`
 when that server uses static credentials.
 
+## Shared channels
+
+Shared MLS group chats and one-way broadcast channels stay off unless
+the connector is started with `--channels` or `SURFACE_CHANNELS`. True
+values are `1`, `true`, `t`, and `on`, in any letter case. `0`,
+`false`, `f`, `off`, and a blank value stay off. Any other value is
+refused at startup.
+
+The default channel policy is paid-only. `SURFACE_CHANNELS_POLICY=open`
+admits any valid identity. `SURFACE_CHANNELS_ENTITLEMENTS_FILE` loads
+paid or enterprise grants. Paid policy needs an entitlements file. Open
+policy does not.
+
+The just recipes do not forward `SURFACE_CHANNELS`,
+`SURFACE_CHANNELS_POLICY`, or `SURFACE_CHANNELS_ENTITLEMENTS_FILE`.
+The Delivery Service stays off unless the connector process receives
+those variables another way. [DATA.md](../DATA.md) lists the stored
+fields.
+
+## Federation
+
+Federation between self-hosted connectors stays off unless the
+connector is started with `--federation` or `SURFACE_FEDERATION`. True
+values match the channel flag. Each federating connector needs
+`--federation-origin` or `SURFACE_FEDERATION_ORIGIN`. The origin is an
+`http` or `https` URL with no path.
+
+The connector keeps a long-term Ed25519 key. The key comes from
+`SURFACE_FEDERATION_KEY`, `SURFACE_FEDERATION_KEY_FILE`, or an
+auto-generated `federation.key` in the data directory. The file mode is
+0600. `SURFACE_FEDERATION_ALLOW` lists allowed origins, optionally
+pinned as `origin=pubkey`. `SURFACE_FEDERATION_BLOCK` lists blocked
+origins. Connector-to-connector calls use signed `/fed/v1/` headers.
+
+A client looks up and connects to a remote peer as
+`<pubkey>@<connector-url>`. `SURFACE_REFUSE_UNKNOWN_NETWORKS=1` or
+`--refuse-unknown-networks` rejects incoming requests from origins that
+are not in `SURFACE_ALLOWED_NETWORKS`. `--allowed-networks` sets the
+same list.
+
+The just recipes do not forward the federation variables. Federation
+stays off unless the connector process receives those variables another
+way. [DATA.md](../DATA.md) lists the stored fields.
+
 ## Point surface at a connector
 
 Use this when an operator gave you a connector URL, and a join token when one is set.
 
-Download the v0.4.0 `surface` binary for your machine. Check it with
+Download the v0.5.0 `surface` binary for your machine. Check it with
 [Verify a release](../README.md#verify-a-release).
 
 Do not use `just surface` for that connector. `just surface` is a dev
@@ -264,7 +308,7 @@ and defaults the token to `dev`.
 
 ```sh
 export SURFACE_CONNECTOR_TOKEN=<token from the operator>
-./surface_v0.4.0_linux_amd64 <connector-url> <my-key> <listen-addr>
+./surface_v0.5.0_linux_amd64 <connector-url> <my-key> <listen-addr>
 ```
 
 Use the file name you downloaded. Windows names end in `.exe`.
@@ -298,8 +342,10 @@ this file in the same change when any of these change:
   credential
 - Which environment may use the dev token, or how Redis is enabled
   with `SURFACE_REDIS` and `SURFACE_REDIS_ADDR`
-- Punch or relay settings a person must set in order to run,
-  including `cmd/relay` and connector TURN credential issuance
+- Punch, relay, shared-channel, or federation settings a person must
+  set in order to run, including `cmd/relay`, connector TURN credential
+  issuance, `--channels` / `SURFACE_CHANNELS`, and `--federation` /
+  `SURFACE_FEDERATION`
 - The set of just recipes, their names, or their arguments
 
 A change that does none of those leaves this file and the justfile
