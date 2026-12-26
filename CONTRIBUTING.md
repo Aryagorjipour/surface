@@ -13,7 +13,14 @@ the program builds (`cmd/connector`, `cmd/surface`, and `cmd/relay`), the
 reproducible release build, govulncheck, and lint.
 
 The packages under `pkg/` are internal and pre-release. They are not a
-public or stable Go library. Public library release waits on S11.
+public or stable Go library. Public library release waits on v0.5.0.
+
+## Contributor License Agreement
+
+Outside contributors must sign [CLA.md](CLA.md) on their first pull
+request. The check is enforced by
+[.github/workflows/cla.yml](.github/workflows/cla.yml). The CLA lets the
+project offer Surface under both AGPL-3.0 and commercial licenses.
 
 ## Local checks
 

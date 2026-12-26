@@ -2,6 +2,14 @@
 
 ## [Unreleased]
 
+### Changed
+
+- `LICENSE` switched forward to GNU AGPL-3.0. Releases `v0.1.0` through `v0.4.0` remain MIT-licensed at their git tags.
+
+### Added
+
+- `NOTICE`, `LICENSE-COMMERCIAL.md`, `CLA.md`, and `.github/workflows/cla.yml`.
+
 ## [0.4.0] - 2026-12-26
 
 **The Turning Key**
