@@ -96,18 +96,29 @@ func (c *Client) PublishPreKeyBundle(ctx context.Context, bundle session.PreKeyB
 // FetchPreKeyBundle returns targetPubKey's published bundle and pops at most one unused one-time prekey.
 // The returned IdentityKey must match targetPubKey.
 func (c *Client) FetchPreKeyBundle(ctx context.Context, targetPubKey string) (session.PreKeyBundle, error) {
-	if c == nil || !session.ValidPublic(targetPubKey) {
+	if c == nil || targetPubKey == "" {
+		return session.PreKeyBundle{}, ErrInvalid
+	}
+	path := "/prekeys/" + url.PathEscape(targetPubKey)
+	want := targetPubKey
+	if remote, err := ParseRemoteAddr(targetPubKey); err == nil {
+		path = "/remote/prekeys?peer=" + url.QueryEscape(remote.Address())
+		want = remote.PubKey
+	} else if !session.ValidPublic(targetPubKey) {
 		return session.PreKeyBundle{}, ErrInvalid
 	}
 	var got preKeyBundleJSON
-	if err := c.doJSON(ctx, http.MethodGet, "/prekeys/"+url.PathEscape(targetPubKey), nil, true, &got); err != nil {
+	if err := c.doJSON(ctx, http.MethodGet, path, nil, true, &got); err != nil {
 		return session.PreKeyBundle{}, err
 	}
 	bundle, err := decodeFetchedBundle(got)
 	if err != nil {
 		return session.PreKeyBundle{}, err
 	}
-	if sessionPublicText(bundle.IdentityKey) != targetPubKey {
+	if sessionPublicText(bundle.IdentityKey) != want {
+		if want != targetPubKey {
+			return session.PreKeyBundle{}, ErrIdentityMismatch
+		}
 		return session.PreKeyBundle{}, ErrForbidden
 	}
 	if err := session.VerifyBundle(bundle); err != nil {

@@ -279,7 +279,7 @@ func (c *Client) doRetry(ctx context.Context, method, path string, body []byte, 
 		}
 		return c.doRetry(ctx, method, path, body, auth, mailboxKey, false)
 	}
-	if err := mapStatus(resp.StatusCode); err != nil {
+	if err := mapStatusBody(resp.StatusCode, raw); err != nil {
 		return raw, err
 	}
 	return raw, nil

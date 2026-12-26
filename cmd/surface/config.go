@@ -11,26 +11,29 @@ import (
 	"time"
 
 	"github.com/Aryagorjipour/surface/internal/shared"
+	"github.com/Aryagorjipour/surface/pkg/connectorclient"
 )
 
 var errHelp = errors.New("help")
 
 type surfaceConfig struct {
-	heartbeat time.Duration
-	resume    time.Duration
-	pending   time.Duration
-	relay     string
-	punch     string
-	stun      string
-	relayUser string
-	relayPass string
-	maxChats  int
-	maxNamed  bool
-	mailbox   time.Duration
-	direct    shared.CertPair
-	directCA  string
-	insecure  bool
-	rest      []string
+	heartbeat       time.Duration
+	resume          time.Duration
+	pending         time.Duration
+	relay           string
+	punch           string
+	stun            string
+	relayUser       string
+	relayPass       string
+	maxChats        int
+	maxNamed        bool
+	mailbox         time.Duration
+	direct          shared.CertPair
+	directCA        string
+	insecure        bool
+	refuseUnknown   bool
+	allowedNetworks map[string]struct{}
+	rest            []string
 }
 
 func surfaceHelp() string {
@@ -60,6 +63,10 @@ func surfaceHelp() string {
         direct tls root (default the system pool)
   --insecure
         allow a non-loopback listen without TLS (default off)
+  --refuse-unknown-networks
+        refuse federated requests from unknown networks (default off)
+  --allowed-networks list
+        comma-separated federation origins that may send requests
   --config path
         config file (default unset)
   --help
@@ -68,18 +75,20 @@ func surfaceHelp() string {
 }
 
 var surfaceFileKeys = map[string]struct{}{
-	"SURFACE_HEARTBEAT_INTERVAL": {},
-	"SURFACE_RESUME_WINDOW":      {},
-	"SURFACE_PENDING_POLL":       {},
-	"SURFACE_MAILBOX":            {},
-	"SURFACE_RELAY":              {},
-	"SURFACE_PUNCH":              {},
-	"SURFACE_STUN":               {},
-	"SURFACE_MAX_CHATS":          {},
-	"SURFACE_CONFIG":             {},
-	"SURFACE_DIRECT_CERT":        {},
-	"SURFACE_DIRECT_KEY":         {},
-	"SURFACE_DIRECT_CA":          {},
+	"SURFACE_HEARTBEAT_INTERVAL":      {},
+	"SURFACE_RESUME_WINDOW":           {},
+	"SURFACE_PENDING_POLL":            {},
+	"SURFACE_MAILBOX":                 {},
+	"SURFACE_RELAY":                   {},
+	"SURFACE_PUNCH":                   {},
+	"SURFACE_STUN":                    {},
+	"SURFACE_MAX_CHATS":               {},
+	"SURFACE_CONFIG":                  {},
+	"SURFACE_DIRECT_CERT":             {},
+	"SURFACE_DIRECT_KEY":              {},
+	"SURFACE_DIRECT_CA":               {},
+	"SURFACE_REFUSE_UNKNOWN_NETWORKS": {},
+	"SURFACE_ALLOWED_NETWORKS":        {},
 }
 
 var surfaceSecretNames = map[string]struct{}{
@@ -129,6 +138,8 @@ func parseSurface(args []string, lookup func(string) (string, bool)) (surfaceCon
 	directKey := fs.String("direct-key", "", "direct tls private key")
 	directCA := fs.String("direct-ca", "", "direct tls root")
 	insecureFlag := fs.Bool("insecure", false, "allow cleartext on a non-loopback listen")
+	refuseFlag := fs.Bool("refuse-unknown-networks", false, "refuse unknown federation networks")
+	allowedFlag := fs.String("allowed-networks", "", "allowed federation origins")
 	configPath := fs.String("config", "", "config file")
 	if err := fs.Parse(args); err != nil {
 		return surfaceConfig{}, err
@@ -224,23 +235,78 @@ func parseSurface(args []string, lookup func(string) (string, bool)) (surfaceCon
 	if err != nil {
 		return surfaceConfig{}, err
 	}
+	refuseUnknown, err := resolveRefuseUnknown(set["refuse-unknown-networks"], *refuseFlag, lookup, file)
+	if err != nil {
+		return surfaceConfig{}, err
+	}
+	allowedRaw, _ := pickSurface(set["allowed-networks"], *allowedFlag, lookup, file, "SURFACE_ALLOWED_NETWORKS")
+	allowed, err := parseAllowedNetworks(allowedRaw)
+	if err != nil {
+		return surfaceConfig{}, err
+	}
 	return surfaceConfig{
-		heartbeat: hb,
-		resume:    window,
-		pending:   poll,
-		relay:     relay,
-		punch:     punch,
-		stun:      stun,
-		relayUser: relayUser,
-		relayPass: relayPass,
-		maxChats:  maxChats,
-		maxNamed:  maxNamed,
-		mailbox:   mailboxTTL,
-		direct:    pair,
-		directCA:  caPath,
-		insecure:  insecure,
-		rest:      fs.Args(),
+		heartbeat:       hb,
+		resume:          window,
+		pending:         poll,
+		relay:           relay,
+		punch:           punch,
+		stun:            stun,
+		relayUser:       relayUser,
+		relayPass:       relayPass,
+		maxChats:        maxChats,
+		maxNamed:        maxNamed,
+		mailbox:         mailboxTTL,
+		direct:          pair,
+		directCA:        caPath,
+		insecure:        insecure,
+		refuseUnknown:   refuseUnknown,
+		allowedNetworks: allowed,
+		rest:            fs.Args(),
 	}, nil
+}
+
+func resolveRefuseUnknown(flagSet, flagVal bool, lookup func(string) (string, bool), file map[string]string) (bool, error) {
+	if flagSet {
+		return flagVal, nil
+	}
+	if raw, ok := lookup("SURFACE_REFUSE_UNKNOWN_NETWORKS"); ok {
+		return parseSurfaceBool("SURFACE_REFUSE_UNKNOWN_NETWORKS", raw)
+	}
+	if raw, ok := file["SURFACE_REFUSE_UNKNOWN_NETWORKS"]; ok {
+		return parseSurfaceBool("SURFACE_REFUSE_UNKNOWN_NETWORKS", raw)
+	}
+	return false, nil
+}
+
+func parseSurfaceBool(name, raw string) (bool, error) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "", "0", "false", "f", "off":
+		return false, nil
+	case "1", "true", "t", "on":
+		return true, nil
+	default:
+		return false, fmt.Errorf("%s is not a boolean", name)
+	}
+}
+
+func parseAllowedNetworks(raw string) (map[string]struct{}, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return map[string]struct{}{}, nil
+	}
+	out := map[string]struct{}{}
+	for _, part := range strings.Split(raw, ",") {
+		part = strings.TrimSpace(part)
+		if part == "" {
+			continue
+		}
+		origin, err := connectorclient.NormalizeOrigin(part)
+		if err != nil {
+			return nil, fmt.Errorf("SURFACE_ALLOWED_NETWORKS")
+		}
+		out[origin] = struct{}{}
+	}
+	return out, nil
 }
 
 func resolveSurfaceInsecure(flagSet, flagVal bool, lookup func(string) (string, bool)) (bool, error) {

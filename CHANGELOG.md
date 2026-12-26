@@ -13,6 +13,7 @@
 - Connector Delivery Service routes under `/ds/` that store MLS ciphertext, enforce commit epochs, and gate broadcast uploads. The service stays off unless `SURFACE_CHANNELS` or `--channels` is set.
 - Internal S07 MLS review in `docs/reviews/s07-mls-review.md`.
 - S07 shared MLS group chats and one-way broadcast channels: `surface channel` CLI and desk verbs, Delivery Service client calls, local channel state, end-to-end HTTP tests, and a 250-member load benchmark.
+- S12 connector-to-connector federation. A remote peer is addressed as `<pubkey>@<connector-url>`. Federating connectors exchange signed `/fed/v1/` lookups, connect requests, accept status, and ICE signaling. Federation stays off unless `--federation` or `SURFACE_FEDERATION=1` is set.
 
 ## [0.4.0] - 2026-12-26
 

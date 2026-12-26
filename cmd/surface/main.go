@@ -72,51 +72,53 @@ type app struct {
 	directSecure  bool
 	directRoots   *x509.CertPool
 
-	mu            sync.Mutex
-	presence      string
-	fromKey       map[string]savedCaller
-	handIDs       map[string]handshakeBind
-	gate          *Gate
-	registry      *Registry
-	node          *conv.Node
-	attemptBudget time.Duration
-	dialTimeout   time.Duration
-	acceptPoll    time.Duration
-	maxChats      int
-	maxNamed      bool
-	limitsRoot    string
-	savedPresent  bool
-	savedLimit    int
-	savedVersion  int
-	auditRows     []auditEntry
-	auditShow     int
-	limitWarn     string
-	limitLevel    toastLevel
-	limitToast    string
-	limitToasts   []string
-	punchAddr     string
-	relayAddr     string
-	stunURL       string
-	relayUser     string
-	relayPass     string
-	relayOnly     bool
-	out           io.Writer
-	deskCh        chan tea.Msg
-	box           *mailboxclient.Box
-	client        *connectorclient.Client
-	clientBase    string
-	labels        map[string]string
-	sessionToken  string
-	pinsRoot      string
-	channelsRoot  string
-	pinsLoaded    bool
-	pinnedKeys    map[string]struct{}
-	pinRedirects  map[string]string
-	pendingPins   map[string]pendingPin
-	verifiedPins  map[string]verifiedPin
-	seenInvites   map[string]bool
-	heldInvites   map[string]savedCaller
-	warnedInvite  map[string]bool
+	mu              sync.Mutex
+	presence        string
+	fromKey         map[string]savedCaller
+	handIDs         map[string]handshakeBind
+	gate            *Gate
+	registry        *Registry
+	node            *conv.Node
+	attemptBudget   time.Duration
+	dialTimeout     time.Duration
+	acceptPoll      time.Duration
+	maxChats        int
+	maxNamed        bool
+	limitsRoot      string
+	savedPresent    bool
+	savedLimit      int
+	savedVersion    int
+	auditRows       []auditEntry
+	auditShow       int
+	limitWarn       string
+	limitLevel      toastLevel
+	limitToast      string
+	limitToasts     []string
+	punchAddr       string
+	relayAddr       string
+	stunURL         string
+	relayUser       string
+	relayPass       string
+	relayOnly       bool
+	out             io.Writer
+	deskCh          chan tea.Msg
+	box             *mailboxclient.Box
+	client          *connectorclient.Client
+	clientBase      string
+	labels          map[string]string
+	sessionToken    string
+	pinsRoot        string
+	channelsRoot    string
+	pinsLoaded      bool
+	pinnedKeys      map[string]struct{}
+	pinRedirects    map[string]string
+	pendingPins     map[string]pendingPin
+	verifiedPins    map[string]verifiedPin
+	seenInvites     map[string]bool
+	heldInvites     map[string]savedCaller
+	warnedInvite    map[string]bool
+	refuseUnknown   bool
+	allowedNetworks map[string]struct{}
 }
 
 func main() {
@@ -186,32 +188,34 @@ func run(args []string, lookup func(string) (string, bool), logger *slog.Logger,
 		}()
 	}
 	a := &app{
-		base:         strings.TrimRight(cfg.rest[0], "/"),
-		myKey:        cfg.rest[1],
-		listenAddr:   listenAddr,
-		token:        token,
-		heartbeat:    cfg.heartbeat,
-		resumeWindow: cfg.resume,
-		pendingPoll:  cfg.pending,
-		logger:       logger,
-		ctx:          ctx,
-		cancel:       cancel,
-		presence:     "available",
-		identity:     identity,
-		sessionID:    sessionID,
-		offline:      map[string]*offlineSession{},
-		allowClassic: allowClassic,
-		direct:       cfg.direct,
-		directSecure: cfg.direct.Cert != "",
-		directRoots:  roots,
-		fromKey:      map[string]savedCaller{},
-		punchAddr:    cfg.punch,
-		relayAddr:    cfg.relay,
-		stunURL:      cfg.stun,
-		relayUser:    cfg.relayUser,
-		relayPass:    cfg.relayPass,
-		maxChats:     cfg.maxChats,
-		maxNamed:     cfg.maxNamed,
+		base:            strings.TrimRight(cfg.rest[0], "/"),
+		myKey:           cfg.rest[1],
+		listenAddr:      listenAddr,
+		token:           token,
+		heartbeat:       cfg.heartbeat,
+		resumeWindow:    cfg.resume,
+		pendingPoll:     cfg.pending,
+		logger:          logger,
+		ctx:             ctx,
+		cancel:          cancel,
+		presence:        "available",
+		identity:        identity,
+		sessionID:       sessionID,
+		offline:         map[string]*offlineSession{},
+		allowClassic:    allowClassic,
+		direct:          cfg.direct,
+		directSecure:    cfg.direct.Cert != "",
+		directRoots:     roots,
+		fromKey:         map[string]savedCaller{},
+		punchAddr:       cfg.punch,
+		relayAddr:       cfg.relay,
+		stunURL:         cfg.stun,
+		relayUser:       cfg.relayUser,
+		relayPass:       cfg.relayPass,
+		maxChats:        cfg.maxChats,
+		maxNamed:        cfg.maxNamed,
+		refuseUnknown:   cfg.refuseUnknown,
+		allowedNetworks: cfg.allowedNetworks,
 	}
 	a.initRegistry()
 	a.loadSavedLimit()
@@ -747,19 +751,55 @@ func (a *app) heartbeatLoop() {
 
 func (a *app) lookup(ref string) (*peer, error) {
 	key := a.resolvePeer(ref)
+	lookupKey := key
+	remote, remoteErr := connectorclient.ParseRemoteAddr(ref)
+	if remoteErr == nil {
+		lookupKey = remote.Address()
+		key = remote.PubKey
+	}
 	c, err := a.connector()
 	if err != nil {
 		return nil, err
 	}
-	got, err := c.Lookup(a.requestCtx(), key)
+	got, err := c.Lookup(a.requestCtx(), lookupKey)
 	if err != nil {
+		if errors.Is(err, connectorclient.ErrIdentityMismatch) {
+			a.warnLoud(remoteIdentityWarning(ref, key, ""))
+		}
 		return nil, mapClientErr(err)
 	}
 	p := peerFromClient(got)
-	if err := a.checkPeerPin(ref, presentedKey(p)); err != nil {
+	if remoteErr == nil && presentedKey(p) != remote.PubKey {
+		a.warnLoud(remoteIdentityWarning(ref, remote.PubKey, presentedKey(p)))
+		return nil, connectorclient.ErrIdentityMismatch
+	}
+	pin := ref
+	if remoteErr == nil {
+		pin = remote.PubKey
+	}
+	if err := a.checkPeerPin(pin, presentedKey(p)); err != nil {
 		return nil, err
 	}
 	return p, nil
+}
+
+func remoteIdentityWarning(ref, want, got string) string {
+	wantPrint, err := fingerprintOf(want)
+	if err != nil {
+		wantPrint = want
+	}
+	gotPrint, err := fingerprintOf(got)
+	if err != nil {
+		gotPrint = got
+	}
+	return strings.Join([]string{
+		"WARNING: remote connector returned a different identity key for " + ref,
+		"address fingerprint:",
+		wantPrint,
+		"presented fingerprint:",
+		gotPrint,
+		"the lookup was refused",
+	}, "\n")
 }
 
 func (a *app) pollPending() {
@@ -788,14 +828,19 @@ func (a *app) pollPending() {
 				continue
 			}
 			for _, r := range reqs {
-				a.considerInvite(r.RequestID, r.FromKey, r.FromIdentity)
+				a.considerInvite(r.RequestID, r.FromKey, r.FromIdentity, r.FromOrigin)
 			}
 		}
 	}
 }
 
-func (a *app) considerInvite(id, from, ident string) {
+func (a *app) considerInvite(id, from, ident, origin string) {
 	if a == nil || id == "" {
+		return
+	}
+	if origin != "" && a.refuseUnknownNetwork(origin) {
+		_ = a.postAction(id, "reject")
+		a.println("refused request from unknown network", origin)
 		return
 	}
 	a.mu.Lock()
@@ -925,7 +970,9 @@ func (a *app) doConnect(ref string) error {
 		return fmt.Errorf("target state %s", p.State)
 	}
 	target := a.resolvePeer(ref)
-	if p.Key != "" {
+	if remote, err := connectorclient.ParseRemoteAddr(ref); err == nil {
+		target = remote.Address()
+	} else if p.Key != "" {
 		target = p.Key
 	}
 
@@ -968,7 +1015,13 @@ func (a *app) doConnect(ref string) error {
 			}
 			a.saveHandshakeIDs(cr.RequestID, session.PublicText(a.identity.PublicKey()), status.ToIdentity)
 			a.say("accepted — dialing", p.Address)
-			return a.attempt(true, p.Address, cr.RequestID, a.peerKey(), target, key)
+			peerKey := target
+			if remote, err := connectorclient.ParseRemoteAddr(target); err == nil {
+				peerKey = remote.PubKey
+			} else if p.Key != "" {
+				peerKey = p.Key
+			}
+			return a.attempt(true, p.Address, cr.RequestID, a.peerKey(), peerKey, key)
 		}
 		if status.Status == "rejected" {
 			return fmt.Errorf("rejected")

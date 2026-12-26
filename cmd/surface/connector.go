@@ -57,6 +57,15 @@ func mapClientErr(err error) error {
 	if errors.Is(err, connectorclient.ErrNotFound) {
 		return fmt.Errorf("not found")
 	}
+	if errors.Is(err, connectorclient.ErrFederationDisabled) {
+		return connectorclient.ErrFederationDisabled
+	}
+	if errors.Is(err, connectorclient.ErrFederationVersion) {
+		return connectorclient.ErrFederationVersion
+	}
+	if errors.Is(err, connectorclient.ErrIdentityMismatch) {
+		return connectorclient.ErrIdentityMismatch
+	}
 	return err
 }
 
