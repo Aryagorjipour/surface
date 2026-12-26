@@ -30,6 +30,7 @@ type Operator struct {
 	Punch           string
 	PunchSet        bool
 	Mailbox         time.Duration
+	Channels        bool
 	Census          bool
 	Ready           bool
 	Insecure        bool
@@ -66,6 +67,8 @@ func ConnectorHelp() string {
         punch listen address (default 127.0.0.1:8081)
   --mailbox duration
         mailbox TTL (default unset)
+  --channels
+        shared-channel delivery service (default off)
   --census
         operator peer and pending counts (default off)
   --tls-cert path
@@ -84,26 +87,29 @@ func ConnectorHelp() string {
 }
 
 var connectorFileKeys = map[string]struct{}{
-	"SURFACE_LISTEN_ADDR":          {},
-	"SURFACE_REQUEST_LIFETIME":     {},
-	"SURFACE_HEARTBEAT_INTERVAL":   {},
-	"SURFACE_MAINTENANCE_INTERVAL": {},
-	"SURFACE_SOURCE_ALLOWANCE":     {},
-	"SURFACE_KEY_ALLOWANCE":        {},
-	"SURFACE_MAX_KEY_CHARS":        {},
-	"SURFACE_MAX_ADDRESS_CHARS":    {},
-	"SURFACE_MAX_ID_CHARS":         {},
-	"SURFACE_MAX_BODY_BYTES":       {},
-	"SURFACE_CACHE_ADDR":           {},
-	"SURFACE_REDIS":                {},
-	"OTEL_EXPORTER_OTLP_ENDPOINT":  {},
-	"SURFACE_PUNCH_ADDR":           {},
-	"SURFACE_MAILBOX":              {},
-	"SURFACE_CENSUS":               {},
-	"SURFACE_CONFIG":               {},
-	"SURFACE_TLS_CERT":             {},
-	"SURFACE_TLS_KEY":              {},
-	"SURFACE_INSECURE":             {},
+	"SURFACE_LISTEN_ADDR":                {},
+	"SURFACE_REQUEST_LIFETIME":           {},
+	"SURFACE_HEARTBEAT_INTERVAL":         {},
+	"SURFACE_MAINTENANCE_INTERVAL":       {},
+	"SURFACE_SOURCE_ALLOWANCE":           {},
+	"SURFACE_KEY_ALLOWANCE":              {},
+	"SURFACE_MAX_KEY_CHARS":              {},
+	"SURFACE_MAX_ADDRESS_CHARS":          {},
+	"SURFACE_MAX_ID_CHARS":               {},
+	"SURFACE_MAX_BODY_BYTES":             {},
+	"SURFACE_CACHE_ADDR":                 {},
+	"SURFACE_REDIS":                      {},
+	"OTEL_EXPORTER_OTLP_ENDPOINT":        {},
+	"SURFACE_PUNCH_ADDR":                 {},
+	"SURFACE_MAILBOX":                    {},
+	"SURFACE_CHANNELS":                   {},
+	"SURFACE_CHANNELS_POLICY":            {},
+	"SURFACE_CHANNELS_ENTITLEMENTS_FILE": {},
+	"SURFACE_CENSUS":                     {},
+	"SURFACE_CONFIG":                     {},
+	"SURFACE_TLS_CERT":                   {},
+	"SURFACE_TLS_KEY":                    {},
+	"SURFACE_INSECURE":                   {},
 }
 
 var secretFileNames = map[string]struct{}{
@@ -155,6 +161,7 @@ func ParseOperator(args []string, lookup func(string) (string, bool)) (Operator,
 	trace := fs.String("trace-endpoint", "", "trace endpoint")
 	punch := fs.String("punch", "127.0.0.1:8081", "punch listen address")
 	mailboxFlag := fs.String("mailbox", "", "mailbox TTL")
+	channelsFlag := fs.Bool("channels", false, "shared-channel delivery service")
 	censusFlag := fs.Bool("census", false, "operator census")
 	tlsCert := fs.String("tls-cert", "", "tls certificate")
 	tlsKey := fs.String("tls-key", "", "tls private key")
@@ -236,6 +243,10 @@ func ParseOperator(args []string, lookup func(string) (string, bool)) (Operator,
 	if err != nil {
 		return Operator{}, err
 	}
+	channelsOn, err := resolveChannels(set["channels"], *channelsFlag, lookup, file)
+	if err != nil {
+		return Operator{}, err
+	}
 	certPath, _ := pick(set["tls-cert"], *tlsCert, lookup, file, "SURFACE_TLS_CERT", "", true)
 	keyPath, _ := pick(set["tls-key"], *tlsKey, lookup, file, "SURFACE_TLS_KEY", "", true)
 	pair, err := shared.ResolveCertPair(certPath, keyPath)
@@ -261,6 +272,7 @@ func ParseOperator(args []string, lookup func(string) (string, bool)) (Operator,
 		Punch:           punchAddr,
 		PunchSet:        punchSet,
 		Mailbox:         mailboxTTL,
+		Channels:        channelsOn,
 		Census:          census,
 		Ready:           *ready,
 		Insecure:        insecure,
@@ -306,6 +318,19 @@ func resolveCensus(flagSet, flagVal bool, lookup func(string) (string, bool), fi
 	}
 	if raw, ok := file["SURFACE_CENSUS"]; ok {
 		return parseCensus(raw)
+	}
+	return false, nil
+}
+
+func resolveChannels(flagSet, flagVal bool, lookup func(string) (string, bool), file map[string]string) (bool, error) {
+	if flagSet {
+		return flagVal, nil
+	}
+	if raw, ok := lookup("SURFACE_CHANNELS"); ok {
+		return parseChannelsFlag(raw)
+	}
+	if raw, ok := file["SURFACE_CHANNELS"]; ok {
+		return parseChannelsFlag(raw)
 	}
 	return false, nil
 }

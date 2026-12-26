@@ -85,6 +85,7 @@ type Handlers struct {
 	prekeyOnce     sync.Once
 	prekeys        *memoryPreKeys
 	prekeyRedis    *RedisCache
+	channels       *channelsService
 }
 
 // NewHandlers returns handlers backed by presence and an optional request log.
@@ -205,6 +206,7 @@ func (h *Handlers) Register(mux *http.ServeMux) {
 	h.routeUser(mux, "POST /requests/{id}/ice", "ice", h.handleICE)
 	h.routeUser(mux, "GET /requests/{id}/ice", "ice", h.handleICE)
 	h.routeUser(mux, "POST /relay/credentials", "relay-credentials", h.handleRelayCredentials)
+	h.registerDS(mux)
 	h.routeOperator(mux, "GET /operator/peers", "census-peers", h.handleCensusPeers)
 	h.routeOperator(mux, "GET /operator/pending", "census-pending", h.handleCensusPending)
 	mux.HandleFunc("GET /health", h.handleHealth)

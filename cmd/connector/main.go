@@ -107,6 +107,22 @@ func run(args []string, lookup func(string) (string, bool), logger *slog.Logger,
 		return err
 	}
 	h.SetRelay(relayCfg)
+	chCfg, err := connector.LoadChannels(lookup)
+	if err != nil {
+		return err
+	}
+	if op.Channels && !chCfg.Enabled {
+		chCfg, err = connector.LoadChannels(func(name string) (string, bool) {
+			if name == "SURFACE_CHANNELS" {
+				return "1", true
+			}
+			return lookup(name)
+		})
+		if err != nil {
+			return err
+		}
+	}
+	h.SetChannels(chCfg)
 	h.SetCensus(op.Census)
 	h.SetLimits(connector.NewLimits(op.Limits))
 	h.SetLifetime(op.RequestLifetime)
