@@ -399,7 +399,7 @@ func (a *app) dispatchChatCommand(cmd chatCommand) error {
 			break
 		}
 		for _, line := range lines {
-			a.println(line)
+			a.println(a.displayStatusLine(line))
 		}
 	case chatCmdFocus:
 		if err := a.registry.FocusRef(cmd.ref); err != nil {
@@ -449,10 +449,11 @@ func (a *app) handleLobbyVerb(verb string, rest []string) error {
 			a.println("lookup error:", err)
 			return nil
 		}
+		text := a.lookupLine(p)
 		if a.deskCh != nil {
-			a.note(note{kind: noteLookup, key: p.Key, state: p.State, address: p.Address, text: fmt.Sprintf("peer: %+v", p)})
+			a.note(note{kind: noteLookup, key: p.Key, state: p.State, address: p.Address, text: text})
 		} else {
-			fmt.Printf("peer: %+v\n", p)
+			fmt.Println(text)
 		}
 		if print, ferr := fingerprintOf(presentedKey(p)); ferr == nil {
 			a.println("fingerprint", print)
@@ -903,7 +904,7 @@ func (a *app) showInvite(id, from string) {
 		a.note(note{kind: noteInvite, key: from, id: id})
 		return
 	}
-	fmt.Printf("\n>>> incoming request from %s\n>>> id: %s\n>>> type: accept %s   or   reject %s\n> ", from, id, id, id)
+	fmt.Printf("\n>>> incoming request from %s\n>>> id: %s\n>>> type: accept %s   or   reject %s\n> ", a.displayPeer(from), id, id, id)
 }
 
 func (a *app) resurfaceHeldInvites() {
@@ -984,7 +985,7 @@ func (a *app) doConnect(ref string) error {
 	if err != nil {
 		return mapClientErr(err)
 	}
-	a.println("request created:", cr.RequestID)
+	a.println("request created:", cr.RequestID, a.displayPeer(presentedKey(p)))
 
 	for i := 0; i < 30; i++ {
 		time.Sleep(a.loadAcceptPoll())

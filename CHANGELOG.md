@@ -2,6 +2,16 @@
 
 ## [Unreleased]
 
+## [0.5.1] - 2026-12-26
+
+TUI usability patch. Paste works in the compose bar, chat and log lines wrap to the pane, and local labels are the primary peer names with a compact short-key fallback. The X25519 public key remains the cryptographic identity.
+
+### Fixed
+
+- Compose-bar paste accepts `tea.KeyRunes` paste events and sanitizes control characters and newlines so 43-character public keys and `<pubkey>@<connector-url>` addresses land on the single-line compose bar.
+- Chat and log panes wrap to the pane width, keep `you:` / `peer:` styling on continuation lines, and scroll against the wrapped display lines.
+- Peers pane, chat header, status lines, lookup/connect output, and incoming invite toasts show a local label when one exists, otherwise a compact short key. Connect, accept, and reject still use the full public key.
+
 ## [0.5.0] - 2026-12-26
 
 **The Second Server**
@@ -175,7 +185,8 @@ First public release.
 - After both peers accept, they talk directly.
 - A local run of the connector is published under `deployments/`, with a cache and a secret store beside it. The chat program itself is not part of that local stack.
 
-[Unreleased]: https://github.com/Aryagorjipour/surface/compare/v0.5.0...HEAD
+[Unreleased]: https://github.com/Aryagorjipour/surface/compare/v0.5.1...HEAD
+[0.5.1]: https://github.com/Aryagorjipour/surface/compare/v0.5.0...v0.5.1
 [0.5.0]: https://github.com/Aryagorjipour/surface/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/Aryagorjipour/surface/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/Aryagorjipour/surface/compare/v0.2.0...v0.3.0

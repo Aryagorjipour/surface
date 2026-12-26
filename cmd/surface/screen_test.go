@@ -8,8 +8,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Aryagorjipour/surface/pkg/session"
 	tea "github.com/charmbracelet/bubbletea"
 )
+
+const testPasteKey = "abcdefghijklmnopqrstuvwxyz0123456789ABCDEFG"
 
 func key(s string) tea.KeyMsg {
 	switch s {
@@ -387,5 +390,263 @@ func TestLimitWarning(t *testing.T) {
 	view = s.View()
 	if strings.Contains(view, "approaching chat limit") || !strings.Contains(view, "chat limit reached") {
 		t.Fatalf("limit 1 view %q", view)
+	}
+}
+
+func pasteKey(s string) tea.KeyMsg {
+	return tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(s), Paste: true}
+}
+
+func TestComposePastePubkey(t *testing.T) {
+	if len(testPasteKey) != 43 {
+		t.Fatalf("fixture length %d", len(testPasteKey))
+	}
+	s := newScreen(nil)
+	s.focus = focusCompose
+	s, _, _ = reduce(s, pasteKey(testPasteKey))
+	if s.compose != testPasteKey {
+		t.Fatalf("compose %q", s.compose)
+	}
+}
+
+func TestComposePasteFederatedAddress(t *testing.T) {
+	addr := testPasteKey + "@https://connector.example"
+	s := newScreen(nil)
+	s.focus = focusCompose
+	s, _, _ = reduce(s, pasteKey(addr))
+	if s.compose != addr {
+		t.Fatalf("compose %q", s.compose)
+	}
+}
+
+func TestComposePasteStripsTrailingNewlines(t *testing.T) {
+	s := newScreen(nil)
+	s.focus = focusCompose
+	s, _, _ = reduce(s, pasteKey(testPasteKey+"\r\n\n"))
+	if s.compose != testPasteKey {
+		t.Fatalf("compose %q", s.compose)
+	}
+	s, _, _ = reduce(s, pasteKey("lookup\nbob\x00"))
+	if s.compose != testPasteKey+"lookup bob" {
+		t.Fatalf("sanitized %q", s.compose)
+	}
+}
+
+func TestWrapTextWordAndCharacter(t *testing.T) {
+	got := wrapText("hello wide world", 10)
+	if strings.Join(got, "|") != "hello wide|world" {
+		t.Fatalf("word wrap %q", got)
+	}
+	token := strings.Repeat("k", 25)
+	got = wrapText(token, 10)
+	if len(got) != 3 || got[0] != strings.Repeat("k", 10) || got[2] != strings.Repeat("k", 5) {
+		t.Fatalf("char wrap %q", got)
+	}
+	for _, line := range got {
+		if len([]rune(line)) > 10 {
+			t.Fatalf("overflow %q", line)
+		}
+	}
+}
+
+func TestWrapChatPreservesRole(t *testing.T) {
+	cells := wrapChatLines([]string{"you: hello from a very long local line that must wrap"}, 16)
+	if len(cells) < 2 {
+		t.Fatalf("cells %+v", cells)
+	}
+	for _, cell := range cells {
+		if cell.role != "you" {
+			t.Fatalf("role %+v", cells)
+		}
+		if len([]rune(cell.text)) > 16 {
+			t.Fatalf("width %+v", cells)
+		}
+	}
+	cells = wrapChatLines([]string{"peer: hello from a very long remote line that must wrap"}, 16)
+	for _, cell := range cells {
+		if cell.role != "peer" {
+			t.Fatalf("peer role %+v", cells)
+		}
+	}
+}
+
+func TestWrapAndScrollAtTerminalSizes(t *testing.T) {
+	sizes := [][2]int{{46, 13}, {80, 24}, {120, 40}}
+	for _, size := range sizes {
+		s := newScreen(nil)
+		s.width, s.height = size[0], size[1]
+		s.focus = focusScroll
+		_, _, _, rightW, _ := s.geom()
+		long := "startup help " + strings.Repeat("command ", 20) + testPasteKey
+		s.lines = []string{long, "you: " + strings.Repeat("hello ", 18), "peer: " + testPasteKey + "@https://connector.example/path"}
+		wrapped := s.wrappedChat(rightW)
+		if len(wrapped) <= len(s.lines) {
+			t.Fatalf("%dx%d expected wrap, got %d from %d width %d", size[0], size[1], len(wrapped), len(s.lines), rightW)
+		}
+		for _, cell := range wrapped {
+			if len([]rune(cell.text)) > rightW {
+				t.Fatalf("%dx%d overflow %q", size[0], size[1], cell.text)
+			}
+		}
+		view := s.View()
+		if !strings.Contains(view, "startup help") {
+			t.Fatalf("%dx%d view missing wrapped help", size[0], size[1])
+		}
+		for i := 0; i < 80; i++ {
+			s = s.addLine("line " + strings.Repeat("wrapme ", 8))
+		}
+		s.follow = true
+		s = s.stick()
+		wantTop := s.chatLen() - s.chatViewHeight()
+		if wantTop < 0 {
+			wantTop = 0
+		}
+		if s.top != wantTop {
+			t.Fatalf("%dx%d follow top %d want %d", size[0], size[1], s.top, wantTop)
+		}
+		before := s.top
+		next, _, _ := reduce(s, tea.KeyMsg{Type: tea.KeyPgUp})
+		if next.top >= before && before > 0 {
+			t.Fatalf("%dx%d pgup top %d from %d", size[0], size[1], next.top, before)
+		}
+		next, _, _ = reduce(next, tea.KeyMsg{Type: tea.KeyPgDown})
+		if next.top < before && before > 0 {
+			t.Fatalf("%dx%d pgdown top %d from %d", size[0], size[1], next.top, before)
+		}
+		next, _, _ = reduce(s, key("g"))
+		if next.top != 0 || next.follow {
+			t.Fatalf("%dx%d g %+v", size[0], size[1], next)
+		}
+		next, _, _ = reduce(s, key("G"))
+		if !next.follow || next.top != wantTop {
+			t.Fatalf("%dx%d G top %d follow %v", size[0], size[1], next.top, next.follow)
+		}
+		s.follow = true
+		s = s.stick()
+		_, _, leftW, _, _ := s.geom()
+		wheeled, _, _ := reduce(s, tea.MouseMsg{
+			X:      leftW + 2,
+			Y:      2,
+			Action: tea.MouseActionPress,
+			Button: tea.MouseButtonWheelUp,
+		})
+		if wheeled.top >= s.top {
+			t.Fatalf("%dx%d wheel top %d want < %d", size[0], size[1], wheeled.top, s.top)
+		}
+	}
+}
+
+func TestPeerPaneShowsLabelAndShortKey(t *testing.T) {
+	key := testPublic(t)
+	a := &app{myKey: "alice", pinsRoot: t.TempDir(), labels: map[string]string{"bob": key}}
+	s := newScreen(a)
+	s.width, s.height = 80, 24
+	s, _, _ = applyNote(s, note{kind: noteLookup, key: key, state: "available", address: "127.0.0.1:9"})
+	_, _, leftW, _, body := s.geom()
+	rows := s.peerLines(leftW, body)
+	if !strings.Contains(rows[1], "bob") || !strings.Contains(rows[1], "available") {
+		t.Fatalf("labeled row %q", rows[1])
+	}
+	if strings.Contains(rows[1], key) {
+		t.Fatalf("raw key leaked %q", rows[1])
+	}
+
+	unlabeled := testPublic(t)
+	s = newScreen(nil)
+	s.width, s.height = 46, 13
+	s, _, _ = applyNote(s, note{kind: noteLookup, key: unlabeled, state: "available", address: "1"})
+	_, _, leftW, _, body = s.geom()
+	rows = s.peerLines(leftW, body)
+	short := shortKey(unlabeled)
+	if !strings.Contains(rows[1], "available") {
+		t.Fatalf("short row %q missing state", rows[1])
+	}
+	if !strings.Contains(rows[1], short[:4]) {
+		t.Fatalf("short row %q want prefix of %s", rows[1], short)
+	}
+	if strings.Contains(rows[1], unlabeled) {
+		t.Fatalf("full key in pane %q", rows[1])
+	}
+	s.width, s.height = 80, 24
+	_, _, leftW, _, body = s.geom()
+	rows = s.peerLines(leftW, body)
+	if !strings.Contains(rows[1], "available") || strings.Contains(rows[1], unlabeled) {
+		t.Fatalf("wide short row %q", rows[1])
+	}
+}
+
+func TestPeerActionsKeepFullKey(t *testing.T) {
+	pub := testPublic(t)
+	a := &app{myKey: "alice", pinsRoot: t.TempDir(), labels: map[string]string{"bob": pub}}
+	s := newScreen(a)
+	s, _, _ = applyNote(s, note{kind: noteLookup, key: pub, state: "available", address: "127.0.0.1:9"})
+	_, in, _ := reduce(s, key("enter"))
+	if in.line != "connect "+pub {
+		t.Fatalf("connect %q", in.line)
+	}
+	s, _, _ = applyNote(s, note{kind: noteInvite, key: pub, id: "req-9"})
+	_, in, _ = reduce(s, key("a"))
+	if in.line != "accept req-9" {
+		t.Fatalf("accept %q", in.line)
+	}
+	_, in, _ = reduce(s, key("r"))
+	if in.line != "reject req-9" {
+		t.Fatalf("reject %q", in.line)
+	}
+}
+
+func TestLookupConnectAndInviteDisplay(t *testing.T) {
+	key := testPublic(t)
+	a := &app{myKey: "alice", pinsRoot: t.TempDir(), labels: map[string]string{"bob": key}}
+	p := &peer{Key: key, Identity: key, State: "available", Address: "127.0.0.1:9"}
+	line := a.lookupLine(p)
+	if !strings.Contains(line, "bob") || !strings.Contains(line, key) {
+		t.Fatalf("lookup %q", line)
+	}
+	if got := a.displayPeer(key); got != "bob" {
+		t.Fatalf("connect display %q", got)
+	}
+
+	s := newScreen(a)
+	s, _, _ = applyNote(s, note{kind: noteInvite, key: key, id: "req-2"})
+	if len(s.toasts) != 1 || !strings.Contains(s.toasts[0].text, "incoming request from bob") {
+		t.Fatalf("labeled invite %+v", s.toasts)
+	}
+	if s.rows[0].key != key {
+		t.Fatalf("invite row key %q", s.rows[0].key)
+	}
+
+	other := testPublic(t)
+	s = newScreen(nil)
+	s, _, _ = applyNote(s, note{kind: noteInvite, key: other, id: "req-3"})
+	if len(s.toasts) != 1 || !strings.Contains(s.toasts[0].text, "incoming request from "+shortKey(other)) {
+		t.Fatalf("short invite %+v", s.toasts)
+	}
+	if strings.Contains(s.toasts[0].text, other) {
+		t.Fatalf("raw invite %q", s.toasts[0].text)
+	}
+	if !session.ValidPublic(other) {
+		t.Fatal("fixture")
+	}
+}
+
+func TestChatHeaderUsesPeerLabel(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	key := testPublic(t)
+	a := &app{ctx: ctx, cancel: cancel, maxChats: 4, myKey: "alice", pinsRoot: t.TempDir(), labels: map[string]string{"bob": key}}
+	a.initRegistry()
+	_ = attachPipe(t, a.registry, "req-bob", key)
+	s := newScreen(a)
+	s.phase = phaseChat
+	s.width, s.height = 80, 24
+	_, _, _, rightW, body := s.geom()
+	cells := s.chatLines(rightW, body)
+	if cells[0].text != "bob" {
+		t.Fatalf("header %q", cells[0].text)
+	}
+	status := a.displayStatusLine("  req-bob " + key + " live")
+	if !strings.Contains(status, "bob") || strings.Contains(status, key) {
+		t.Fatalf("status %q", status)
 	}
 }

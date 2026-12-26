@@ -1,0 +1,233 @@
+package main
+
+import (
+	"fmt"
+	"sort"
+	"strings"
+	"unicode"
+
+	"github.com/Aryagorjipour/surface/pkg/session"
+)
+
+const (
+	shortKeyHead = 6
+	shortKeyTail = 4
+)
+
+func shortKey(key string) string {
+	runes := []rune(key)
+	if len(runes) <= shortKeyHead+shortKeyTail+1 {
+		return key
+	}
+	return string(runes[:shortKeyHead]) + "…" + string(runes[len(runes)-shortKeyTail:])
+}
+
+func fallbackDisplay(key string) string {
+	if session.ValidPublic(key) {
+		return shortKey(key)
+	}
+	return key
+}
+
+func (a *app) labelForKey(key string) string {
+	if a == nil || key == "" {
+		return ""
+	}
+	_ = a.ensurePins()
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if len(a.labels) == 0 {
+		return ""
+	}
+	var found []string
+	for label, bound := range a.labels {
+		if bound == key && label != "" && label != a.myKey {
+			found = append(found, label)
+		}
+	}
+	if len(found) == 0 {
+		return ""
+	}
+	sort.Strings(found)
+	return found[0]
+}
+
+func (a *app) displayPeer(key string) string {
+	if key == "" {
+		return ""
+	}
+	if label := a.labelForKey(key); label != "" {
+		return label
+	}
+	return fallbackDisplay(key)
+}
+
+func (s screen) displayPeer(key string) string {
+	if s.app != nil {
+		return s.app.displayPeer(key)
+	}
+	return fallbackDisplay(key)
+}
+
+func (a *app) lookupLine(p *peer) string {
+	if p == nil {
+		return "peer:"
+	}
+	key := presentedKey(p)
+	name := fallbackDisplay(key)
+	if a != nil {
+		name = a.displayPeer(key)
+	}
+	parts := []string{"peer:", name}
+	if key != "" && key != name {
+		parts = append(parts, key)
+	}
+	if p.State != "" {
+		parts = append(parts, p.State)
+	}
+	if p.Address != "" {
+		parts = append(parts, p.Address)
+	}
+	return strings.Join(parts, " ")
+}
+
+func (a *app) displayStatusLine(line string) string {
+	if a == nil || line == "" {
+		return line
+	}
+	fields := strings.Fields(line)
+	out := line
+	for _, field := range fields {
+		if session.ValidPublic(field) {
+			out = strings.ReplaceAll(out, field, a.displayPeer(field))
+		}
+	}
+	return out
+}
+
+func sanitizePaste(text string) string {
+	var b strings.Builder
+	pendingSpace := false
+	for _, r := range text {
+		switch {
+		case r == '\r':
+			continue
+		case r == '\n' || r == '\t' || r == ' ':
+			if b.Len() > 0 {
+				pendingSpace = true
+			}
+		case unicode.IsControl(r):
+			continue
+		default:
+			if pendingSpace {
+				b.WriteByte(' ')
+				pendingSpace = false
+			}
+			b.WriteRune(r)
+		}
+	}
+	return b.String()
+}
+
+func wrapText(text string, width int) []string {
+	if width < 1 {
+		width = 1
+	}
+	if text == "" {
+		return []string{""}
+	}
+	words := strings.Split(text, " ")
+	var lines []string
+	var cur []rune
+	flush := func() {
+		lines = append(lines, string(cur))
+		cur = nil
+	}
+	for _, word := range words {
+		wr := []rune(word)
+		if len(wr) == 0 {
+			if len(cur) > 0 && len(cur) < width {
+				cur = append(cur, ' ')
+			}
+			continue
+		}
+		if len(wr) > width {
+			if len(cur) > 0 {
+				flush()
+			}
+			for len(wr) > width {
+				lines = append(lines, string(wr[:width]))
+				wr = wr[width:]
+			}
+			cur = append(cur[:0], wr...)
+			continue
+		}
+		extra := len(wr)
+		if len(cur) > 0 {
+			extra++
+		}
+		if len(cur) > 0 && len(cur)+extra > width {
+			flush()
+		}
+		if len(cur) > 0 {
+			cur = append(cur, ' ')
+		}
+		cur = append(cur, wr...)
+	}
+	if len(cur) > 0 || len(lines) == 0 {
+		lines = append(lines, string(cur))
+	}
+	return lines
+}
+
+func chatRole(line string) string {
+	trimmed := strings.TrimSpace(line)
+	switch {
+	case strings.HasPrefix(trimmed, "you:"):
+		return "you"
+	case strings.HasPrefix(trimmed, "peer:"):
+		return "peer"
+	default:
+		return ""
+	}
+}
+
+type chatCell struct {
+	text string
+	role string
+}
+
+func wrapChatLines(lines []string, width int) []chatCell {
+	out := make([]chatCell, 0, len(lines))
+	for _, line := range lines {
+		role := chatRole(line)
+		for _, part := range wrapText(line, width) {
+			out = append(out, chatCell{text: part, role: role})
+		}
+	}
+	return out
+}
+
+func formatPeerRow(mark, name, state string, width int) string {
+	if width < 1 {
+		return ""
+	}
+	if state == "" {
+		return mark + name
+	}
+	markRunes := []rune(mark)
+	stateRunes := []rune(state)
+	budget := width - len(markRunes) - 1 - len(stateRunes)
+	if budget < 1 {
+		return mark + name + " " + state
+	}
+	nameRunes := []rune(name)
+	if len(nameRunes) > budget {
+		name = string(nameRunes[:budget])
+	}
+	return mark + name + " " + state
+}
+
+func inviteText(name, id string) string {
+	return fmt.Sprintf("incoming request from %s id %s", name, id)
+}

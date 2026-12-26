@@ -154,7 +154,7 @@ func (s screen) View() string {
 	rows := make([]string, 0, height)
 	for i := 0; i < body; i++ {
 		l := stylePaneCell(left[i], leftW, i == 0, s.focus == focusPeers)
-		r := stylePaneCell(right[i], rightW, i == 0, s.focus == focusScroll)
+		r := styleChatCell(right[i], rightW, i == 0, s.focus == focusScroll)
 		sep := styleSep.Render("│")
 		rows = append(rows, l+sep+r)
 	}
@@ -217,7 +217,7 @@ func applyNote(s screen, n note) (screen, intent, tea.Cmd) {
 		}
 	case noteInvite:
 		s = s.touch(n.key, "", "", n.id)
-		text := "incoming request from " + n.key + " id " + n.id
+		text := inviteText(s.displayPeer(n.key), n.id)
 		var cmd tea.Cmd
 		s, cmd = s.pushToast(toastInfo, text)
 		return s, intent{}, cmd
@@ -334,7 +334,7 @@ func reduceMouse(s screen, m tea.MouseMsg) (screen, intent, tea.Cmd) {
 			if m.Button == tea.MouseButtonWheelUp && s.top > 0 {
 				s.top--
 			}
-			if m.Button == tea.MouseButtonWheelDown && s.top+1 < len(s.lines) {
+			if m.Button == tea.MouseButtonWheelDown && s.top+1 < s.chatLen() {
 				s.top++
 			}
 			return s, intent{}, nil
@@ -447,11 +447,11 @@ func reducePeers(s screen, k tea.KeyMsg) (screen, intent) {
 }
 
 func reduceScroll(s screen, k tea.KeyMsg) (screen, intent) {
-	body := s.bodyHeight()
+	page := s.chatViewHeight()
 	switch k.String() {
 	case "j", "down":
 		s.follow = false
-		if s.top+1 < len(s.lines) {
+		if s.top+1 < s.chatLen() {
 			s.top++
 		}
 	case "k", "up":
@@ -461,11 +461,11 @@ func reduceScroll(s screen, k tea.KeyMsg) (screen, intent) {
 		}
 	case "pgdown":
 		s.follow = false
-		s.top += body
+		s.top += page
 		s = s.clampTop()
 	case "pgup":
 		s.follow = false
-		s.top -= body
+		s.top -= page
 		if s.top < 0 {
 			s.top = 0
 		}
@@ -510,8 +510,14 @@ func reduceCompose(s screen, k tea.KeyMsg) (screen, intent) {
 	case " ":
 		s = s.insert(" ")
 	default:
-		if k.Type == tea.KeyRunes && !k.Paste {
-			s = s.insert(string(k.Runes))
+		if k.Type == tea.KeyRunes {
+			text := string(k.Runes)
+			if k.Paste {
+				text = sanitizePaste(text)
+			}
+			if text != "" {
+				s = s.insert(text)
+			}
 		}
 	}
 	return s, intent{}
@@ -561,8 +567,8 @@ func (s screen) stick() screen {
 	if !s.follow {
 		return s.clampTop()
 	}
-	body := s.bodyHeight()
-	s.top = len(s.lines) - body
+	visible := s.chatViewHeight()
+	s.top = s.chatLen() - visible
 	if s.top < 0 {
 		s.top = 0
 	}
@@ -570,7 +576,7 @@ func (s screen) stick() screen {
 }
 
 func (s screen) clampTop() screen {
-	maxTop := len(s.lines) - 1
+	maxTop := s.chatLen() - 1
 	if maxTop < 0 {
 		maxTop = 0
 	}
@@ -614,6 +620,30 @@ func (s screen) geom() (width, height, leftW, rightW, body int) {
 func (s screen) bodyHeight() int {
 	_, _, _, _, body := s.geom()
 	return body
+}
+
+func (s screen) chatViewHeight() int {
+	visible := s.bodyHeight() - 1
+	if visible < 1 {
+		return 1
+	}
+	return visible
+}
+
+func (s screen) chatSourceLines() []string {
+	if c, ok := s.focusedConv(); ok {
+		return c.Lines()
+	}
+	return s.lines
+}
+
+func (s screen) wrappedChat(width int) []chatCell {
+	return wrapChatLines(s.chatSourceLines(), width)
+}
+
+func (s screen) chatLen() int {
+	_, _, _, rightW, _ := s.geom()
+	return len(s.wrappedChat(rightW))
 }
 
 func (s screen) insert(text string) screen {
@@ -662,34 +692,36 @@ func (s screen) peerLines(width, n int) []string {
 		if id := s.liveIDFor(row.key); id != "" {
 			state = "live"
 		}
-		out[i] = mark + row.key + " " + state
+		out[i] = formatPeerRow(mark, s.displayPeer(row.key), state, width)
 	}
 	return out
 }
 
-func (s screen) chatLines(width, n int) []string {
-	out := make([]string, n)
+func (s screen) chatLines(width, n int) []chatCell {
+	out := make([]chatCell, n)
 	title := "chat"
-	if s.myKey != "" {
+	if c, ok := s.focusedConv(); ok {
+		title = s.displayPeer(c.Peer())
+	} else if s.myKey != "" {
 		title = s.myKey
 	}
-	out[0] = fit(title, width)
-	lines := s.lines
-	if c, ok := s.focusedConv(); ok {
-		lines = c.Lines()
-	}
+	out[0] = chatCell{text: title}
+	cells := s.wrappedChat(width)
 	start := s.top
+	visible := n - 1
+	if visible < 1 {
+		visible = 1
+	}
 	if _, ok := s.focusedConv(); ok && s.follow {
-		body := n - 1
-		start = len(lines) - body
+		start = len(cells) - visible
 		if start < 0 {
 			start = 0
 		}
 	}
 	for i := 1; i < n; i++ {
 		idx := start + i - 1
-		if idx >= 0 && idx < len(lines) {
-			out[i] = lines[idx]
+		if idx >= 0 && idx < len(cells) {
+			out[i] = cells[idx]
 		}
 	}
 	return out
@@ -731,7 +763,12 @@ func (s screen) statusText() string {
 	}
 	extra := ""
 	if s.app != nil && s.app.registry != nil {
-		extra = strings.Join(s.app.registry.StatusLines(), " | ")
+		lines := s.app.registry.StatusLines()
+		shown := make([]string, 0, len(lines))
+		for _, line := range lines {
+			shown = append(shown, s.app.displayStatusLine(line))
+		}
+		extra = strings.Join(shown, " | ")
 	}
 	var base string
 	switch s.phase {
@@ -856,7 +893,11 @@ var (
 )
 
 func stylePaneCell(text string, width int, title, focused bool) string {
-	fitted := fit(text, width)
+	return styleChatCell(chatCell{text: text, role: chatRole(text)}, width, title, focused)
+}
+
+func styleChatCell(cell chatCell, width int, title, focused bool) string {
+	fitted := fit(cell.text, width)
 	if title {
 		st := styleTitle
 		if focused {
@@ -864,13 +905,12 @@ func stylePaneCell(text string, width int, title, focused bool) string {
 		}
 		return st.Width(width).Render(fitted)
 	}
-	trimmed := strings.TrimSpace(text)
 	switch {
-	case strings.HasPrefix(text, "▸ "):
+	case strings.HasPrefix(cell.text, "▸ "):
 		return lipgloss.NewStyle().Foreground(colorAccent).Width(width).Render(fitted)
-	case strings.HasPrefix(trimmed, "you:"):
+	case cell.role == "you":
 		return lipgloss.NewStyle().Foreground(colorAccent).Width(width).Render(fitted)
-	case strings.HasPrefix(trimmed, "peer:"):
+	case cell.role == "peer":
 		return lipgloss.NewStyle().Foreground(colorInfo).Width(width).Render(fitted)
 	default:
 		return lipgloss.NewStyle().Width(width).Render(fitted)
