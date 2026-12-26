@@ -4,6 +4,7 @@ import (
 	"crypto/ecdh"
 	"crypto/ed25519"
 	"crypto/hkdf"
+	"crypto/mlkem"
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/subtle"
@@ -21,6 +22,8 @@ const (
 	x3dhInfo   = "surface-x3dh-v1"
 	x3dhPQInfo = "surface-x3dh-v1-pq"
 	spkLabel   = "surface-spk-v1"
+	pqPKLabel  = "surface-pqpk-v1"
+	pqxdhInfo  = "surface-pqxdh-v1"
 )
 
 var (
@@ -30,6 +33,12 @@ var (
 	ErrUnknownPreKey = errors.New("unknown prekey")
 	// ErrOneTimePreKeyReused is returned when a one-time prekey id is presented after it was consumed.
 	ErrOneTimePreKeyReused = errors.New("one-time prekey reused")
+	// ErrInvalidPQPreKeySignature is returned when a signed ML-KEM-1024 prekey signature does not verify.
+	ErrInvalidPQPreKeySignature = errors.New("invalid pq prekey signature")
+	// ErrInvalidPQPreKey is returned when an ML-KEM-1024 encapsulation key is malformed.
+	ErrInvalidPQPreKey = errors.New("invalid pq prekey")
+	// ErrPQRequired is returned when a handshake requires a signed ML-KEM-1024 prekey and the bundle has none.
+	ErrPQRequired = errors.New("post-quantum prekey required")
 )
 
 // Identity is a local X25519 identity key plus the Ed25519 key that signs prekeys.
@@ -97,6 +106,7 @@ func (id *Identity) PrivateKey() *ecdh.PrivateKey {
 }
 
 // PreKeyBundle is the published X3DH material for one responder.
+// PQPreKey, when present, is a signed ML-KEM-1024 encapsulation key for PQXDH.
 type PreKeyBundle struct {
 	IdentityKey     []byte
 	IdentitySignKey []byte
@@ -105,11 +115,19 @@ type PreKeyBundle struct {
 	SignedPreKeySig []byte
 	OneTimePreKeyID uint32
 	OneTimePreKey   []byte
+	PQPreKeyID      uint32
+	PQPreKey        []byte
+	PQPreKeySig     []byte
 }
 
 // HasOneTimePreKey reports whether the bundle carries a one-time prekey.
 func (b PreKeyBundle) HasOneTimePreKey() bool {
 	return len(b.OneTimePreKey) == x25519Size
+}
+
+// HasPQPreKey reports whether the bundle carries a signed ML-KEM-1024 prekey.
+func (b PreKeyBundle) HasPQPreKey() bool {
+	return b.PQPreKeyID != 0 && len(b.PQPreKey) == pqPreKeySize && len(b.PQPreKeySig) == ed25519SigSize
 }
 
 // OneTimePreKey is one unused one-time prekey published with a bundle.
@@ -128,6 +146,9 @@ type PreKeyStore struct {
 	consumed  map[uint32]struct{}
 	nextOPK   uint32
 	nextSPK   uint32
+	pqSigned  map[uint32]*mlkem.DecapsulationKey1024
+	currentPQ uint32
+	nextPQ    uint32
 }
 
 // NewPreKeyStore returns an empty store for identity. Call [PreKeyStore.RotateSignedPreKey]
@@ -143,6 +164,8 @@ func NewPreKeyStore(identity *Identity) (*PreKeyStore, error) {
 		consumed: make(map[uint32]struct{}),
 		nextOPK:  1,
 		nextSPK:  1,
+		pqSigned: make(map[uint32]*mlkem.DecapsulationKey1024),
+		nextPQ:   1,
 	}, nil
 }
 
@@ -219,6 +242,9 @@ func (s *PreKeyStore) Bundle() (PreKeyBundle, error) {
 			bundle.OneTimePreKey = append([]byte(nil), priv.PublicKey().Bytes()...)
 		}
 	}
+	if err := attachPQPreKeyLocked(s, &bundle); err != nil {
+		return PreKeyBundle{}, err
+	}
 	return bundle, nil
 }
 
@@ -253,17 +279,22 @@ func (s *PreKeyStore) PublishMaterial() (PreKeyBundle, []OneTimePreKey, error) {
 	return bundle, s.UnusedOneTimePreKeys(), nil
 }
 
-// X3DHOptions configures [InitiateX3DH] and [RespondX3DH].
+// X3DHOptions configures [InitiateX3DH], [RespondX3DH], [InitiatePQXDH], and [RespondPQXDH].
 type X3DHOptions struct {
-	// OptionalPQSecret is the local PQXDH shared secret for S10. It is never placed on the wire.
+	// OptionalPQSecret is the local S09 PQ shared-secret slot. It is never placed on the wire.
+	// [InitiatePQXDH] ignores this field and performs ML-KEM-1024 encapsulation itself.
 	OptionalPQSecret []byte
-	// PQCiphertext is the optional opaque ML-KEM ciphertext S10 will carry on the initial message.
+	// PQCiphertext is the optional opaque KEM ciphertext carried on the initial message.
 	PQCiphertext []byte
 	// FirstPlaintext is the first Double Ratchet payload carried in the initial message.
 	FirstPlaintext []byte
 	// MaxSkip and MaxStoredSkipped override the ratchet defaults when non-zero.
 	MaxSkip          int
 	MaxStoredSkipped int
+	// AllowClassicFallback lets [InitiatePQXDH] and [RespondPQXDH] complete classic
+	// X25519-only X3DH when the peer bundle or initial message has no PQ prekey.
+	// The result then sets DowngradedToClassic and a non-empty Warning.
+	AllowClassicFallback bool
 }
 
 // X3DHInitialMessage is Alice's first message to an offline Bob.
@@ -275,7 +306,15 @@ type X3DHInitialMessage struct {
 	OneTimePreKeyID  uint32
 	HasOneTimePreKey bool
 	Payload          RatchetMessage
+	PQPreKeyID       uint32
 	PQCiphertext     []byte
+}
+
+// X3DHNegotiation reports whether a handshake used hybrid PQXDH or classic X3DH.
+type X3DHNegotiation struct {
+	UsedPQ              bool
+	DowngradedToClassic bool
+	Warning             string
 }
 
 // InitiateX3DH verifies bobBundle, derives the X3DH secret, and starts Alice's Double Ratchet.
@@ -401,7 +440,12 @@ func VerifyPreKeyBundle(bundle PreKeyBundle) error {
 	if !ed25519.Verify(ed25519.PublicKey(bundle.IdentitySignKey), payload, bundle.SignedPreKeySig) {
 		return ErrInvalidPreKeySignature
 	}
-	return nil
+	return verifyPQPreKey(bundle)
+}
+
+// VerifyBundle checks key lengths and signed-prekey signatures, including an optional PQ prekey.
+func VerifyBundle(bundle PreKeyBundle) error {
+	return VerifyPreKeyBundle(bundle)
 }
 
 func signPreKey(id *Identity, spkID uint32, spk []byte) ([]byte, error) {

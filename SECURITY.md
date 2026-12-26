@@ -64,7 +64,33 @@ Separate Double Ratchet header encryption is deferred. An observer of a decrypte
 ### Signal properties not met
 
 - Sealed sender is out of scope. Chat does not traverse the connector, and S09 does not hide sender identity from the peer or from a party that already sees the direct path.
-- Post-quantum key agreement is S10. X3DH keeps a local optional PQ shared-secret slot (`OptionalPQSecret`) and an optional opaque `PQCiphertext` on the initial message. The shared secret is never serialized onto the wire. A distinct HKDF info string lets ML-KEM land without changing domain separation.
 - An external cryptographic audit is still pending. Do not market this implementation as "Signal-level" until that audit is done.
 
-X3DH uses HKDF-SHA256 with the Signal `0xFF*32` prefix, salt of 32 zero bytes, and info `surface-x3dh-v1` (or `surface-x3dh-v1-pq` when the PQ slot is filled). Signed prekeys are Ed25519 signatures over `surface-spk-v1 || IdentityKey || IdentitySignKey || SignedPreKeyID || SignedPreKey`, which binds the signing key to the X25519 identity. Safety numbers iterate SHA-256 5200 times and display 60 decimal digits.
+X3DH uses HKDF-SHA256 with the Signal `0xFF*32` prefix, salt of 32 zero bytes, and info `surface-x3dh-v1` (or `surface-x3dh-v1-pq` when the S09 optional PQ slot is filled). Signed prekeys are Ed25519 signatures over `surface-spk-v1 || IdentityKey || IdentitySignKey || SignedPreKeyID || SignedPreKey`, which binds the signing key to the X25519 identity. Safety numbers iterate SHA-256 5200 times and display 60 decimal digits.
+
+## Post-quantum key agreement (S10-1)
+
+S10-1 adds hybrid post-quantum primitives in `pkg/session`. Connector publish/fetch of PQ prekey bundles and `surface` handshake wiring land in S10-2. Until that wiring lands, live `surface` offline start still uses classic `InitiateX3DH` / `RespondX3DH`.
+
+### What S10-1 protects against
+
+- **Harvest-now-decrypt-later on initial session establishment.** `InitiatePQXDH` / `RespondPQXDH` combine X25519 (`DH1`..`DH4`) with an ML-KEM-1024 shared secret. HKDF-SHA256 uses info `surface-pqxdh-v1`. The Double Ratchet associated data binds `PQPreKeyID || PQCiphertext`. Changing either the X25519 secret or the ML-KEM secret changes the session key. A later quantum break of X25519 alone does not recover a recorded hybrid handshake.
+- **Harvest-now-decrypt-later on hybrid HPKE mailbox blobs.** `SealMailboxHybrid` / `OpenMailboxHybrid` nest ML-KEM-1024 HPKE inside X25519 HPKE (`HKDF-SHA256` + `AES-256-GCM`). Opening requires both private keys. HPKE `info` binds `surface-mailbox-hpke-v1` and both recipient public keys.
+
+### Negotiation
+
+- Default PQXDH requires a valid signed ML-KEM-1024 prekey. A classic-only bundle returns `ErrPQRequired`.
+- Classic fallback is explicit: `AllowClassicFallback: true`. The result then sets `DowngradedToClassic` and a non-empty warning (`ClassicFallbackWarning`) so a caller can show it.
+- A bad PQ prekey signature returns `ErrInvalidPQPreKeySignature`. A malformed ML-KEM-1024 encapsulation key returns `ErrInvalidPQPreKey`.
+- Signed PQ prekeys are Ed25519 signatures over `surface-pqpk-v1 || IdentityKey || IdentitySignKey || PQPreKeyID || PQPreKey`.
+- Mailbox envelopes stay version 1 for classic initial messages. Hybrid initial messages use envelope version 2 and carry `PQPreKeyID` plus the 1568-byte ML-KEM ciphertext. The ML-KEM shared secret is never serialized.
+
+### What S10-1 does not cover
+
+- Post-quantum identity signatures. Prekeys and identity authentication stay Ed25519.
+- Post-quantum MLS. Group messaging remains S07 work and is not part of this change.
+- A post-quantum Double Ratchet / SPQR. After the hybrid handshake, the existing classic Double Ratchet continues. PQ ratchet work is future work.
+- Connector and client wiring of PQ prekey bundles (S10-2).
+- An external cryptographic audit, which is still pending.
+
+Measured bundle sizes and handshake latency are in [docs/reviews/s10-pq-measurements.md](docs/reviews/s10-pq-measurements.md).

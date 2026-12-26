@@ -4,6 +4,9 @@
 
 ### Added
 
+- Hybrid PQXDH in `pkg/session`: signed ML-KEM-1024 prekeys, `InitiatePQXDH` / `RespondPQXDH` (`X25519 + ML-KEM-1024`), versioned envelope v2 for hybrid initial messages, and explicit classic fallback with a visible warning. Classic `InitiateX3DH` callers stay compatible.
+- Hybrid HPKE mailbox seal (`SealMailboxHybrid` / `OpenMailboxHybrid`) using Go stdlib `crypto/hpke` with nested X25519 and ML-KEM-1024.
+- S10-1 bundle-size and handshake-latency measurements in `docs/reviews/s10-pq-measurements.md`.
 - Connector prekey-bundle publish and fetch (`PUT`/`POST /prekeys`, `GET /prekeys/{pubkey}`). Upload requires the S01 session identity to match `IdentityKey` and a valid signed-prekey signature. Fetch pops at most one unused one-time prekey and still returns the bundle when none remain.
 - Offline X3DH mailbox envelopes. Alice can fetch Bob's bundle, deposit the initial and follow-up Double Ratchet messages while Bob is offline, and Bob can `RespondX3DH` after collecting the mailbox.
 - `surface` safety-number display, local verified-state persistence, and key-change clearing of that verified flag. Commands: `safety`, `verify`, `unverify`, and `start`.
