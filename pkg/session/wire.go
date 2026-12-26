@@ -5,16 +5,18 @@ import (
 )
 
 const (
-	envelopeMagic   = "SX"
-	envelopeVersion = 1
-	envelopeInitial = 1
-	envelopeRatchet = 2
-	maxEnvelopePQ   = 2048
-	maxEnvelopeCT   = 1 << 16
+	envelopeMagic     = "SX"
+	envelopeVersion   = 1
+	envelopeVersionPQ = 2
+	envelopeInitial   = 1
+	envelopeRatchet   = 2
+	maxEnvelopePQ     = 2048
+	maxEnvelopeCT     = 1 << 16
 )
 
 // EncodeInitial serializes an X3DH initial message for mailbox delivery.
-// The optional PQ shared secret is never included.
+// Classic messages stay on envelope version 1. Hybrid PQXDH messages use
+// version 2 and carry PQPreKeyID. The PQ shared secret is never included.
 func EncodeInitial(msg *X3DHInitialMessage) ([]byte, error) {
 	if msg == nil {
 		return nil, ErrRefused
@@ -31,9 +33,16 @@ func EncodeInitial(msg *X3DHInitialMessage) ([]byte, error) {
 	if len(msg.PQCiphertext) > maxEnvelopePQ {
 		return nil, ErrRefused
 	}
-	out := make([]byte, 0, 4+32+32+4+1+4+ratchetHeaderSize+2+len(msg.Payload.Ciphertext)+2+len(msg.PQCiphertext))
+	version := byte(envelopeVersion)
+	if msg.PQPreKeyID != 0 {
+		if len(msg.PQCiphertext) != pqCiphertextSize {
+			return nil, ErrRefused
+		}
+		version = envelopeVersionPQ
+	}
+	out := make([]byte, 0, 8+32+32+4+1+4+ratchetHeaderSize+2+len(msg.Payload.Ciphertext)+2+len(msg.PQCiphertext))
 	out = append(out, envelopeMagic...)
-	out = append(out, envelopeVersion, envelopeInitial)
+	out = append(out, version, envelopeInitial)
 	out = append(out, msg.IdentityKey...)
 	out = append(out, msg.EphemeralKey...)
 	out = appendU32(out, msg.SignedPreKeyID)
@@ -46,6 +55,9 @@ func EncodeInitial(msg *X3DHInitialMessage) ([]byte, error) {
 	out = append(out, msg.Payload.Header.Canonical()...)
 	out = appendU16(out, uint16(len(msg.Payload.Ciphertext)))
 	out = append(out, msg.Payload.Ciphertext...)
+	if version == envelopeVersionPQ {
+		out = appendU32(out, msg.PQPreKeyID)
+	}
 	out = appendU16(out, uint16(len(msg.PQCiphertext)))
 	out = append(out, msg.PQCiphertext...)
 	return out, nil
@@ -104,19 +116,26 @@ const (
 
 // DecodeEnvelope parses a versioned session envelope.
 func DecodeEnvelope(raw []byte) (kind byte, initial *X3DHInitialMessage, ratchet RatchetMessage, err error) {
-	if len(raw) < 4 || string(raw[:2]) != envelopeMagic || raw[2] != envelopeVersion {
+	if len(raw) < 4 || string(raw[:2]) != envelopeMagic {
+		return 0, nil, RatchetMessage{}, ErrRefused
+	}
+	version := raw[2]
+	if version != envelopeVersion && version != envelopeVersionPQ {
 		return 0, nil, RatchetMessage{}, ErrRefused
 	}
 	kind = raw[3]
 	rest := raw[4:]
 	switch kind {
 	case envelopeInitial:
-		msg, n, perr := parseInitial(rest)
+		msg, n, perr := parseInitial(rest, version)
 		if perr != nil || n != len(rest) {
 			return 0, nil, RatchetMessage{}, ErrRefused
 		}
 		return kind, msg, RatchetMessage{}, nil
 	case envelopeRatchet:
+		if version != envelopeVersion {
+			return 0, nil, RatchetMessage{}, ErrRefused
+		}
 		msg, n, perr := parseRatchet(rest)
 		if perr != nil || n != len(rest) {
 			return 0, nil, RatchetMessage{}, ErrRefused
@@ -127,8 +146,11 @@ func DecodeEnvelope(raw []byte) (kind byte, initial *X3DHInitialMessage, ratchet
 	}
 }
 
-func parseInitial(raw []byte) (*X3DHInitialMessage, int, error) {
+func parseInitial(raw []byte, version byte) (*X3DHInitialMessage, int, error) {
 	need := 32 + 32 + 4 + 1 + 4 + ratchetHeaderSize + 2
+	if version == envelopeVersionPQ {
+		need += 4
+	}
 	if len(raw) < need {
 		return nil, 0, ErrRefused
 	}
@@ -164,9 +186,22 @@ func parseInitial(raw []byte) (*X3DHInitialMessage, int, error) {
 	}
 	msg.Payload = RatchetMessage{Header: header, Ciphertext: append([]byte(nil), raw[off:off+ctLen]...)}
 	off += ctLen
+	if version == envelopeVersionPQ {
+		if len(raw) < off+4+2 {
+			return nil, 0, ErrRefused
+		}
+		msg.PQPreKeyID = binary.BigEndian.Uint32(raw[off : off+4])
+		off += 4
+		if msg.PQPreKeyID == 0 {
+			return nil, 0, ErrRefused
+		}
+	}
 	pqLen := int(binary.BigEndian.Uint16(raw[off : off+2]))
 	off += 2
 	if pqLen > maxEnvelopePQ || len(raw) < off+pqLen {
+		return nil, 0, ErrRefused
+	}
+	if version == envelopeVersionPQ && pqLen != pqCiphertextSize {
 		return nil, 0, ErrRefused
 	}
 	if pqLen > 0 {

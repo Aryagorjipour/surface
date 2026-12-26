@@ -1,0 +1,66 @@
+package session
+
+import (
+	"bytes"
+	"testing"
+)
+
+func TestHybridHPKEMailboxRoundTrip(t *testing.T) {
+	recipient, err := GenerateMailboxHybridKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	aad := []byte("drop-id")
+	plain := []byte("offline-line")
+	blob, err := SealMailboxHybrid(recipient.Public(), plain, aad)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := OpenMailboxHybrid(recipient, blob, aad)
+	if err != nil || !bytes.Equal(got, plain) {
+		t.Fatalf("open %q %v", got, err)
+	}
+}
+
+func TestHybridHPKEMailboxRejectsTamperWrongKeyAndAAD(t *testing.T) {
+	recipient, err := GenerateMailboxHybridKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, err := GenerateMailboxHybridKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	aad := []byte("context-a")
+	blob, err := SealMailboxHybrid(recipient.Public(), []byte("secret"), aad)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	tampered := append([]byte(nil), blob...)
+	tampered[len(tampered)-1] ^= 0x01
+	if _, err := OpenMailboxHybrid(recipient, tampered, aad); err == nil {
+		t.Fatal("tampered ciphertext opened")
+	}
+	if _, err := OpenMailboxHybrid(other, blob, aad); err == nil {
+		t.Fatal("wrong recipient opened the blob")
+	}
+	if _, err := OpenMailboxHybrid(recipient, blob, []byte("context-b")); err == nil {
+		t.Fatal("wrong aad opened the blob")
+	}
+
+	xOnly := recipient.Public()
+	xOnly.MLKEM = other.Public().MLKEM
+	if _, err := SealMailboxHybrid(xOnly, []byte("secret"), aad); err != nil {
+		t.Fatal(err)
+	}
+	mixed, err := SealMailboxHybrid(recipient.Public(), []byte("secret"), aad)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stripped := *recipient
+	stripped.mlkem = other.mlkem
+	if _, err := OpenMailboxHybrid(&stripped, mixed, aad); err == nil {
+		t.Fatal("opening with only the X25519 key succeeded")
+	}
+}
