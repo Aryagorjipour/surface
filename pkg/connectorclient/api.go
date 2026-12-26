@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"net/url"
+	"strings"
 	"time"
 
 	"github.com/Aryagorjipour/surface/pkg/mailboxclient"
@@ -179,6 +180,53 @@ func (c *Client) GetRequest(ctx context.Context, id string) (*Request, error) {
 		return nil, err
 	}
 	return &req, nil
+}
+
+// RelayCredentials is a short-lived TURN REST credential bound to this identity.
+type RelayCredentials struct {
+	// Username is the TURN REST username, "<unix_expiry>:<pubkey>".
+	Username string `json:"username"`
+	// Password is base64(HMAC-SHA1(secret, username)).
+	Password string `json:"password"`
+	// TTLSeconds is the credential lifetime in seconds.
+	TTLSeconds int64 `json:"ttl_seconds"`
+	// URLs are the TURN server URLs.
+	URLs []string `json:"urls"`
+	// Realm is the TURN realm.
+	Realm string `json:"realm"`
+}
+
+// RelayCredentials requests short-lived TURN credentials for this identity.
+func (c *Client) RelayCredentials(ctx context.Context) (*RelayCredentials, error) {
+	if c == nil {
+		return nil, ErrInvalid
+	}
+	raw, err := c.do(ctx, http.MethodPost, "/relay/credentials", nil, true, "")
+	if err != nil {
+		switch {
+		case errors.Is(err, ErrForbidden):
+			return nil, ErrRelayNotEntitled
+		case errors.Is(err, ErrNotFound), errors.Is(err, ErrUnavailable):
+			if relayNotConfigured(raw) {
+				return nil, ErrRelayNotConfigured
+			}
+			return nil, err
+		default:
+			return nil, err
+		}
+	}
+	var out RelayCredentials
+	if err := json.Unmarshal(raw, &out); err != nil {
+		return nil, err
+	}
+	if out.Username == "" || out.Password == "" {
+		return nil, ErrUnavailable
+	}
+	return &out, nil
+}
+
+func relayNotConfigured(raw []byte) bool {
+	return strings.Contains(string(raw), "relay credential issuance is not configured")
 }
 
 // PunchTicket posts ticket for request id and returns the observed peer address.
