@@ -29,27 +29,25 @@ func (s *quotaState) allow(n int64) bool {
 	if n < 0 {
 		n = 0
 	}
-	if s.quota > 0 && s.acct != nil {
-		used := s.acct.Bytes(s.pubkey, s.entID)
-		if used+n > s.quota {
-			s.hitOnce.Do(func() {
-				s.acct.MarkQuota(s.pubkey, s.entID)
-				if s.logger != nil {
-					s.logger.Info("relay quota exceeded",
-						"pubkey", s.pubkey,
-						"entitlement_id", s.entID,
-						"quota", s.quota,
-						"used", used,
-					)
-				}
-			})
-			return false
+	if s.acct == nil {
+		return true
+	}
+	if s.acct.TryAdd(s.pubkey, s.entID, n, s.quota) {
+		return true
+	}
+	used := s.acct.Bytes(s.pubkey, s.entID)
+	s.hitOnce.Do(func() {
+		s.acct.MarkQuota(s.pubkey, s.entID)
+		if s.logger != nil {
+			s.logger.Info("relay quota exceeded",
+				"pubkey", s.pubkey,
+				"entitlement_id", s.entID,
+				"quota", s.quota,
+				"used", used,
+			)
 		}
-	}
-	if s.acct != nil && n > 0 {
-		s.acct.Add(s.pubkey, s.entID, n)
-	}
-	return true
+	})
+	return false
 }
 
 type quotaPacketConn struct {
@@ -96,6 +94,19 @@ func (c *quotaConn) Write(p []byte) (int, error) {
 	return c.Conn.Write(p)
 }
 
+type quotaListener struct {
+	net.Listener
+	state *quotaState
+}
+
+func (l *quotaListener) Accept() (net.Conn, error) {
+	conn, err := l.Listener.Accept()
+	if err != nil {
+		return nil, err
+	}
+	return &quotaConn{Conn: conn, state: l.state}, nil
+}
+
 // quotaGenerator wraps a pion RelayAddressGenerator with per-identity
 // byte accounting and quota enforcement.
 type quotaGenerator struct {
@@ -126,10 +137,15 @@ func (g *quotaGenerator) AllocatePacketConn(conf turn.AllocateListenerConfig) (n
 }
 
 func (g *quotaGenerator) AllocateListener(conf turn.AllocateListenerConfig) (net.Listener, net.Addr, error) {
-	if _, err := g.server.admit(conf.UserID); err != nil {
+	ent, err := g.server.admit(conf.UserID)
+	if err != nil {
 		return nil, nil, err
 	}
-	return g.inner.AllocateListener(conf)
+	ln, addr, err := g.inner.AllocateListener(conf)
+	if err != nil {
+		return nil, nil, err
+	}
+	return &quotaListener{Listener: ln, state: g.server.quotaState(ent)}, addr, nil
 }
 
 func (g *quotaGenerator) AllocateConn(conf turn.AllocateConnConfig) (net.Conn, error) {

@@ -2,6 +2,8 @@ package relay
 
 import (
 	"context"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -74,5 +76,32 @@ func TestAccountantSnapshotsHoldNoPayload(t *testing.T) {
 	all := a.AllUsage()
 	if len(all) != 1 || all[0].Bytes != 42 {
 		t.Fatalf("%+v", all)
+	}
+}
+
+func TestTryAddDoesNotOvershootQuota(t *testing.T) {
+	a := NewByteAccountant()
+	pub := testPub(t)
+	const quota int64 = 100
+	var accepted atomic.Int64
+	var wg sync.WaitGroup
+	for i := 0; i < 32; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if a.TryAdd(pub, "e1", 10, quota) {
+				accepted.Add(10)
+			}
+		}()
+	}
+	wg.Wait()
+	if accepted.Load() != quota {
+		t.Fatalf("accepted %d want %d", accepted.Load(), quota)
+	}
+	if got := a.Usage(pub).Bytes; got != quota {
+		t.Fatalf("counted %d want %d", got, quota)
+	}
+	if a.TryAdd(pub, "e1", 1, quota) {
+		t.Fatal("accepted bytes past quota")
 	}
 }

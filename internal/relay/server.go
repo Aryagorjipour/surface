@@ -155,6 +155,14 @@ func (s *Server) Addr() net.Addr {
 	return s.udp.LocalAddr()
 }
 
+// TCPAddr is the bound TCP address, or nil when TCP is not listening.
+func (s *Server) TCPAddr() net.Addr {
+	if s == nil || s.tcp == nil {
+		return nil
+	}
+	return s.tcp.Addr()
+}
+
 // Realm is the TURN realm.
 func (s *Server) Realm() string {
 	if s == nil {

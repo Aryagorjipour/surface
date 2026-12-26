@@ -57,8 +57,18 @@ func (a *ByteAccountant) clock() time.Time {
 
 // Add records n relayed payload bytes for pubkey and entitlementID.
 func (a *ByteAccountant) Add(pubkey, entitlementID string, n int64) {
-	if a == nil || pubkey == "" || n <= 0 {
-		return
+	_ = a.TryAdd(pubkey, entitlementID, n, 0)
+}
+
+// TryAdd records n relayed payload bytes when the identity is still within quota.
+// A quota of 0 or less is unlimited. The check and the increment happen under
+// one lock so concurrent packets cannot overshoot the quota.
+func (a *ByteAccountant) TryAdd(pubkey, entitlementID string, n, quota int64) bool {
+	if n < 0 {
+		n = 0
+	}
+	if a == nil || pubkey == "" {
+		return quota <= 0 || n == 0
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -71,8 +81,14 @@ func (a *ByteAccountant) Add(pubkey, entitlementID string, n int64) {
 		row = &usageRow{}
 		a.rows[key] = row
 	}
-	row.bytes += n
-	row.updatedAt = a.clock()
+	if quota > 0 && row.bytes+n > quota {
+		return false
+	}
+	if n > 0 {
+		row.bytes += n
+		row.updatedAt = a.clock()
+	}
+	return true
 }
 
 // MarkQuota records that pubkey hit its byte quota.
