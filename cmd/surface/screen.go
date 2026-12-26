@@ -120,7 +120,7 @@ func newScreen(a *app) screen {
 		height: 24,
 		myKey:  key,
 		lines: []string{
-			"commands: lookup <key> | connect <key> | accept <id> | reject <id> | fingerprint [key] | label <name> <key> | trust <name> | quit",
+			"commands: lookup <key> | connect <key> | accept <id> | reject <id> | fingerprint [key] | safety <key> | verify <key> | unverify <key> | start <key> <text> | label <name> <key> | trust <name> | quit",
 			"(in chat: type messages; /chats /focus /quit; lobby verbs still work)",
 		},
 	}

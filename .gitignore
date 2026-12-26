@@ -37,6 +37,7 @@ data/
 surface-identity/
 surface-limits/
 surface-peers/
+surface-prekeys/
 *.enc
 .env
 bin/

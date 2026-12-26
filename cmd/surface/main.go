@@ -50,20 +50,26 @@ type handshakeBind struct {
 }
 
 type app struct {
-	base         string
-	myKey        string
-	listenAddr   hostport.Addr
-	token        string
-	heartbeat    time.Duration
-	resumeWindow time.Duration
-	pendingPoll  time.Duration
-	logger       *slog.Logger
-	ctx          context.Context
-	cancel       context.CancelFunc
-	identity     *ecdh.PrivateKey
-	direct       shared.CertPair
-	directSecure bool
-	directRoots  *x509.CertPool
+	base          string
+	myKey         string
+	listenAddr    hostport.Addr
+	token         string
+	heartbeat     time.Duration
+	resumeWindow  time.Duration
+	pendingPoll   time.Duration
+	logger        *slog.Logger
+	ctx           context.Context
+	cancel        context.CancelFunc
+	identity      *ecdh.PrivateKey
+	sessionID     *session.Identity
+	prekeys       *session.PreKeyStore
+	prekeyRoot    string
+	offlineMu     sync.Mutex
+	offline       map[string]*offlineSession
+	offlineLoaded bool
+	direct        shared.CertPair
+	directSecure  bool
+	directRoots   *x509.CertPool
 
 	mu            sync.Mutex
 	presence      string
@@ -105,6 +111,7 @@ type app struct {
 	pinnedKeys    map[string]struct{}
 	pinRedirects  map[string]string
 	pendingPins   map[string]pendingPin
+	verifiedPins  map[string]verifiedPin
 	seenInvites   map[string]bool
 	heldInvites   map[string]savedCaller
 	warnedInvite  map[string]bool
@@ -148,7 +155,7 @@ func run(args []string, lookup func(string) (string, bool), logger *slog.Logger,
 	if err := shared.RequireListenTLS(listenAddr.String(), cfg.direct, cfg.insecure); err != nil {
 		return err
 	}
-	identity, err := loadIdentity(lookup, cfg.rest[1])
+	identity, sessionID, err := loadSessionIdentity(lookup, cfg.rest[1])
 	if err != nil {
 		return err
 	}
@@ -182,6 +189,8 @@ func run(args []string, lookup func(string) (string, bool), logger *slog.Logger,
 		cancel:       cancel,
 		presence:     "available",
 		identity:     identity,
+		sessionID:    sessionID,
+		offline:      map[string]*offlineSession{},
 		direct:       cfg.direct,
 		directSecure: cfg.direct.Cert != "",
 		directRoots:  roots,
@@ -207,6 +216,9 @@ func run(args []string, lookup func(string) (string, bool), logger *slog.Logger,
 	if err := a.register("available"); err != nil {
 		return err
 	}
+	if err := a.publishLocalPreKeys(); err != nil && logger != nil {
+		logger.Warn("prekeys", "err", err)
+	}
 	a.syncBoxSession()
 	logger.Info("registered")
 	if stdinTerminal(stdin) {
@@ -219,7 +231,7 @@ func run(args []string, lookup func(string) (string, bool), logger *slog.Logger,
 		return a.serveDesk(stdin, os.Stdout)
 	}
 
-	fmt.Println("commands: lookup <key> | connect <key> | accept <id> | reject <id> | fingerprint [key] | label <name> <key> | trust <name> | quit")
+	fmt.Println("commands: lookup <key> | connect <key> | accept <id> | reject <id> | fingerprint [key] | safety <key> | verify <key> | unverify <key> | start <key> <text> | label <name> <key> | trust <name> | quit")
 	fmt.Println("(in chat: type messages; /chats /focus /quit; lobby verbs still work)")
 
 	sc := bufio.NewScanner(stdin)
@@ -335,7 +347,7 @@ func parseLobbyVerb(line string) (string, []string, bool) {
 		return "", nil, false
 	}
 	switch parts[0] {
-	case "quit", "exit", "lookup", "connect", "accept", "reject", "fingerprint", "label", "trust":
+	case "quit", "exit", "lookup", "connect", "accept", "reject", "fingerprint", "safety", "verify", "unverify", "start", "label", "trust":
 		return parts[0], parts[1:], true
 	default:
 		return "", nil, false
@@ -451,6 +463,40 @@ func (a *app) handleLobbyVerb(verb string, rest []string) error {
 			ref = rest[0]
 		}
 		a.showFingerprint(ref)
+	case "safety":
+		if len(rest) != 1 {
+			a.println("usage: safety <key>")
+			return nil
+		}
+		a.showSafety(rest[0])
+	case "verify":
+		if len(rest) != 1 {
+			a.println("usage: verify <key>")
+			return nil
+		}
+		if err := a.markSafetyVerified(rest[0]); err != nil {
+			a.println("verify error:", err)
+			return nil
+		}
+		a.println("verified", rest[0])
+	case "unverify":
+		if len(rest) != 1 {
+			a.println("usage: unverify <key>")
+			return nil
+		}
+		if err := a.clearSafetyVerified(rest[0]); err != nil {
+			a.println("unverify error:", err)
+			return nil
+		}
+		a.println("unverified", rest[0])
+	case "start":
+		if len(rest) < 2 {
+			a.println("usage: start <key> <text>")
+			return nil
+		}
+		if err := a.startOffline(rest[0], strings.Join(rest[1:], " ")); err != nil {
+			a.println("start error:", err)
+		}
 	case "label":
 		if len(rest) != 2 {
 			a.println("usage: label <name> <key>")
@@ -645,10 +691,20 @@ func (a *app) collect() {
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	var envelopes []mailboxclient.Delivered
 	err := box.Collect(ctx, func(d mailboxclient.Delivered) error {
+		if _, ok, decErr := mailboxclient.DecodeSessionLine(d.Text); decErr != nil {
+			return nil
+		} else if ok {
+			envelopes = append(envelopes, d)
+			return nil
+		}
 		a.say("left:", d.From, d.Text)
 		return nil
 	})
+	if err == nil {
+		a.openOfflineEnvelopes(envelopes)
+	}
 	if err != nil && a.logger != nil {
 		a.logger.Warn("mailbox", "op", "collect", "class", mailboxclient.Class(err))
 	}
@@ -827,11 +883,12 @@ func (a *app) ensureIdentity() error {
 	if a == nil || a.identity != nil {
 		return nil
 	}
-	key, err := loadIdentity(os.LookupEnv, a.myKey)
+	key, sessionID, err := loadSessionIdentity(os.LookupEnv, a.myKey)
 	if err != nil {
 		return err
 	}
 	a.identity = key
+	a.sessionID = sessionID
 	return nil
 }
 

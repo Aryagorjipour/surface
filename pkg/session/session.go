@@ -4,8 +4,8 @@
 // ([PublicText]). Handshake state is the exported [Handshake] type.
 //
 // Live chats still use [Session] (wire version 2). Asynchronous X3DH initiation,
-// the Double Ratchet, and safety numbers live alongside that codec for later
-// mailbox and connector wiring. Those APIs do not change [Session] frames.
+// the Double Ratchet, safety numbers, and mailbox envelopes live alongside that
+// codec. Those APIs do not change [Session] frames.
 //
 // This is a pre-release internal API. It is not yet tagged or released as a
 // public module.

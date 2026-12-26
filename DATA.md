@@ -6,7 +6,8 @@ This page lists stored data for v0.3.0. Run steps are in [deployments/README.md]
 
 The supported connector topology is a single node. Peers live in SQLite
 or libSQL. Pending connect requests stay in process memory. ICE signaling
-state and the rate limiter are also process-local.
+state, published prekey bundles, and the rate limiter are also
+process-local.
 
 Redis is optional. It provides two things: pending connect requests
 survive a connector restart, and the connector keeps a peer cache.
@@ -57,6 +58,12 @@ The key `req:<id>` holds one request. The value is AES-GCM, using the same `encr
 The key `pending:<to_key>` is a set of request ids. Those ids are plaintext.
 
 The TTL is the request lifetime. The default is 10 minutes.
+
+## Prekey bundles
+
+`PUT /prekeys` and `POST /prekeys` store the caller's X3DH identity key, signing key, signed prekey, signed-prekey signature, and unused one-time prekey public keys. The identity key must match the S01 session. `GET /prekeys/{pubkey}` returns that public bundle and removes at most one unused one-time prekey. Consumed one-time prekey ids stay recorded so a later upload cannot hand the same id out again.
+
+Without Redis, those rows live in connector process memory and a restart drops them. When Redis is on, the connector keeps the same public material under `pkb:`, `pku:`, `pkh:`, and `pkc:` so a restart can still serve published bundles. Private prekey halves stay on the `surface` machine in `surface-prekeys/<my-key>/store.json`.
 
 ## Process memory
 
@@ -114,9 +121,9 @@ If the variable is unset or blank, `surface` uses `surface-identity/<my-key>`. A
 
 `surface` keeps `surface-peers/<my-key>/pins.json` in its working directory. The file mode is 0600. The directory mode is 0700. The connector does not read this file.
 
-The file stores pinned peer public keys and local display labels. Peers are identified by the unpadded base64url public key. Labels stay local to the client.
+The file stores pinned peer public keys, local display labels, and optional verified safety numbers with timestamps. Peers are identified by the unpadded base64url public key. Labels stay local to the client.
 
-The first time a peer key or local label is seen, `surface` records that public key. A later lookup, connect, accept, or label bind that presents a different identity key does not overwrite the pin. The client prints both fingerprints and waits for `trust`. `fingerprint` prints a short grouped hash of a public key.
+The first time a peer key or local label is seen, `surface` records that public key. A later lookup, connect, accept, or label bind that presents a different identity key does not overwrite the pin. The client prints both fingerprints, clears any verified safety number, and waits for `trust`. `fingerprint` prints a short grouped hash of a public key. `safety` prints the 60-digit safety number.
 
 ## Connector token
 
