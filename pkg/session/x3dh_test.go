@@ -19,7 +19,7 @@ func TestAsyncOfflineX3DH(t *testing.T) {
 		t.Fatal("expected a one-time prekey")
 	}
 
-	initial, aliceR, err := InitiateX3DH(alice, bundle, InitiateOpts{FirstPlaintext: []byte("hello-offline")})
+	initial, aliceR, err := InitiateX3DH(alice, bundle, X3DHOptions{FirstPlaintext: []byte("hello-offline")})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -28,7 +28,7 @@ func TestAsyncOfflineX3DH(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	plain, bobR, err := RespondX3DH(store, initial)
+	plain, bobR, err := RespondX3DH(store, initial, X3DHOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -59,14 +59,14 @@ func TestOneTimePreKeySingleUseAndBadSignature(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	initial, _, err := InitiateX3DH(alice, bundle, InitiateOpts{FirstPlaintext: []byte("once")})
+	initial, _, err := InitiateX3DH(alice, bundle, X3DHOptions{FirstPlaintext: []byte("once")})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err = RespondX3DH(store, initial); err != nil {
+	if _, _, err = RespondX3DH(store, initial, X3DHOptions{}); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err = RespondX3DH(store, initial); !errors.Is(err, ErrOneTimePreKeyReused) {
+	if _, _, err = RespondX3DH(store, initial, X3DHOptions{}); !errors.Is(err, ErrOneTimePreKeyReused) {
 		t.Fatalf("reuse err %v", err)
 	}
 
@@ -79,7 +79,7 @@ func TestOneTimePreKeySingleUseAndBadSignature(t *testing.T) {
 		t.Fatal(err)
 	}
 	bad.SignedPreKeySig[0] ^= 0xff
-	if _, _, err = InitiateX3DH(other, bad, InitiateOpts{FirstPlaintext: []byte("nope")}); !errors.Is(err, ErrInvalidPreKeySignature) {
+	if _, _, err = InitiateX3DH(other, bad, X3DHOptions{FirstPlaintext: []byte("nope")}); !errors.Is(err, ErrInvalidPreKeySignature) {
 		t.Fatalf("bad sig err %v", err)
 	}
 
@@ -93,12 +93,12 @@ func TestOneTimePreKeySingleUseAndBadSignature(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	freshMsg, _, err := InitiateX3DH(freshAlice, freshBundle, InitiateOpts{FirstPlaintext: []byte("id")})
+	freshMsg, _, err := InitiateX3DH(freshAlice, freshBundle, X3DHOptions{FirstPlaintext: []byte("id")})
 	if err != nil {
 		t.Fatal(err)
 	}
 	freshMsg.OneTimePreKeyID = 99
-	if _, _, err = RespondX3DH(freshStore, freshMsg); !errors.Is(err, ErrUnknownPreKey) {
+	if _, _, err = RespondX3DH(freshStore, freshMsg, X3DHOptions{}); !errors.Is(err, ErrUnknownPreKey) {
 		t.Fatalf("unknown opk err %v", err)
 	}
 }
@@ -112,11 +112,11 @@ func TestX3DHWithoutOneTimePreKey(t *testing.T) {
 	if bundle.HasOneTimePreKey() {
 		t.Fatal("unexpected one-time prekey")
 	}
-	initial, aliceR, err := InitiateX3DH(alice, bundle, InitiateOpts{FirstPlaintext: []byte("no-opk")})
+	initial, aliceR, err := InitiateX3DH(alice, bundle, X3DHOptions{FirstPlaintext: []byte("no-opk")})
 	if err != nil {
 		t.Fatal(err)
 	}
-	plain, bobR, err := RespondX3DH(store, initial)
+	plain, bobR, err := RespondX3DH(store, initial, X3DHOptions{})
 	if err != nil || string(plain) != "no-opk" {
 		t.Fatalf("respond %q %v", plain, err)
 	}
@@ -140,14 +140,22 @@ func TestOptionalPQSecretRoundTrip(t *testing.T) {
 		t.Fatal(err)
 	}
 	pq := bytes.Repeat([]byte{0x5a}, 32)
-	initial, aliceR, err := InitiateX3DH(alice, bundle, InitiateOpts{
+	ct := []byte("opaque-mlkem-ciphertext")
+	initial, aliceR, err := InitiateX3DH(alice, bundle, X3DHOptions{
 		FirstPlaintext:   []byte("pq-slot"),
 		OptionalPQSecret: pq,
+		PQCiphertext:     ct,
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	plain, bobR, err := RespondX3DH(store, initial)
+	if !bytes.Equal(initial.PQCiphertext, ct) {
+		t.Fatal("initial message dropped the PQ ciphertext")
+	}
+	if bytes.Contains(initialWireBytes(initial), pq) {
+		t.Fatal("initial message carried the PQ shared secret")
+	}
+	plain, bobR, err := RespondX3DH(store, initial, X3DHOptions{OptionalPQSecret: pq})
 	if err != nil || string(plain) != "pq-slot" {
 		t.Fatalf("pq respond %q %v", plain, err)
 	}
@@ -168,17 +176,60 @@ func TestOptionalPQSecretRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	initial2, _, err := InitiateX3DH(alice2, bundle2, InitiateOpts{
+	initial2, _, err := InitiateX3DH(alice2, bundle2, X3DHOptions{
 		FirstPlaintext:   []byte("pq-slot"),
 		OptionalPQSecret: pq,
+		PQCiphertext:     ct,
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	initial2.OptionalPQSecret = nil
-	if _, _, err = RespondX3DH(store2, initial2); err == nil {
-		t.Fatal("responder opened a message after dropping the PQ slot")
+	if _, _, err = RespondX3DH(store2, initial2, X3DHOptions{}); err == nil {
+		t.Fatal("responder opened a PQ message without the local shared secret")
 	}
+}
+
+func TestFailedInitialDecryptLeavesOPKUnused(t *testing.T) {
+	alice, _, store := identities(t)
+	if err := store.GenerateOneTimePreKeys(1); err != nil {
+		t.Fatal(err)
+	}
+	bundle, err := store.Bundle()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bundle.HasOneTimePreKey() {
+		t.Fatal("expected a one-time prekey")
+	}
+	bad, _, err := InitiateX3DH(alice, bundle, X3DHOptions{FirstPlaintext: []byte("tampered")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	bad.Payload.Ciphertext[len(bad.Payload.Ciphertext)-1] ^= 0xff
+	if _, _, err = RespondX3DH(store, bad, X3DHOptions{}); err == nil {
+		t.Fatal("tampered initial payload opened")
+	}
+	good, _, err := InitiateX3DH(alice, bundle, X3DHOptions{FirstPlaintext: []byte("retry")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if good.OneTimePreKeyID != bundle.OneTimePreKeyID {
+		t.Fatal("retry used a different one-time prekey")
+	}
+	plain, _, err := RespondX3DH(store, good, X3DHOptions{})
+	if err != nil || string(plain) != "retry" {
+		t.Fatalf("opk after failed decrypt %q %v", plain, err)
+	}
+}
+
+func initialWireBytes(msg *X3DHInitialMessage) []byte {
+	var out []byte
+	out = append(out, msg.IdentityKey...)
+	out = append(out, msg.EphemeralKey...)
+	out = append(out, msg.PQCiphertext...)
+	out = append(out, msg.Payload.Header.Canonical()...)
+	out = append(out, msg.Payload.Ciphertext...)
+	return out
 }
 
 func TestOptionalPQSecretChangesSharedSecret(t *testing.T) {

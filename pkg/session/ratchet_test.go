@@ -2,6 +2,8 @@ package session
 
 import (
 	"bytes"
+	"crypto/ecdh"
+	"crypto/rand"
 	"errors"
 	"testing"
 )
@@ -18,8 +20,20 @@ func TestPostCompromiseSecurity(t *testing.T) {
 
 	aliceR.mu.Lock()
 	leakedCKS := append([]byte(nil), aliceR.cks...)
+	leakedAD := append([]byte(nil), aliceR.ad...)
 	leakedState := aliceR.cloneLocked()
 	aliceR.mu.Unlock()
+
+	before, err := aliceR.Encrypt([]byte("still-on-leaked-chain"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !openWithChain(leakedCKS, leakedAD, before) {
+		t.Fatal("leaked chain key failed to open a pre-ratchet message")
+	}
+	if _, err := bobR.Decrypt(before); err != nil {
+		t.Fatal(err)
+	}
 
 	reply, err := bobR.Encrypt([]byte("bob-ratchet"))
 	if err != nil {
@@ -40,7 +54,7 @@ func TestPostCompromiseSecurity(t *testing.T) {
 	if _, err := leakedState.Decrypt(after); err == nil {
 		t.Fatal("leaked ratchet state opened a post-ratchet message")
 	}
-	if openWithChain(leakedCKS, after) {
+	if openWithChain(leakedCKS, leakedAD, after) {
 		t.Fatal("leaked chain key opened a post-ratchet message")
 	}
 }
@@ -116,14 +130,14 @@ func establishedRatchetsWithSkip(t *testing.T, maxSkip int) (*Ratchet, *Ratchet)
 	if err != nil {
 		t.Fatal(err)
 	}
-	initial, aliceR, err := InitiateX3DH(alice, bundle, InitiateOpts{
+	initial, aliceR, err := InitiateX3DH(alice, bundle, X3DHOptions{
 		FirstPlaintext: []byte("init"),
 		MaxSkip:        maxSkip,
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	plain, bobR, err := RespondX3DH(store, initial)
+	plain, bobR, err := RespondX3DH(store, initial, X3DHOptions{})
 	if err != nil || string(plain) != "init" {
 		t.Fatalf("init %q %v", plain, err)
 	}
@@ -141,14 +155,47 @@ func establishedRatchetsWithSkip(t *testing.T, maxSkip int) (*Ratchet, *Ratchet)
 	return aliceR, bobR
 }
 
-func openWithChain(chainKey []byte, msg RatchetMessage) bool {
+func openWithChain(chainKey, ad []byte, msg RatchetMessage) bool {
 	if len(chainKey) != 32 {
 		return false
 	}
 	mk, _ := kdfCK(chainKey)
 	defer clear(mk)
-	_, err := openRatchet(mk, msg.Ciphertext, msg.Header.Canonical())
+	aad := append(append([]byte(nil), ad...), msg.Header.Canonical()...)
+	_, err := openRatchet(mk, msg.Ciphertext, aad)
 	return err == nil
+}
+
+func TestForgedRemoteRatchetKeyLeavesSessionHealthy(t *testing.T) {
+	aliceR, bobR := establishedRatchets(t)
+	good, err := aliceR.Encrypt([]byte("valid"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	forged := good
+	bogus, err := ecdh.X25519().GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	copy(forged.Header.DH[:], bogus.PublicKey().Bytes())
+	if bytes.Equal(forged.Header.DH[:], good.Header.DH[:]) {
+		t.Fatal("forged header kept the real ratchet key")
+	}
+	if _, err := bobR.Decrypt(forged); err == nil {
+		t.Fatal("forged remote ratchet key opened")
+	}
+	got, err := bobR.Decrypt(good)
+	if err != nil || string(got) != "valid" {
+		t.Fatalf("healthy after forged DHr %q %v", got, err)
+	}
+	next, err := aliceR.Encrypt([]byte("after-forge"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err = bobR.Decrypt(next)
+	if err != nil || string(got) != "after-forge" {
+		t.Fatalf("next after forged DHr %q %v", got, err)
+	}
 }
 
 func TestRatchetRejectsTamperedHeader(t *testing.T) {

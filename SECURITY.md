@@ -64,7 +64,7 @@ Separate Double Ratchet header encryption is deferred. An observer of a decrypte
 ### Signal properties not met
 
 - Sealed sender is out of scope. Chat does not traverse the connector, and S09-1 does not hide sender identity from the peer or from a party that already sees the direct path.
-- Post-quantum key agreement is S10. X3DH keeps an optional PQ shared-secret slot (`OptionalPQSecret`) and a distinct HKDF info string so ML-KEM can be added without changing domain separation.
+- Post-quantum key agreement is S10. X3DH keeps a local optional PQ shared-secret slot (`OptionalPQSecret`) and an optional opaque `PQCiphertext` on the initial message. The shared secret is never serialized onto the wire. A distinct HKDF info string lets ML-KEM land without changing domain separation.
 - An external cryptographic audit is still pending. Do not market this implementation as "Signal-level" until that audit is done.
 
 X3DH uses HKDF-SHA256 with the Signal `0xFF*32` prefix, salt of 32 zero bytes, and info `surface-x3dh-v1` (or `surface-x3dh-v1-pq` when the PQ slot is filled). Signed prekeys are Ed25519 signatures over `surface-spk-v1 || IdentityKey || IdentitySignKey || SignedPreKeyID || SignedPreKey`, which binds the signing key to the X25519 identity. Safety numbers iterate SHA-256 5200 times and display 60 decimal digits.

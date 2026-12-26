@@ -207,10 +207,12 @@ func (s *PreKeyStore) Bundle() (PreKeyBundle, error) {
 	return bundle, nil
 }
 
-// InitiateOpts configures [InitiateX3DH].
-type InitiateOpts struct {
-	// OptionalPQSecret is the PQXDH shared-secret slot for S10. Empty keeps classic X3DH.
+// X3DHOptions configures [InitiateX3DH] and [RespondX3DH].
+type X3DHOptions struct {
+	// OptionalPQSecret is the local PQXDH shared secret for S10. It is never placed on the wire.
 	OptionalPQSecret []byte
+	// PQCiphertext is the optional opaque ML-KEM ciphertext S10 will carry on the initial message.
+	PQCiphertext []byte
 	// FirstPlaintext is the first Double Ratchet payload carried in the initial message.
 	FirstPlaintext []byte
 	// MaxSkip and MaxStoredSkipped override the ratchet defaults when non-zero.
@@ -219,6 +221,7 @@ type InitiateOpts struct {
 }
 
 // X3DHInitialMessage is Alice's first message to an offline Bob.
+// PQCiphertext may carry an opaque KEM ciphertext. The PQ shared secret is never included.
 type X3DHInitialMessage struct {
 	IdentityKey      []byte
 	EphemeralKey     []byte
@@ -226,11 +229,11 @@ type X3DHInitialMessage struct {
 	OneTimePreKeyID  uint32
 	HasOneTimePreKey bool
 	Payload          RatchetMessage
-	OptionalPQSecret []byte
+	PQCiphertext     []byte
 }
 
 // InitiateX3DH verifies bobBundle, derives the X3DH secret, and starts Alice's Double Ratchet.
-func InitiateX3DH(alice *Identity, bobBundle PreKeyBundle, opts InitiateOpts) (*X3DHInitialMessage, *Ratchet, error) {
+func InitiateX3DH(alice *Identity, bobBundle PreKeyBundle, opts X3DHOptions) (*X3DHInitialMessage, *Ratchet, error) {
 	if alice == nil || alice.priv == nil {
 		return nil, nil, ErrRefused
 	}
@@ -262,11 +265,11 @@ func InitiateX3DH(alice *Identity, bobBundle PreKeyBundle, opts InitiateOpts) (*
 		return nil, nil, err
 	}
 	msg := &X3DHInitialMessage{
-		IdentityKey:      alice.PublicKey(),
-		EphemeralKey:     append([]byte(nil), eph.PublicKey().Bytes()...),
-		SignedPreKeyID:   bobBundle.SignedPreKeyID,
-		Payload:          payload,
-		OptionalPQSecret: append([]byte(nil), opts.OptionalPQSecret...),
+		IdentityKey:    alice.PublicKey(),
+		EphemeralKey:   append([]byte(nil), eph.PublicKey().Bytes()...),
+		SignedPreKeyID: bobBundle.SignedPreKeyID,
+		Payload:        payload,
+		PQCiphertext:   append([]byte(nil), opts.PQCiphertext...),
 	}
 	if bobBundle.HasOneTimePreKey() {
 		msg.HasOneTimePreKey = true
@@ -277,7 +280,7 @@ func InitiateX3DH(alice *Identity, bobBundle PreKeyBundle, opts InitiateOpts) (*
 
 // RespondX3DH recomputes the X3DH secret, consumes a one-time prekey at most once,
 // starts Bob's Double Ratchet, and decrypts the initial payload.
-func RespondX3DH(store *PreKeyStore, msg *X3DHInitialMessage) ([]byte, *Ratchet, error) {
+func RespondX3DH(store *PreKeyStore, msg *X3DHInitialMessage, opts X3DHOptions) ([]byte, *Ratchet, error) {
 	if store == nil || msg == nil {
 		return nil, nil, ErrRefused
 	}
@@ -306,7 +309,7 @@ func RespondX3DH(store *PreKeyStore, msg *X3DHInitialMessage) ([]byte, *Ratchet,
 			return nil, nil, ErrUnknownPreKey
 		}
 	}
-	sk, ad, err := x3dhBob(store.identity.priv, spk, opk, msg)
+	sk, ad, err := x3dhBob(store.identity.priv, spk, opk, msg, opts.OptionalPQSecret)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -419,7 +422,7 @@ func x3dhAlice(aliceIK, eph *ecdh.PrivateKey, bundle PreKeyBundle, pq []byte) (s
 	return sk, ad, nil
 }
 
-func x3dhBob(bobIK, spk, opk *ecdh.PrivateKey, msg *X3DHInitialMessage) (sk, ad []byte, err error) {
+func x3dhBob(bobIK, spk, opk *ecdh.PrivateKey, msg *X3DHInitialMessage, pqSecret []byte) (sk, ad []byte, err error) {
 	aliceIK, err := ecdh.X25519().NewPublicKey(msg.IdentityKey)
 	if err != nil {
 		return nil, nil, ErrRefused
@@ -454,7 +457,7 @@ func x3dhBob(bobIK, spk, opk *ecdh.PrivateKey, msg *X3DHInitialMessage) (sk, ad 
 		}
 		defer clear(dh4)
 	}
-	sk, err = deriveX3DHSecret(dh1, dh2, dh3, dh4, msg.OptionalPQSecret)
+	sk, err = deriveX3DHSecret(dh1, dh2, dh3, dh4, pqSecret)
 	if err != nil {
 		return nil, nil, err
 	}
