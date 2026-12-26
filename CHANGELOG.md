@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-26
+
+**The Turning Key**
+
+This release closes out S05 (explicit optional Redis and single-node connector topology), S06 (pairwise small groups up to 32), S08 (operator TURN relay and ICE NAT traversal), S09 (X3DH prekeys, Double Ratchet, offline mailbox start, and symmetric Safety Numbers), and S10 (hybrid post-quantum `X25519 + ML-KEM-1024` PQXDH and nested `crypto/hpke` mailbox seal, Go stdlib only). v0.4.0 is MIT-licensed. The X3DH, Double Ratchet, and hybrid PQ implementations have internal reviews (`docs/reviews/s09-crypto-review.md`, `docs/reviews/s10-pq-review.md`, `docs/reviews/s10-pq-measurements.md`) and have not had an external cryptographic audit yet.
+
 ### Added
 
 - Connector and `pkg/connectorclient` publish and fetch optional signed ML-KEM-1024 prekeys (`pq_prekey_id`, `pq_prekey`, `pq_prekey_sig`). Upload verifies the full bundle and rejects a partial or invalid PQ bundle with `400`. Classic S09 bundles stay accepted.
@@ -27,6 +33,10 @@
 - `--punch` is accepted and ignored. The custom UDP ticket punch and the cleartext TCP relay header path are no longer used for chat.
 - Redis enablement is explicit. `SURFACE_REDIS=on|off` is trimmed and case-insensitive. `SURFACE_REDIS=off` disables Redis even when an address is set. `SURFACE_REDIS=on` requires a non-empty address. When `SURFACE_REDIS` is unset, a non-empty address enables Redis. `redis:6379` is a real address.
 - The supported connector topology is a single node. Redis stays optional and only keeps pending requests across a restart and a peer cache. Chat sessions never traverse the connector; reconnect and resume stay in `pkg/session`.
+
+### Internal
+
+- The packages under `pkg/` remain internal and pre-release. They are not a public or stable Go library yet. Public library release waits on S11.
 
 ## [0.3.0] - 2026-12-25
 
@@ -145,7 +155,8 @@ First public release.
 - After both peers accept, they talk directly.
 - A local run of the connector is published under `deployments/`, with a cache and a secret store beside it. The chat program itself is not part of that local stack.
 
-[Unreleased]: https://github.com/Aryagorjipour/surface/compare/v0.3.0...HEAD
+[Unreleased]: https://github.com/Aryagorjipour/surface/compare/v0.4.0...HEAD
+[0.4.0]: https://github.com/Aryagorjipour/surface/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/Aryagorjipour/surface/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/Aryagorjipour/surface/compare/v0.1.1...v0.2.0
 [0.1.1]: https://github.com/Aryagorjipour/surface/compare/v0.1.0...v0.1.1
