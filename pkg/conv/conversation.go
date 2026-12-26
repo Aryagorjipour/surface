@@ -54,6 +54,7 @@ type Conversation struct {
 	ended     bool
 	bootstrap bool
 	budget    time.Time
+	groupSink func(peer, payload string) error
 }
 
 // AttachReq is the input to [Registry.Attach].
@@ -92,6 +93,37 @@ func (c *Conversation) SendText(line string) error {
 	case <-c.ctx.Done():
 		return c.ctx.Err()
 	}
+}
+
+// SendGroup seals a group payload on the live carrier.
+// Unlike SendText, it does not queue during resume and does not enter the 1:1 transcript.
+func (c *Conversation) SendGroup(payload string) error {
+	if c == nil {
+		return errors.New("conversation ended")
+	}
+	done := make(chan error, 1)
+	select {
+	case c.inbox <- cmdSendGroup{payload: payload, done: done}:
+		select {
+		case err := <-done:
+			return err
+		case <-c.ctx.Done():
+			return c.ctx.Err()
+		}
+	case <-c.ctx.Done():
+		return c.ctx.Err()
+	}
+}
+
+// SetGroupSink routes inbound group payloads to sink.
+// Ordinary 1:1 lines stay on the conversation event path.
+func (c *Conversation) SetGroupSink(sink func(peer, payload string) error) {
+	if c == nil {
+		return
+	}
+	c.stateMu.Lock()
+	c.groupSink = sink
+	c.stateMu.Unlock()
 }
 
 // Quit ends this conversation and writes an end frame when the carrier is live.
@@ -188,6 +220,12 @@ func (c *Conversation) run() {
 					cmd.done <- c.doSend(cmd.line)
 				} else {
 					_ = c.doSend(cmd.line)
+				}
+			case cmdSendGroup:
+				if cmd.done != nil {
+					cmd.done <- c.doSendGroup(cmd.payload)
+				} else {
+					_ = c.doSendGroup(cmd.payload)
 				}
 			case cmdQuit:
 				c.doQuit()
@@ -294,12 +332,45 @@ func (c *Conversation) readLoop(conn transport.Transport, gen uint64) {
 			return
 		}
 		if display {
+			if c.deliverGroup(text) {
+				continue
+			}
 			c.stateMu.Lock()
 			c.lines = append(c.lines, "peer: "+text)
 			c.stateMu.Unlock()
 			c.emit(EvPeerLine, text)
 		}
 	}
+}
+
+func (c *Conversation) deliverGroup(text string) bool {
+	if !isGroupPayload(text) {
+		return false
+	}
+	c.stateMu.Lock()
+	sink := c.groupSink
+	peer := c.peer
+	c.stateMu.Unlock()
+	if sink == nil {
+		return false
+	}
+	_ = sink(peer, text)
+	return true
+}
+
+func (c *Conversation) doSendGroup(payload string) error {
+	c.stateMu.Lock()
+	live, ok := c.carrier.(carrierLive)
+	sess := c.sess
+	c.stateMu.Unlock()
+	if !ok || sess == nil || live.conn == nil {
+		return errors.New("send failed")
+	}
+	frame, err := session.Seal(sess, payload, session.Highest(sess))
+	if err != nil {
+		return err
+	}
+	return live.conn.Write(c.ctx, frame)
 }
 
 func (c *Conversation) doSend(line string) error {
@@ -588,6 +659,13 @@ type cmdSend struct {
 }
 
 func (cmdSend) convCmd() {}
+
+type cmdSendGroup struct {
+	payload string
+	done    chan error
+}
+
+func (cmdSendGroup) convCmd() {}
 
 type cmdQuit struct{}
 
