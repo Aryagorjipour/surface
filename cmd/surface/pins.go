@@ -266,15 +266,6 @@ func (a *app) inspectPeerPin(ref, presented string) error {
 func (a *app) inspectPeerPinLocked(ref, presented string) (string, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	if a.pinnedKeys == nil {
-		a.pinnedKeys = map[string]struct{}{}
-	}
-	if a.labels == nil {
-		a.labels = map[string]string{}
-	}
-	if a.pinRedirects == nil {
-		a.pinRedirects = map[string]string{}
-	}
 	pinned := ""
 	if session.ValidPublic(ref) {
 		if redirected := a.pinRedirects[ref]; redirected != "" {
@@ -290,7 +281,7 @@ func (a *app) inspectPeerPinLocked(ref, presented string) (string, error) {
 			if pinned == "" {
 				pinned = ref
 			}
-			return a.stageKeyChangeLocked(ref, pinned, presented, "")
+			return readOnlyKeyChangeWarning(ref, pinned, presented), errKeyChanged
 		}
 		return "", nil
 	}
@@ -298,9 +289,21 @@ func (a *app) inspectPeerPinLocked(ref, presented string) (string, error) {
 		pinned = key
 	}
 	if pinned != "" && pinned != presented {
-		return a.stageKeyChangeLocked(ref, pinned, presented, "")
+		return readOnlyKeyChangeWarning(ref, pinned, presented), errKeyChanged
 	}
 	return "", nil
+}
+
+func readOnlyKeyChangeWarning(ref, oldKey, newKey string) string {
+	oldPrint, err := fingerprintOf(oldKey)
+	if err != nil {
+		oldPrint = oldKey
+	}
+	newPrint, err := fingerprintOf(newKey)
+	if err != nil {
+		newPrint = newKey
+	}
+	return keyChangeWarning(ref, oldPrint, newPrint, "")
 }
 
 func (a *app) checkPeerPin(ref, presented string) error {

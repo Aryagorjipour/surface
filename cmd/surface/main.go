@@ -50,25 +50,26 @@ type handshakeBind struct {
 }
 
 type app struct {
-	base         string
-	myKey        string
-	listenAddr   hostport.Addr
-	token        string
-	heartbeat    time.Duration
-	resumeWindow time.Duration
-	pendingPoll  time.Duration
-	logger       *slog.Logger
-	ctx          context.Context
-	cancel       context.CancelFunc
-	identity     *ecdh.PrivateKey
-	sessionID    *session.Identity
-	prekeys      *session.PreKeyStore
-	prekeyRoot   string
-	offlineMu    sync.Mutex
-	offline      map[string]*offlineSession
-	direct       shared.CertPair
-	directSecure bool
-	directRoots  *x509.CertPool
+	base          string
+	myKey         string
+	listenAddr    hostport.Addr
+	token         string
+	heartbeat     time.Duration
+	resumeWindow  time.Duration
+	pendingPoll   time.Duration
+	logger        *slog.Logger
+	ctx           context.Context
+	cancel        context.CancelFunc
+	identity      *ecdh.PrivateKey
+	sessionID     *session.Identity
+	prekeys       *session.PreKeyStore
+	prekeyRoot    string
+	offlineMu     sync.Mutex
+	offline       map[string]*offlineSession
+	offlineLoaded bool
+	direct        shared.CertPair
+	directSecure  bool
+	directRoots   *x509.CertPool
 
 	mu            sync.Mutex
 	presence      string

@@ -1,7 +1,9 @@
 package main
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"os"
 	"strings"
 	"testing"
@@ -10,6 +12,69 @@ import (
 	"github.com/Aryagorjipour/surface/pkg/mailboxclient"
 	"github.com/Aryagorjipour/surface/pkg/session"
 )
+
+func TestForgedKeyChangeLeavesVerifiedPinUntouched(t *testing.T) {
+	bob := testOfflineApp(t, "bob")
+	alice, err := session.GenerateIdentity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	aliceKey := sessionPublicText(alice.PublicKey())
+	if err := bob.bindLabel("alice", aliceKey); err != nil {
+		t.Fatal(err)
+	}
+	bob.identity = bob.sessionID.PrivateKey()
+	if err := bob.markSafetyVerified("alice"); err != nil {
+		t.Fatal(err)
+	}
+	path, err := pinsPath(bob.pinsRoot, bob.myKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	before, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var beforeDoc pinDocument
+	if err := json.Unmarshal(before, &beforeDoc); err != nil {
+		t.Fatal(err)
+	}
+	if beforeDoc.Verified[aliceKey].SafetyNumber == "" {
+		t.Fatal("verified flag missing before forged message")
+	}
+
+	forger, err := session.GenerateIdentity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	bundle, err := bob.prekeys.Bundle()
+	if err != nil {
+		t.Fatal(err)
+	}
+	initial, _, err := session.InitiateX3DH(forger, bundle, session.X3DHOptions{FirstPlaintext: []byte("forged")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := session.EncodeInitial(initial)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bob.openOfflineInitial("alice", raw)
+
+	after, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(before, after) {
+		t.Fatalf("forged key change mutated pins.json\nbefore %s\nafter %s", before, after)
+	}
+	if got := bob.resolvePeer("alice"); got != aliceKey {
+		t.Fatalf("pin changed to %s", got)
+	}
+	if !bob.safetyVerified(aliceKey, beforeDoc.Verified[aliceKey].SafetyNumber) {
+		t.Fatal("verified flag cleared by forged message")
+	}
+}
 
 func TestTamperedInitialDoesNotPin(t *testing.T) {
 	bob := testOfflineApp(t, "bob")
@@ -211,6 +276,7 @@ func testOfflineAppFromDisk(t *testing.T, src *app) *app {
 		sessionID:  src.sessionID,
 		pinsRoot:   src.pinsRoot,
 		prekeyRoot: src.prekeyRoot,
+		offline:    map[string]*offlineSession{},
 		out:        &lockedBuffer{},
 	}
 	if err := a.ensurePreKeys(); err != nil {

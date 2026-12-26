@@ -75,17 +75,13 @@ func (a *app) ensurePreKeys() error {
 		a.prekeys = store
 	}
 	a.mu.Unlock()
-	a.offlineMu.Lock()
-	if a.offline == nil {
-		a.offline = sessions
-	}
-	a.offlineMu.Unlock()
+	a.installOfflineSessions(sessions)
 	return nil
 }
 
 func (a *app) ensureOfflineSessions() error {
 	a.offlineMu.Lock()
-	ready := a.offline != nil
+	ready := a.offlineLoaded
 	a.offlineMu.Unlock()
 	if ready {
 		return nil
@@ -94,12 +90,28 @@ func (a *app) ensureOfflineSessions() error {
 	if err != nil {
 		return err
 	}
-	a.offlineMu.Lock()
-	if a.offline == nil {
-		a.offline = sessions
-	}
-	a.offlineMu.Unlock()
+	a.installOfflineSessions(sessions)
 	return nil
+}
+
+func (a *app) installOfflineSessions(sessions map[string]*offlineSession) {
+	a.offlineMu.Lock()
+	defer a.offlineMu.Unlock()
+	if a.offlineLoaded {
+		return
+	}
+	if a.offline == nil {
+		a.offline = map[string]*offlineSession{}
+	}
+	for peer, sess := range sessions {
+		if sess == nil {
+			continue
+		}
+		if _, exists := a.offline[peer]; !exists {
+			a.offline[peer] = sess
+		}
+	}
+	a.offlineLoaded = true
 }
 
 func (a *app) loadPreKeyStore() (*session.PreKeyStore, map[string]*offlineSession, error) {
@@ -253,7 +265,7 @@ func (a *app) publishBundle(store *session.PreKeyStore) (int, error) {
 		return 0, err
 	}
 	if len(opks) > 100 {
-		opks = opks[:100]
+		opks = opks[len(opks)-100:]
 	}
 	c, err := a.connector()
 	if err != nil {
@@ -317,7 +329,9 @@ func (a *app) startOffline(ref, text string) error {
 	store := a.prekeys
 	a.mu.Unlock()
 	if store != nil {
-		_ = a.savePreKeyStore(store)
+		if err := a.savePreKeyStore(store); err != nil {
+			return err
+		}
 	}
 	a.println("started", key)
 	return nil
@@ -370,7 +384,12 @@ func (a *app) openOfflineEnvelopes(rows []mailboxclient.Delivered) {
 	store := a.prekeys
 	a.mu.Unlock()
 	if store != nil {
-		_ = a.savePreKeyStore(store)
+		if err := a.savePreKeyStore(store); err != nil {
+			a.println("offline error:", err)
+			if a.logger != nil {
+				a.logger.Warn("prekeys", "op", "save", "err", err)
+			}
+		}
 	}
 }
 
