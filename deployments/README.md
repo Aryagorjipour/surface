@@ -163,6 +163,26 @@ Chat sessions never traverse the connector. Long-lived connection
 continuity, reconnect, and resume are a client and transport concern
 (`pkg/session` resume).
 
+Shared MLS channels stay off unless you pass `--channels` or set
+`SURFACE_CHANNELS`. True values are `1`, `true`, `t`, and `on`, in any
+letter case. `0`, `false`, `f`, `off`, and a blank value stay off. Any
+other value is refused at startup. The default channel policy is
+paid-only. `SURFACE_CHANNELS_POLICY=open` admits any valid identity.
+`SURFACE_CHANNELS_ENTITLEMENTS_FILE` loads paid or enterprise grants.
+See [Run shared channels](#run-shared-channels).
+
+Federation stays off unless you pass `--federation` or set
+`SURFACE_FEDERATION`. The same true and false values apply. A federating
+connector needs `--federation-origin` or `SURFACE_FEDERATION_ORIGIN`.
+See [Run federation](#run-federation).
+
+The just recipes do not forward `SURFACE_CHANNELS`,
+`SURFACE_CHANNELS_POLICY`, `SURFACE_CHANNELS_ENTITLEMENTS_FILE`,
+`SURFACE_FEDERATION`, `SURFACE_FEDERATION_ORIGIN`,
+`SURFACE_FEDERATION_ALLOW`, `SURFACE_FEDERATION_BLOCK`, or
+`SURFACE_FEDERATION_KEY`. Channels and federation stay off unless the
+connector process receives the enable settings another way.
+
 Do not copy the local-stack token or encryption key.
 [DATA.md](../DATA.md) lists those values.
 
@@ -251,11 +271,69 @@ A client can also set `--relay` or `SURFACE_RELAY` to a self-hosted
 TURN URL, with `SURFACE_RELAY_USERNAME` and `SURFACE_RELAY_PASSWORD`
 when that server uses static credentials.
 
+## Run shared channels
+
+Shared MLS group chats and one-way broadcast channels stay off unless
+the connector is started with `--channels` or `SURFACE_CHANNELS`.
+`--help` prints the flags.
+
+```sh
+export SURFACE_CHANNELS=1
+export SURFACE_CHANNELS_POLICY=open
+```
+
+Leave `SURFACE_CHANNELS_POLICY` unset, or set it to `paid`, `paid-only`,
+or `paidonly`, for paid-only admission. Paid policy needs
+`SURFACE_CHANNELS_ENTITLEMENTS_FILE`. Open policy does not.
+
+When the Delivery Service is on, the connector mounts `/ds/` routes for
+KeyPackages, channel create and info, handshake blobs, application
+ciphertext, and broadcast publishers. 1:1 chat never uses MLS.
+[DATA.md](../DATA.md) lists the stored fields.
+
+On `surface`, `channel keypackage` publishes an MLS KeyPackage.
+`channel create group <id> [label]` or
+`channel create broadcast <id> [label]` starts a channel. The same verbs
+work in the desk compose line, and as one-shot commands:
+`surface channel <connector-url> <my-key> <verb> ...`.
+
+## Run federation
+
+Federation between self-hosted connectors stays off unless the
+connector is started with `--federation` or `SURFACE_FEDERATION`.
+`--help` prints the flags.
+
+Each federating connector needs an origin URL and a long-term Ed25519
+key:
+
+```sh
+export SURFACE_FEDERATION=1
+export SURFACE_FEDERATION_ORIGIN=https://a.example.com
+```
+
+`--federation-origin` is the same origin setting. The key comes from
+`SURFACE_FEDERATION_KEY`, `SURFACE_FEDERATION_KEY_FILE`, or an
+auto-generated `federation.key` in the data directory. The key is
+base64 of 32 or 64 bytes. Do not put the key on the command line.
+
+`SURFACE_FEDERATION_ALLOW` is a comma-separated list of allowed
+origins. An entry may pin a key as `origin=pubkey`. An empty allow
+list admits any origin that is not blocked.
+`SURFACE_FEDERATION_BLOCK` is a comma-separated list of blocked
+origins. Connector-to-connector calls use signed `/fed/v1/` routes.
+
+A client looks up and connects to a remote peer as
+`<pubkey>@<connector-url>`. The client refuses a lookup whose returned
+identity key does not match the pubkey in the address.
+`SURFACE_REFUSE_UNKNOWN_NETWORKS=1` or `--refuse-unknown-networks`
+rejects incoming requests from origins that are not in
+`SURFACE_ALLOWED_NETWORKS`. `--allowed-networks` is the same list.
+
 ## Point surface at a connector
 
 Use this when an operator gave you a connector URL, and a join token when one is set.
 
-Download the v0.4.0 `surface` binary for your machine. Check it with
+Download the v0.5.0 `surface` binary for your machine. Check it with
 [Verify a release](../README.md#verify-a-release).
 
 Do not use `just surface` for that connector. `just surface` is a dev
@@ -264,7 +342,7 @@ and defaults the token to `dev`.
 
 ```sh
 export SURFACE_CONNECTOR_TOKEN=<token from the operator>
-./surface_v0.4.0_linux_amd64 <connector-url> <my-key> <listen-addr>
+./surface_v0.5.0_linux_amd64 <connector-url> <my-key> <listen-addr>
 ```
 
 Use the file name you downloaded. Windows names end in `.exe`.
@@ -298,8 +376,9 @@ this file in the same change when any of these change:
   credential
 - Which environment may use the dev token, or how Redis is enabled
   with `SURFACE_REDIS` and `SURFACE_REDIS_ADDR`
-- Punch or relay settings a person must set in order to run,
-  including `cmd/relay` and connector TURN credential issuance
+- Punch, relay, shared-channel, or federation settings a person must
+  set in order to run, including `cmd/relay`, connector TURN credential
+  issuance, `--channels`, and `--federation`
 - The set of just recipes, their names, or their arguments
 
 A change that does none of those leaves this file and the justfile
