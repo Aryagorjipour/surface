@@ -302,7 +302,7 @@ func TestSurfacePathFlags(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if def.relay != "" || def.punch != "connector.example:8081" {
+	if def.relay != "" || def.punch != "" {
 		t.Fatalf("defaults relay %q punch %q", def.relay, def.punch)
 	}
 	if def.maxChats != 4 {

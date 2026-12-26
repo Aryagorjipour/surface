@@ -5,8 +5,8 @@ This page lists stored data for v0.3.0. Run steps are in [deployments/README.md]
 ## Connector topology
 
 The supported connector topology is a single node. Peers live in SQLite
-or libSQL. Pending connect requests stay in process memory. Punch state
-and the rate limiter are also process-local.
+or libSQL. Pending connect requests stay in process memory. ICE signaling
+state and the rate limiter are also process-local.
 
 Redis is optional. It provides two things: pending connect requests
 survive a connector restart, and the connector keeps a peer cache.
@@ -62,7 +62,7 @@ The TTL is the request lifetime. The default is 10 minutes.
 
 `byID` keeps those same request fields for the request lifetime. `byToKey` keeps the ids for each target. A restart drops this memory. With Redis off, the memory is the only copy of a pending request.
 
-The rate limiter also keeps request times in the process. Redis is not required for these limits. The public-network defaults are 60 requests per source host and 60 requests per identity key in a 60 second window. Those allowances cover `POST /auth/challenge`, `POST /auth/verify`, `POST /peers`, `GET /peers/{key}`, punch HTTP routes, and UDP punch ticket observations. The dev compose file sets `SURFACE_SOURCE_ALLOWANCE` to 240.
+The rate limiter also keeps request times in the process. Redis is not required for these limits. The public-network defaults are 60 requests per source host and 60 requests per identity key in a 60 second window. Those allowances cover `POST /auth/challenge`, `POST /auth/verify`, `POST /peers`, `GET /peers/{key}`, ICE signaling routes, punch HTTP routes, and UDP punch ticket observations. The dev compose file sets `SURFACE_SOURCE_ALLOWANCE` to 240.
 
 Proof-of-possession challenges stay in process memory. Each challenge holds an id, a nonce, the client public key, and an ephemeral X25519 private key. A challenge is single-use and expires after 60 seconds. The map holds at most 4096 live challenges. A restart drops every challenge.
 
@@ -130,7 +130,7 @@ A missing required secret fails startup. The error names the variable and does n
 
 User actions still require a short-lived per-identity session token in `X-Surface-Session`. The client obtains that token from `POST /auth/challenge` and `POST /auth/verify`. The verify proof is an HMAC under a key derived from X25519 of the client identity and the server ephemeral key. A missing, wrong, replayed, or expired proof is `403 Forbidden` and does not change the peer row. Only the holder of key `K` can create or update `K`.
 
-`GET /pending` lists requests only for the session identity. `POST /connect` requires the caller key to match that identity. Only the request target may accept or reject. `GET /requests/{id}` and punch routes are limited to the two request parties. A different identity receives `403 Forbidden`.
+`GET /pending` lists requests only for the session identity. `POST /connect` requires the caller key to match that identity. Only the request target may accept or reject. `GET /requests/{id}` and ICE signaling routes are limited to the two request parties. A different identity receives `403 Forbidden`.
 
 The connector does not register or resolve unique display names. A client may keep a local label. Peers are reached by public key.
 
@@ -154,10 +154,14 @@ The connector does not store chat plaintext.
 
 `session.Seal` seals each line with AES-GCM. The message key comes from `chainStep`. The frame header is authenticated as GCM additional data. The HKDF labels are `surface-chain-dialer-v2` and `surface-chain-listener-v2`. Handshake, resume, and chat frames carry wire version 2.
 
-## Relay socket
+## ICE signaling
 
-The relay is not a connector feature. `surface` dials a TCP address from `--relay` or `SURFACE_RELAY`.
+After a request is accepted, each party may `POST /requests/{id}/ice` and `GET /requests/{id}/ice`. The connector stores that party's ICE username fragment, password, and candidates in process memory. A third identity receives `403 Forbidden`. The store is bounded (64 candidates, short token lengths) and expires with a TTL no longer than two minutes or the request lifetime. Request expiry drops the signaling row. The connector does not store chat lines.
 
-`relayPath` writes a plaintext header, then length-prefixed messages. The header is the line `surface-relay-v2` and a 43-character relay token. Each peer derives that token as unpadded base64url of HMAC-SHA256. The HMAC key is the X25519 secret of the two identity keys. The HMAC message is the length-prefixed fields `surface-relay-v2`, the request id, the caller key, and the target key. The request id is not written in the header. A `surface-relay-v1` header, or a token that is not canonical unpadded base64url of 32 bytes, is refused. Each later message is a 4-byte length plus the bytes the session produced. A chat line uses the sealed frame from `session.Seal`. The handshake offer on that socket also carries the request id and the caller key in the clear. The relay can see the length of each write and the time of each write.
+## TURN relay
 
-The attempt deadline defaults to 20 seconds, measured from the start of the attempt. The dialer shortens that deadline by the accept poll, which defaults to 1 second. The relay runs inside that same deadline. A direct handshake replaces the relay sooner. If the deadline passes while the chat is still on the relay, `DropBootstrap` cancels that chat.
+`cmd/relay` is a `pion/turn/v5` server. The connector issues short-lived TURN REST credentials on `POST /relay/credentials` when issuance is configured. Paid policy admits only an active paid or enterprise entitlement. Open policy admits any valid identity. An unentitled caller receives `403` and `surface` continues with ICE host or STUN candidates.
+
+The relay authenticates allocations and counts relayed payload bytes per identity. It does not store packet content. `surface` seals each ICE frame with a key derived from the request handshake key, so the relayed payload does not contain the request id, a local display name, or chat text. TURN REST usernames still include the identity public key.
+
+`--relay` or `SURFACE_RELAY` may name a self-hosted TURN URL. `SURFACE_RELAY_USERNAME` and `SURFACE_RELAY_PASSWORD` supply static credentials for that server.

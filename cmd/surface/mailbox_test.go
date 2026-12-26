@@ -243,8 +243,7 @@ func TestHeartbeatCollectsWhenOpen(t *testing.T) {
 func TestMailboxDuringBootstrap(t *testing.T) {
 	setTestTimings(t, 4*time.Second, 40*time.Millisecond, 20*time.Millisecond)
 	base, _ := startPathConnector(t)
-	relayAddr, copied := startSplicer(t)
-	dialer, listener := startPathPair(t, base, "dev", "box-alice", "box-bob", "", relayAddr, "", relayAddr)
+	dialer, listener := startPathPair(t, base, "dev", "box-alice", "box-bob", "", "", "", "")
 	rewritePeer(t, listener.app, "127.0.0.1:1")
 	var mu sync.Mutex
 	stored := map[string][]byte{}
@@ -301,10 +300,9 @@ func TestMailboxDuringBootstrap(t *testing.T) {
 			t.Fatal(err)
 		}
 	})
-	if !strings.Contains(leave, "staged") || bytes.Contains(copied.Bytes(), []byte("bootstrap-secret")) {
-		t.Fatalf("leave %q relay %d", leave, copied.Len())
+	if !strings.Contains(leave, "staged") {
+		t.Fatalf("leave %q", leave)
 	}
-	waitPathLine(t, dialer.buf, phraseRelayStopped, 6*time.Second)
 	again := captureStdout(t, func() {
 		if err := dialer.app.handleLine("leave bob after-secret"); err != nil {
 			t.Fatal(err)
@@ -323,9 +321,6 @@ func TestMailboxDuringBootstrap(t *testing.T) {
 	joined := strings.Join(got, "\n")
 	if !strings.Contains(joined, "bootstrap-secret") || !strings.Contains(joined, "after-secret") {
 		t.Fatalf("read %q", joined)
-	}
-	if bytes.Contains(copied.Bytes(), []byte("bootstrap-secret")) || bytes.Contains(copied.Bytes(), []byte("after-secret")) {
-		t.Fatal("mailbox bytes crossed the relay")
 	}
 }
 

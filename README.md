@@ -2,13 +2,13 @@
 
 Surface is terminal chat for two peers. Each person runs `surface`. A connector introduces the peers. The connector does not carry the chat.
 
-In v0.3.0, a peer is the unpadded base64url X25519 public key. Display labels stay on the client. The peers try a direct socket, then punch, then an optional relay. The relay is a TCP address that `surface` dials with `--relay` or `SURFACE_RELAY`. It carries that chat only until the direct handshake succeeds, and no longer than 20 seconds.
+In v0.3.0, a peer is the unpadded base64url X25519 public key. Display labels stay on the client. The peers try a direct WebSocket, then ICE (`pion/ice/v4`) using authenticated connector signaling. ICE can use host candidates, STUN, or a TURN relay (`pion/turn/v5`, `cmd/relay`). Paid identities receive short-lived TURN credentials from `POST /relay/credentials`. An unentitled identity still connects with ICE direct or STUN. A self-hosted TURN URL can be set with `--relay` or `SURFACE_RELAY`.
 
 ## Status
 
 The release is [v0.3.0](https://github.com/Aryagorjipour/surface/releases/tag/v0.3.0), The Key Is the Name, published on 2026-12-25.
 
-Two people can chat in a terminal after the connector introduces them. One `surface` can keep several direct chats open. The limit commands are in [CHANGELOG.md](CHANGELOG.md). Punch and the relay are optional. The mailbox stays off unless `SURFACE_MAILBOX` is a positive duration on the connector and on `surface`.
+Two people can chat in a terminal after the connector introduces them. One `surface` can keep several direct chats open. The limit commands are in [CHANGELOG.md](CHANGELOG.md). ICE is the fallback when a direct socket is unreachable. The TURN relay is optional. The mailbox stays off unless `SURFACE_MAILBOX` is a positive duration on the connector and on `surface`.
 
 The second `surface` argument is a local identity file name. The connector identity is the public key derived from that seed. After start, `lookup` of that local name prints this client's public key. `lookup` and `connect` take a peer public key, or a local label bound with `label`. `fingerprint` prints a short hash of a public key. `surface` pins a peer key on first use in `surface-peers/<my-key>/pins.json`. A changed key keeps the old pin until `trust`.
 
@@ -18,9 +18,9 @@ v0.2.0 clients, mailbox drops, and relay headers do not interoperate with v0.3.0
 
 The connector speaks cleartext unless `--tls-cert` and `--tls-key` are both set. A non-loopback listen, including `0.0.0.0`, without those flags is refused unless `--insecure` or `SURFACE_INSECURE` is set. Loopback listens stay available for local dev. A direct socket uses `ws` unless you set `--direct-cert` and `--direct-key`. With both set, the socket uses `wss`. The same non-loopback rule applies to that listen address. Do not put a cleartext connector on a public address. The network can read peer addresses, peer keys, and the connector token.
 
-The supported connector topology is a single node. Peers live in SQLite or libSQL. Pending connect requests, punch state, and the rate limiter stay in that process. Redis is optional. When it is on, pending requests survive a connector restart and the connector keeps a peer cache. Leave the Redis address empty, or set `SURFACE_REDIS=off`, to run without Redis. Set a Redis address, including `redis:6379`, to enable it. `SURFACE_REDIS=on` requires that address. Chat sessions never traverse the connector. Long-lived connection continuity, reconnect, and resume belong to the client and `pkg/session` resume.
+The supported connector topology is a single node. Peers live in SQLite or libSQL. Pending connect requests, ICE signaling, and the rate limiter stay in that process. Redis is optional. When it is on, pending requests survive a connector restart and the connector keeps a peer cache. Leave the Redis address empty, or set `SURFACE_REDIS=off`, to run without Redis. Set a Redis address, including `redis:6379`, to enable it. `SURFACE_REDIS=on` requires that address. Chat sessions never traverse the connector. Long-lived connection continuity, reconnect, and resume belong to the client and `pkg/session` resume.
 
-The relay is temporary and optional. Stored fields are in [DATA.md](DATA.md). The run book is [deployments/README.md](deployments/README.md). The release notes are in [CHANGELOG.md](CHANGELOG.md). The license is [MIT](LICENSE).
+The TURN relay is optional. It records relayed byte counts and never stores chat content. Stored fields are in [DATA.md](DATA.md). The run book is [deployments/README.md](deployments/README.md). The release notes are in [CHANGELOG.md](CHANGELOG.md). The license is [MIT](LICENSE).
 
 ## Run
 

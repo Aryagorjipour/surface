@@ -148,7 +148,7 @@ is required even when the URL is a `file:` database.
 an open public network.
 
 The supported connector topology is a single node. Peers live in
-SQLite or libSQL. Pending connect requests, punch state, and the rate
+SQLite or libSQL. Pending connect requests, ICE signaling, and the rate
 limiter stay in that process.
 
 Redis is optional. It keeps pending connect requests across a connector
@@ -176,10 +176,12 @@ uses `golang:1.27.5-alpine`. The recipe requires the three
 publishes 8080 and 8081 with
 `-p 8080:8080 -p 8081:8081/udp`.
 
-Punch listens on UDP 8081 and is published to the host. Two people who
-cannot dial each other's listen address still need a relay when punch
-fails. Each `surface` sets `--relay` or `SURFACE_RELAY`. This recipe
-does not run a relay.
+Punch on UDP 8081 remains published for older clients. Current
+`surface` uses ICE after a failed direct socket. Two people who cannot
+dial each other's listen address can still connect with ICE host or
+STUN candidates, or through `cmd/relay` when both identities are
+entitled. `--relay` or `SURFACE_RELAY` may point at a self-hosted TURN
+URL. This recipe does not run a relay.
 
 The connector default listen is `:8080`, which is not loopback. Without
 TLS the process refuses to start unless `SURFACE_INSECURE` is `1` or

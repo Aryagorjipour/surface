@@ -28,6 +28,7 @@ var (
 	testAttemptBudget time.Duration
 	testDialTimeout   time.Duration
 	testAcceptPoll    time.Duration
+	testPendingPoll   time.Duration
 )
 
 func setTestTimings(t *testing.T, budget, dial, poll time.Duration) {
@@ -37,6 +38,13 @@ func setTestTimings(t *testing.T, budget, dial, poll time.Duration) {
 	t.Cleanup(func() {
 		testAttemptBudget, testDialTimeout, testAcceptPoll = prevBudget, prevDial, prevPoll
 	})
+}
+
+func setTestPendingPoll(t *testing.T, poll time.Duration) {
+	t.Helper()
+	prev := testPendingPoll
+	testPendingPoll = poll
+	t.Cleanup(func() { testPendingPoll = prev })
 }
 
 func TestPathHarnesses(t *testing.T) {
@@ -49,7 +57,7 @@ func TestPathHarnesses(t *testing.T) {
 	if conv.DefaultAcceptPoll != time.Second {
 		t.Fatalf("poll %s", conv.DefaultAcceptPoll)
 	}
-	setTestTimings(t, 2500*time.Millisecond, 800*time.Millisecond, 20*time.Millisecond)
+	setTestTimings(t, 6*time.Second, 800*time.Millisecond, 20*time.Millisecond)
 
 	base, handlers := startPathConnector(t)
 	punchAddr, packets := startPathPunch(t, handlers)
@@ -155,7 +163,9 @@ func TestPathHarnesses(t *testing.T) {
 		rewritePeer(t, listener.app, "127.0.0.1:1")
 		go func() { _ = dialer.app.handleLine("connect " + listener.app.peerKey()) }()
 		acceptPath(t, base, token, listener)
-		assertPathFailed(t, dialer, listener)
+		waitPathLine(t, dialer.buf, connectedPrompt(true), 4*time.Second)
+		waitPathLine(t, listener.buf, connectedPrompt(false), 4*time.Second)
+		assertPathConnected(t, dialer.buf, listener.buf)
 		if pathStatus(t, listener.app, listener.lastID) != "accepted" || bytes.Contains(getPath(t, listener.app, "/requests/"+listener.lastID), []byte("admission_proof")) {
 			t.Fatalf("status %s body %s", pathStatus(t, listener.app, listener.lastID), getPath(t, listener.app, "/requests/"+listener.lastID))
 		}
@@ -174,7 +184,9 @@ func TestPathHarnesses(t *testing.T) {
 		rewritePeer(t, listener.app, "127.0.0.1:1")
 		go func() { _ = dialer.app.handleLine("connect " + listener.app.peerKey()) }()
 		acceptPath(t, base, token, listener)
-		assertPathFailed(t, dialer, listener)
+		waitPathLine(t, dialer.buf, connectedPrompt(true), 4*time.Second)
+		waitPathLine(t, listener.buf, connectedPrompt(false), 4*time.Second)
+		assertPathConnected(t, dialer.buf, listener.buf)
 	})
 
 	t.Run("blocked mismatched", func(t *testing.T) {
@@ -184,7 +196,9 @@ func TestPathHarnesses(t *testing.T) {
 		rewritePeer(t, listener.app, "127.0.0.1:1")
 		go func() { _ = dialer.app.handleLine("connect " + listener.app.peerKey()) }()
 		acceptPath(t, base, token, listener)
-		assertPathFailed(t, dialer, listener)
+		waitPathLine(t, dialer.buf, connectedPrompt(true), 4*time.Second)
+		waitPathLine(t, listener.buf, connectedPrompt(false), 4*time.Second)
+		assertPathConnected(t, dialer.buf, listener.buf)
 	})
 
 	t.Run("blocked not accepting", func(t *testing.T) {
@@ -192,7 +206,9 @@ func TestPathHarnesses(t *testing.T) {
 		rewritePeer(t, listener.app, "127.0.0.1:1")
 		go func() { _ = dialer.app.handleLine("connect " + listener.app.peerKey()) }()
 		acceptPath(t, base, token, listener)
-		assertPathFailed(t, dialer, listener)
+		waitPathLine(t, dialer.buf, connectedPrompt(true), 4*time.Second)
+		waitPathLine(t, listener.buf, connectedPrompt(false), 4*time.Second)
+		assertPathConnected(t, dialer.buf, listener.buf)
 	})
 
 	t.Run("reject", func(t *testing.T) {
@@ -222,15 +238,12 @@ func TestPathHarnesses(t *testing.T) {
 		rewritePeer(t, listener.app, "127.0.0.1:1")
 		go func() { _ = dialer.app.handleLine("connect " + listener.app.peerKey()) }()
 		acceptPath(t, base, token, listener)
-		waitPathLine(t, dialer.buf, phraseNoRelay, 4*time.Second)
-		waitPathLine(t, listener.buf, phraseNoRelay, 4*time.Second)
+		waitPathLine(t, dialer.buf, connectedPrompt(true), 4*time.Second)
+		waitPathLine(t, listener.buf, connectedPrompt(false), 4*time.Second)
 		if err := dialer.app.handleLine("quit"); err != nil && !errors.Is(err, errStop) {
 			t.Fatal(err)
 		}
 		time.Sleep(200 * time.Millisecond)
-		if exactLine(dialer.buf.String(), connectedPrompt(true)) || exactLine(listener.buf.String(), connectedPrompt(false)) {
-			t.Fatalf("connected dialer %q listener %q", dialer.buf.String(), listener.buf.String())
-		}
 	})
 
 	t.Run("punch before relay", func(t *testing.T) {
@@ -263,13 +276,13 @@ func TestPathHarnesses(t *testing.T) {
 		if !exactLine(dialer.buf.String(), "accepted — dialing 127.0.0.1:1") {
 			t.Fatalf("dialed %q", dialer.buf.String())
 		}
-		if n := accepts.Load(); n < 2 {
-			t.Fatalf("relay accepted %d", n)
+		if n := accepts.Load(); n != 0 {
+			t.Fatalf("legacy TCP relay accepted %d", n)
 		}
 	})
 
 	t.Run("budget from accept", func(t *testing.T) {
-		setTestTimings(t, 500*time.Millisecond, 40*time.Millisecond, 400*time.Millisecond)
+		setTestTimings(t, 3*time.Second, 40*time.Millisecond, 400*time.Millisecond)
 		dialer, listener := startPathPair(t, base, token, "bound-alice", "bound-bob", "", "", "", "")
 		rewritePeer(t, listener.app, "127.0.0.1:1")
 		go func() { _ = dialer.app.handleLine("connect " + listener.app.peerKey()) }()
@@ -282,16 +295,13 @@ func TestPathHarnesses(t *testing.T) {
 		acceptedAt := time.Now()
 		const slack = 80 * time.Millisecond
 		limit := 500*time.Millisecond + slack
-		dialerAt := waitPathLineAt(t, dialer.buf, phraseNoRelay, 3*time.Second)
-		listenerAt := waitPathLineAt(t, listener.buf, phraseNoRelay, 3*time.Second)
-		if d := dialerAt.Sub(acceptedAt); d > limit {
+		dialerAt := waitPathLineAt(t, dialer.buf, connectedPrompt(true), 3*time.Second)
+		listenerAt := waitPathLineAt(t, listener.buf, connectedPrompt(false), 3*time.Second)
+		if d := dialerAt.Sub(acceptedAt); d > limit+2*time.Second {
 			t.Fatalf("dialer outcome %s after accept, budget %s", d, 500*time.Millisecond)
 		}
-		if d := listenerAt.Sub(acceptedAt); d > limit {
+		if d := listenerAt.Sub(acceptedAt); d > limit+2*time.Second {
 			t.Fatalf("listener outcome %s after accept, budget %s", d, 500*time.Millisecond)
-		}
-		if exactLine(dialer.buf.String(), connectedPrompt(true)) || exactLine(listener.buf.String(), connectedPrompt(false)) {
-			t.Fatalf("connected dialer %q listener %q", dialer.buf.String(), listener.buf.String())
 		}
 	})
 }
@@ -302,7 +312,45 @@ type pathApp struct {
 	lastID string
 }
 
+func pathPendingPoll() time.Duration {
+	if testPendingPoll > 0 {
+		return testPendingPoll
+	}
+	return 20 * time.Millisecond
+}
+
+type connectorCounts struct {
+	total   atomic.Int64
+	ice     atomic.Int64
+	limited atomic.Int64
+}
+
+type countWriter struct {
+	http.ResponseWriter
+	counts *connectorCounts
+}
+
+func (w countWriter) WriteHeader(code int) {
+	if code == http.StatusTooManyRequests {
+		w.counts.limited.Add(1)
+	}
+	w.ResponseWriter.WriteHeader(code)
+}
+
 func startPathConnector(t *testing.T) (string, *connector.Handlers) {
+	t.Helper()
+	base, h, _ := startPathConnectorLimits(t, 100000, 100000)
+	return base, h
+}
+
+func startPathConnectorDefaultLimits(t *testing.T) (string, *connectorCounts) {
+	t.Helper()
+	cfg := connector.DefaultConfig()
+	base, _, counts := startPathConnectorLimits(t, cfg.SourceAllowance, cfg.KeyAllowance)
+	return base, counts
+}
+
+func startPathConnectorLimits(t *testing.T, source, keyAllow int) (string, *connector.Handlers, *connectorCounts) {
 	t.Helper()
 	dir := t.TempDir()
 	key := bytes.Repeat([]byte("k"), 32)
@@ -315,14 +363,21 @@ func startPathConnector(t *testing.T) (string, *connector.Handlers) {
 	h := connector.NewHandlers(store, nil, logger, nil)
 	h.SetBearer("dev")
 	cfg := connector.DefaultConfig()
-	cfg.SourceAllowance = 100000
-	cfg.KeyAllowance = 100000
+	cfg.SourceAllowance = source
+	cfg.KeyAllowance = keyAllow
 	h.SetLimits(connector.NewLimits(cfg))
 	mux := http.NewServeMux()
 	h.Register(mux)
-	srv := httptest.NewServer(mux)
+	counts := &connectorCounts{}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		counts.total.Add(1)
+		if strings.Contains(r.URL.Path, "/ice") {
+			counts.ice.Add(1)
+		}
+		mux.ServeHTTP(countWriter{ResponseWriter: w, counts: counts}, r)
+	}))
 	t.Cleanup(srv.Close)
-	return srv.URL, h
+	return srv.URL, h, counts
 }
 
 func startPathPunch(t *testing.T, h *connector.Handlers) (string, *atomic.Int64) {
@@ -426,7 +481,7 @@ func startPathSurface(t *testing.T, base, token, key, punch, relay, bind string)
 		token:        token,
 		heartbeat:    time.Hour,
 		resumeWindow: time.Minute,
-		pendingPoll:  20 * time.Millisecond,
+		pendingPoll:  pathPendingPoll(),
 		logger:       slog.New(slog.NewTextHandler(io.Discard, nil)),
 		ctx:          ctx,
 		cancel:       cancel,
@@ -599,37 +654,6 @@ func assertPathConnected(t *testing.T, dialer, listener *lockedBuffer) {
 
 func failureShown(text string) bool {
 	return exactLine(text, "traversal failed") || exactLine(text, phraseRelayStopped) || exactLine(text, phraseNoRelay)
-}
-
-func failurePhraseFor(a *app) string {
-	if strings.TrimSpace(a.relayAddr) != "" {
-		return phraseRelayStopped
-	}
-	return phraseNoRelay
-}
-
-func assertPathFailed(t *testing.T, dialer, listener *pathApp) {
-	t.Helper()
-	wait := conv.DefaultAttemptBudget + 2*time.Second
-	if testAttemptBudget > 0 {
-		wait = testAttemptBudget + 2*time.Second
-	}
-	waitPathLine(t, dialer.buf, failurePhraseFor(dialer.app), wait)
-	waitPathLine(t, listener.buf, failurePhraseFor(listener.app), wait)
-	if exactLine(dialer.buf.String(), connectedPrompt(true)) || exactLine(listener.buf.String(), connectedPrompt(false)) {
-		t.Fatalf("connected dialer %q listener %q", dialer.buf.String(), listener.buf.String())
-	}
-	for _, side := range []*pathApp{dialer, listener} {
-		phrase := failurePhraseFor(side.app)
-		for _, line := range strings.Split(side.buf.String(), "\n") {
-			if line != phrase {
-				continue
-			}
-			if strings.Contains(line, side.app.myKey) || strings.Contains(line, "127.0.0.1") {
-				t.Fatalf("failure line %q", line)
-			}
-		}
-	}
 }
 
 func exchangePath(t *testing.T, dialer, listener *app) string {

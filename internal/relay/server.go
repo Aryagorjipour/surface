@@ -33,6 +33,10 @@ type Config struct {
 	DefaultQuota          int64
 	Logger                *slog.Logger
 	Now                   func() time.Time
+	// PacketTap, when set, receives a copy of every UDP datagram that
+	// enters or leaves the relay listen socket. The copy is for tests.
+	// The accountant still records byte counts only.
+	PacketTap func([]byte)
 }
 
 // Server is a pion/turn relay with entitlement gating and byte accounting.
@@ -83,6 +87,9 @@ func Listen(cfg Config) (*Server, error) {
 	udp, err := net.ListenPacket("udp", cfg.ListenAddr)
 	if err != nil {
 		return nil, err
+	}
+	if cfg.PacketTap != nil {
+		udp = &tapPacketConn{PacketConn: udp, tap: cfg.PacketTap}
 	}
 
 	s := &Server{cfg: cfg, udp: udp}
@@ -309,4 +316,24 @@ func (s *Server) Close() error {
 	}
 	s.closeErr = fmt.Errorf("relay close: %w", errs[0])
 	return s.closeErr
+}
+
+type tapPacketConn struct {
+	net.PacketConn
+	tap func([]byte)
+}
+
+func (c *tapPacketConn) ReadFrom(p []byte) (int, net.Addr, error) {
+	n, addr, err := c.PacketConn.ReadFrom(p)
+	if n > 0 && c.tap != nil {
+		c.tap(append([]byte(nil), p[:n]...))
+	}
+	return n, addr, err
+}
+
+func (c *tapPacketConn) WriteTo(p []byte, addr net.Addr) (int, error) {
+	if len(p) > 0 && c.tap != nil {
+		c.tap(append([]byte(nil), p...))
+	}
+	return c.PacketConn.WriteTo(p, addr)
 }

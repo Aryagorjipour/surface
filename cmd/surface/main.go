@@ -89,6 +89,10 @@ type app struct {
 	limitToasts   []string
 	punchAddr     string
 	relayAddr     string
+	stunURL       string
+	relayUser     string
+	relayPass     string
+	relayOnly     bool
 	out           io.Writer
 	deskCh        chan tea.Msg
 	box           *mailboxclient.Box
@@ -184,6 +188,9 @@ func run(args []string, lookup func(string) (string, bool), logger *slog.Logger,
 		fromKey:      map[string]savedCaller{},
 		punchAddr:    cfg.punch,
 		relayAddr:    cfg.relay,
+		stunURL:      cfg.stun,
+		relayUser:    cfg.relayUser,
+		relayPass:    cfg.relayPass,
 		maxChats:     cfg.maxChats,
 		maxNamed:     cfg.maxNamed,
 	}
@@ -1046,6 +1053,7 @@ func (a *app) initRegistry() {
 		AcceptPoll:     a.loadAcceptPoll(),
 		TracerProvider: otel.GetTracerProvider(),
 		Direct:         &transportadapters.Direct{Secure: a.directSecure, Roots: a.directRoots},
+		ICE:            &iceDialer{app: a},
 		Identity:       a.identity,
 		RelayAddr:      a.relayAddr,
 		HandshakeIDs:   a.handshakeIDs,
@@ -1076,12 +1084,7 @@ func (a *app) syncNode() {
 	if a.identity != nil {
 		a.node.SetIdentity(a.identity)
 	}
-	if strings.TrimSpace(a.punchAddr) != "" {
-		a.node.SetPunch(&transportadapters.Punch{Addr: a.punchAddr})
-	}
-	if strings.TrimSpace(a.relayAddr) != "" {
-		a.node.SetRelay(&transportadapters.RelayDialer{Addr: a.relayAddr}, a.relayAddr)
-	}
+	a.node.SetICE(&iceDialer{app: a})
 }
 
 func (a *app) lookupAddr(key string) string {

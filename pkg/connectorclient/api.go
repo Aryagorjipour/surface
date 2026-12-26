@@ -229,6 +229,47 @@ func relayNotConfigured(raw []byte) bool {
 	return strings.Contains(string(raw), "relay credential issuance is not configured")
 }
 
+// ICESignal is one peer's ICE credentials and candidates for a request.
+type ICESignal struct {
+	// Ufrag is the ICE username fragment.
+	Ufrag string `json:"ufrag"`
+	// Pwd is the ICE password.
+	Pwd string `json:"pwd"`
+	// Candidates are marshaled ICE candidates.
+	Candidates []string `json:"candidates"`
+}
+
+// PostICESignal posts this identity's ICE credentials and candidates for request id.
+func (c *Client) PostICESignal(ctx context.Context, id string, signal ICESignal) error {
+	if c == nil || id == "" {
+		return ErrInvalid
+	}
+	if signal.Candidates == nil {
+		signal.Candidates = []string{}
+	}
+	body, err := json.Marshal(signal)
+	if err != nil {
+		return err
+	}
+	_, err = c.do(ctx, http.MethodPost, "/requests/"+url.PathEscape(id)+"/ice", body, true, "")
+	return err
+}
+
+// GetICESignal returns the other request party's ICE credentials and candidates.
+func (c *Client) GetICESignal(ctx context.Context, id string) (*ICESignal, error) {
+	if c == nil || id == "" {
+		return nil, ErrInvalid
+	}
+	var out ICESignal
+	if err := c.doJSON(ctx, http.MethodGet, "/requests/"+url.PathEscape(id)+"/ice", nil, true, &out); err != nil {
+		return nil, err
+	}
+	if out.Candidates == nil {
+		out.Candidates = []string{}
+	}
+	return &out, nil
+}
+
 // PunchTicket posts ticket for request id and returns the observed peer address.
 // An empty peer means the connector has not yet seen the other ticket.
 func (c *Client) PunchTicket(ctx context.Context, id, ticket string) (string, error) {
