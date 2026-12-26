@@ -309,6 +309,9 @@ func (c *Channel) Receive(raw []byte) ([]byte, []byte, error) {
 	}
 	plain, _, leaf, err := c.group.ReceiveApplicationMessage(msg.PrivateMessage)
 	if err != nil {
+		if errors.Is(err, framing.ErrOwnMessage) {
+			return nil, c.identity, ErrOwnMessage
+		}
 		return nil, nil, err
 	}
 	sender := memberIdentity(c.group, uint32(leaf))

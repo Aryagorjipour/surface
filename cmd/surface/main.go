@@ -108,6 +108,7 @@ type app struct {
 	labels        map[string]string
 	sessionToken  string
 	pinsRoot      string
+	channelsRoot  string
 	pinsLoaded    bool
 	pinnedKeys    map[string]struct{}
 	pinRedirects  map[string]string
@@ -136,6 +137,9 @@ func main() {
 }
 
 func run(args []string, lookup func(string) (string, bool), logger *slog.Logger, stdin io.Reader) error {
+	if len(args) > 0 && args[0] == "channel" {
+		return runChannelCLI(args[1:], lookup, logger)
+	}
 	cfg, err := parseSurface(args, lookup)
 	if err != nil {
 		return err
@@ -237,7 +241,7 @@ func run(args []string, lookup func(string) (string, bool), logger *slog.Logger,
 		return a.serveDesk(stdin, os.Stdout)
 	}
 
-	fmt.Println("commands: lookup <key> | connect <key> | accept <id> | reject <id> | fingerprint [key] | safety <key> | verify <key> | unverify <key> | start <key> <text> | label <name> <key> | trust <name> | quit")
+	fmt.Println("commands: lookup <key> | connect <key> | accept <id> | reject <id> | fingerprint [key] | safety <key> | verify <key> | unverify <key> | start <key> <text> | label <name> <key> | trust <name> | channel ... | quit")
 	fmt.Println("(in chat: type messages; /chats /focus /quit; lobby verbs still work)")
 
 	sc := bufio.NewScanner(stdin)
@@ -353,7 +357,7 @@ func parseLobbyVerb(line string) (string, []string, bool) {
 		return "", nil, false
 	}
 	switch parts[0] {
-	case "quit", "exit", "lookup", "connect", "accept", "reject", "fingerprint", "safety", "verify", "unverify", "start", "label", "trust":
+	case "quit", "exit", "lookup", "connect", "accept", "reject", "fingerprint", "safety", "verify", "unverify", "start", "label", "trust", "channel":
 		return parts[0], parts[1:], true
 	default:
 		return "", nil, false
@@ -523,6 +527,8 @@ func (a *app) handleLobbyVerb(verb string, rest []string) error {
 			return nil
 		}
 		a.println("trusted", rest[0])
+	case "channel":
+		return a.handleChannel(rest)
 	case "accept":
 		if len(rest) < 1 {
 			a.println("usage: accept <request-id>")
