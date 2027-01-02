@@ -8,6 +8,11 @@
 - Verification badges are `✓ verified`, `? unverified`, and `! key changed`. A pending pinned-key change stays visible after restart, blocks message sends to that peer in 1:1 chats and in any multi-member chat that includes the peer, and keeps the compose draft. `trust <ref>` accepts the new key as unverified; `verify <key>` is a separate step.
 - `Esc` returns focus to the left pane and keeps the compose draft. `Ctrl+U` clears compose.
 - Mailbox `leave` and queued live-chat resume sends also refuse a peer with a pending key change, so those paths cannot write chat bytes until `trust`.
+- The desk left pane lists `Lobby`, `Peers`, and `Channels`. MLS group chats and one-way broadcast channels open from that list. A broadcast subscriber can type only `:` or `/` commands. The eleven `channel` verbs work from the desk with the same results as the CLI.
+- First-run Lobby shows the full 43-character X25519 public key and three starter actions. Keys `1`, `2`, and `3` prefill a command without submitting it. Onboarding does not show a `<pubkey>@<connector-url>` address.
+- `?` from a navigation pane and `F1` from any focus open help. `F2` opens identity or conversation details. Closing either overlay restores the previous focus.
+- The desk layout covers `80×24`, `46×13`, `40×10`, and a too-small `39×9` screen. `NO_COLOR` and `SURFACE_ASCII=1` keep the same structure without color or Unicode UI glyphs.
+- A compose line, including a `::` literal, is sent only to the active view. Channel and async views no longer fall through to a focused live conversation, and Lobby refuses a chat line that has no send target.
 
 ### Changed
 

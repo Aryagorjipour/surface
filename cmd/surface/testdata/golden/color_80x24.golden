@@ -1,0 +1,24 @@
+▸ Lobby               │ Lobby                                                   
+Peers                 │ Your X25519 identity: Q2x7Lm…4qTs                       
+  (no peers)          │ Q2x7Lm9pR4tV8sN1cB6yH3kD5fG0jA2eU7wZ9xP4qTs             
+                      │ Connector: connected · https://a.example.com            
+Channels              │                                                         
+  (no channels)       │ 1  Share your key or connect to a peer                  
+                      │    connect <key>                                        
+                      │ 2  Start an async PQXDH message                         
+                      │    start <key> <text>                                   
+                      │ 3  Create or join an MLS channel                        
+                      │    channel create group <id> [label]                    
+                      │    channel sync <id>                                    
+                      │                                                         
+                      │ ? for help                                              
+                      │                                                         
+                      │                                                         
+                      │                                                         
+                      │                                                         
+                      │                                                         
+                      │                                                         
+                      │                                                         
+                      │                                                         
+list  ? help  1-3 start  l command  Tab panes                                   
+›                                                                               

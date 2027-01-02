@@ -120,6 +120,9 @@ type app struct {
 	refuseUnknown    bool
 	allowedNetworks  map[string]struct{}
 	identityMismatch bool
+	connectorOK      bool
+	channelMu        sync.Mutex
+	channelLocks     map[string]*sync.Mutex
 }
 
 func main() {
@@ -231,6 +234,7 @@ func run(args []string, lookup func(string) (string, bool), logger *slog.Logger,
 	if err := a.register("available"); err != nil {
 		return err
 	}
+	a.setConnectorOK(true)
 	if err := a.publishLocalPreKeys(); err != nil && logger != nil {
 		logger.Warn("prekeys", "err", err)
 	}
@@ -366,7 +370,7 @@ func parseLobbyVerb(line string) (string, []string, bool) {
 		return "", nil, false
 	}
 	switch parts[0] {
-	case "quit", "exit", "lookup", "connect", "accept", "reject", "fingerprint", "safety", "verify", "unverify", "start", "label", "trust", "channel":
+	case "quit", "exit", "lookup", "connect", "accept", "reject", "fingerprint", "safety", "verify", "unverify", "start", "label", "trust", "channel", "help":
 		return parts[0], parts[1:], true
 	default:
 		return "", nil, false
@@ -542,6 +546,13 @@ func (a *app) handleLobbyVerb(verb string, rest []string) error {
 			a.println("accepted new key for " + a.displayPeer(a.resolvePeer(rest[0])) + "; unverified")
 		}
 		a.println("trusted", rest[0])
+	case "help":
+		if a.deskCh != nil {
+			a.note(note{kind: noteHelp})
+			return nil
+		}
+		fmt.Println(cliHelpText(detectASCII()))
+		return nil
 	case "channel":
 		return a.handleChannel(rest)
 	case "accept":
@@ -563,6 +574,39 @@ func (a *app) handleLobbyVerb(verb string, rest []string) error {
 }
 
 var errStop = errors.New("stop")
+
+func (a *app) setConnectorOK(ok bool) {
+	if a == nil {
+		return
+	}
+	a.mu.Lock()
+	a.connectorOK = ok
+	a.mu.Unlock()
+}
+
+func (a *app) withChannelLock(id string, fn func() error) error {
+	if a == nil {
+		return fn()
+	}
+	if id == "" {
+		a.channelMu.Lock()
+		defer a.channelMu.Unlock()
+		return fn()
+	}
+	a.channelMu.Lock()
+	if a.channelLocks == nil {
+		a.channelLocks = map[string]*sync.Mutex{}
+	}
+	lock := a.channelLocks[id]
+	if lock == nil {
+		lock = &sync.Mutex{}
+		a.channelLocks[id] = lock
+	}
+	a.channelMu.Unlock()
+	lock.Lock()
+	defer lock.Unlock()
+	return fn()
+}
 
 func (a *app) register(state string) error {
 	return a.registerAt(state, a.listenAddr.String())
@@ -757,9 +801,14 @@ func (a *app) heartbeatLoop() {
 		case <-a.ctx.Done():
 			return
 		case <-tick.C:
-			if err := a.heartbeatOnce(); err != nil && a.logger != nil {
-				a.logger.Warn("heartbeat")
+			if err := a.heartbeatOnce(); err != nil {
+				a.setConnectorOK(false)
+				if a.logger != nil {
+					a.logger.Warn("heartbeat")
+				}
+				continue
 			}
+			a.setConnectorOK(true)
 		}
 	}
 }

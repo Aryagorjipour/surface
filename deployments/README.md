@@ -69,17 +69,19 @@ commands. On the other side: `accept` and the printed id. `trust
 leaves the chat. `quit` exits.
 
 When stdin is a terminal, Surface opens a keyboard UI instead of the
-line prompt. The left pane lists peers learned from lookup and from
-incoming requests. The right pane is the scrollback. Tab moves among
-the peer list, the scrollback, and the compose line. In the peer list,
-`j` and `k` move, Enter connects, `a` accepts the selected request, and
-`r` rejects it. `l` focuses the compose line, which still takes the
-same commands. In chat, Enter sends the line and `/quit` leaves. `Esc`
-returns to the peer list and keeps the compose draft. `Ctrl+U` clears
-the compose line. `q` quits from the peer list. A pipe keeps the line
-commands. The desk header shows the conversation crypto mode and
+line prompt. The left pane lists Lobby, Peers, and Channels. The right
+pane is the active view. Tab moves among the list, the scrollback, and
+the compose line. In the list, `j` and `k` move, Enter opens the
+selected row, `a` accepts the selected request, and `r` rejects it.
+`l` focuses the compose line, which still takes the same commands.
+In chat, Enter sends the line and `/quit` leaves a live chat. `Esc`
+returns to the list and keeps the compose draft. `Ctrl+U` clears the
+compose line. `q` quits from Lobby. `?` or `F1` opens help. `F2` opens
+details. First-run Lobby shows the full public key. A pipe keeps the
+line commands. The desk header shows the conversation crypto mode and
 whether the safety number is verified. A pending key change blocks
-sends until `trust`.
+sends until `trust`. A broadcast subscriber can enter only `:` or `/`
+commands.
 
 ## Stage and production
 

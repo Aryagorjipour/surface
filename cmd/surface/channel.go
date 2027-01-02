@@ -54,6 +54,33 @@ func (a *app) runChannel(rest []string) error {
 	if err := a.ensureIdentity(); err != nil {
 		return err
 	}
+	id := channelLockID(rest)
+	if rest[0] == "sync" && (len(rest) == 1) {
+		return a.runChannelLocked(rest)
+	}
+	return a.withChannelLock(id, func() error {
+		return a.runChannelLocked(rest)
+	})
+}
+
+func channelLockID(rest []string) string {
+	if len(rest) == 0 {
+		return ""
+	}
+	switch rest[0] {
+	case "create":
+		if len(rest) > 2 {
+			return rest[2]
+		}
+	case "info", "invite", "sync", "send", "read", "remove", "promote", "demote":
+		if len(rest) > 1 {
+			return rest[1]
+		}
+	}
+	return rest[0]
+}
+
+func (a *app) runChannelLocked(rest []string) error {
 	switch rest[0] {
 	case "keypackage":
 		return a.publishChannelKeyPackage()
@@ -155,7 +182,7 @@ func (a *app) publishChannelKeyPackage() error {
 	if err != nil {
 		return err
 	}
-	a.println("keypackage published")
+	a.confirm("keypackage published")
 	return nil
 }
 
@@ -229,7 +256,10 @@ func (a *app) createChannel(id string, mode mls.Mode, label string) error {
 	if err := a.saveChannelFile(file); err != nil {
 		return err
 	}
-	a.println("created", id, string(mode))
+	a.confirm("created " + id + " " + string(mode))
+	if a.deskCh != nil {
+		a.note(note{kind: noteChannel, id: id})
+	}
 	return nil
 }
 
@@ -239,7 +269,7 @@ func (a *app) listChannelsCmd() error {
 		return err
 	}
 	if len(file.Channels) == 0 {
-		a.println("(no channels)")
+		a.lobbyLog("(no channels)")
 		return nil
 	}
 	ids := make([]string, 0, len(file.Channels))
@@ -257,7 +287,7 @@ func (a *app) listChannelsCmd() error {
 		if ch.Removed {
 			state = "removed"
 		}
-		a.println(id, ch.Mode, label, state)
+		a.lobbyLog(id + " " + ch.Mode + " " + label + " " + state)
 	}
 	return nil
 }
@@ -292,6 +322,27 @@ func (a *app) printChannelInfo(id string) error {
 			}
 		}
 		a.println(m.Identity, "leaf", m.Leaf, role)
+	}
+	a.println("crypto MLS-classical MLS_128_DHKEMX25519_AES128GCM_SHA256_Ed25519")
+	self := a.peerKey()
+	for _, m := range info.Members {
+		if m.Identity == self {
+			continue
+		}
+		state := "unverified"
+		if _, ok := a.pendingForPeer(m.Identity); ok {
+			state = "key changed"
+		} else if a.identity != nil {
+			if peer, err := session.ParsePublic(m.Identity); err == nil {
+				if fp, err := session.SafetyNumber(a.identity.PublicKey().Bytes(), peer.Bytes()); err == nil && a.safetyVerified(m.Identity, fp.Display) {
+					state = "verified"
+				}
+			}
+		}
+		a.println("member", m.Identity, state)
+	}
+	if a.deskCh != nil {
+		a.note(note{kind: noteDetails, id: channelItemID(id)})
 	}
 	return nil
 }
@@ -344,7 +395,7 @@ func (a *app) inviteChannel(id, peer string) error {
 	if err := a.saveChannelFile(file); err != nil {
 		return err
 	}
-	a.println("invited", peer, "to", id)
+	a.confirm("invited " + peer + " to " + id)
 	return nil
 }
 
@@ -356,7 +407,10 @@ func (a *app) syncChannels(id string) error {
 		if err := a.syncOneChannel(id); err != nil {
 			return err
 		}
-		a.println("synced", id)
+		a.confirm("synced " + id)
+		if a.deskCh != nil {
+			a.note(note{kind: noteChannel, id: id})
+		}
 		return nil
 	}
 	file, err := a.loadChannelFile()
@@ -369,14 +423,17 @@ func (a *app) syncChannels(id string) error {
 	}
 	sort.Strings(ids)
 	if len(ids) == 0 {
-		a.println("(no channels)")
+		a.lobbyLog("(no channels)")
 		return nil
 	}
 	for _, channelID := range ids {
-		if err := a.syncOneChannel(channelID); err != nil {
+		if err := a.withChannelLock(channelID, func() error { return a.syncOneChannel(channelID) }); err != nil {
 			return err
 		}
-		a.println("synced", channelID)
+		a.confirm("synced " + channelID)
+		if a.deskCh != nil {
+			a.note(note{kind: noteChannel, id: channelID})
+		}
 	}
 	return nil
 }
@@ -570,7 +627,10 @@ func (a *app) sendChannel(id, text string) error {
 	if err := a.saveChannelFile(file); err != nil {
 		return err
 	}
-	a.println("sent", id)
+	a.confirm("sent " + id)
+	if a.deskCh != nil {
+		a.note(note{kind: noteChannel, id: id})
+	}
 	return nil
 }
 
@@ -591,6 +651,10 @@ func (a *app) readChannel(id string) error {
 	stored, ok := file.Channels[id]
 	if !ok {
 		return errors.New("unknown channel")
+	}
+	if a.deskCh != nil {
+		a.note(note{kind: noteChannel, id: id})
+		return nil
 	}
 	if len(stored.Messages) == 0 {
 		a.println("(no messages)")
@@ -642,7 +706,7 @@ func (a *app) removeChannelMember(id, peer string) error {
 	if err := a.saveChannelFile(file); err != nil {
 		return err
 	}
-	a.println("removed", peer, "from", id)
+	a.confirm("removed " + peer + " from " + id)
 	return nil
 }
 
@@ -711,9 +775,9 @@ func (a *app) setChannelPublisher(id, peer string, promote bool) error {
 		return err
 	}
 	if promote {
-		a.println("promoted", peer, "on", id)
+		a.confirm("promoted " + peer + " on " + id)
 	} else {
-		a.println("demoted", peer, "on", id)
+		a.confirm("demoted " + peer + " on " + id)
 	}
 	return nil
 }
