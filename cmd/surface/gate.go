@@ -124,8 +124,8 @@ func (a *app) refuseBlockedSend(names []string) error {
 }
 
 func (s screen) activePending() []pendingPin {
-	if s.openChannel != "" {
-		ch, ok := s.channelByID(s.openChannel)
+	if id := s.showingChannel(); id != "" {
+		ch, ok := s.channelByID(id)
 		if !ok || !ch.membersOK {
 			if len(s.snap.pending) > 0 {
 				return append([]pendingPin(nil), s.snap.pending...)
@@ -134,8 +134,12 @@ func (s screen) activePending() []pendingPin {
 		}
 		return pendingForMembers(s.snap.pending, ch.members, s.snap.ownKey)
 	}
-	if s.snap.focused && s.snap.focusedPeer != "" {
-		if p, ok := pendingForKey(s.snap.pending, s.snap.focusedPeer); ok {
+	peer := s.activePeerKey()
+	if peer == "" && s.snap.focused {
+		peer = s.snap.focusedPeer
+	}
+	if peer != "" {
+		if p, ok := pendingForKey(s.snap.pending, peer); ok {
 			return []pendingPin{p}
 		}
 	}
@@ -151,26 +155,14 @@ func (s screen) channelByID(id string) (channelSnap, bool) {
 	return channelSnap{}, false
 }
 
-func composeIsCommand(line string) bool {
-	if _, ok := parseChatCommand(line); ok {
-		return true
-	}
-	_, _, lobby := parseLobbyVerb(line)
-	if lobby {
-		return true
-	}
-	_, _, mailbox := parseMailboxVerb(line)
-	return mailbox
-}
-
 func (s screen) composeSendBlocked(line string) bool {
 	if composeIsCommand(line) {
 		return false
 	}
-	if s.openChannel != "" {
+	if s.showingChannel() != "" {
 		return len(s.activePending()) > 0
 	}
-	if s.phase == phaseChat {
+	if s.showingLive() || s.phase == phaseChat {
 		return len(s.activePending()) > 0
 	}
 	return false

@@ -149,7 +149,7 @@ func TestQuitKeys(t *testing.T) {
 
 func TestScrollKeepsLines(t *testing.T) {
 	s := newScreen(nil)
-	s.height = 8
+	s.height = 13
 	s.focus = focusScroll
 	for i := 0; i < 20; i++ {
 		s = s.addLine("line")
@@ -174,11 +174,11 @@ func TestPhaseClearsHint(t *testing.T) {
 	s.hint = "connecting"
 	s.phase = phaseConnecting
 	s, _, _ = applyNote(s, note{kind: notePhase, phase: phaseChat})
-	if !strings.Contains(s.statusText(), "chat") {
+	if !strings.Contains(s.statusText(), "compose") && !strings.Contains(s.statusText(), "chat") {
 		t.Fatalf("status %q", s.statusText())
 	}
 	s, _, _ = applyNote(s, note{kind: notePhase, phase: phaseLobby})
-	if !strings.Contains(s.statusText(), "lobby") {
+	if !strings.Contains(s.statusText(), "list") {
 		t.Fatalf("status %q", s.statusText())
 	}
 }
@@ -264,7 +264,7 @@ func TestToastDoesNotEnterTranscript(t *testing.T) {
 func TestMouseWheelScrollsChat(t *testing.T) {
 	s := newScreen(nil)
 	s.width = 80
-	s.height = 12
+	s.height = 24
 	s.focus = focusCompose
 	for i := 0; i < 30; i++ {
 		s = s.addLine("line")
@@ -282,7 +282,7 @@ func TestMouseWheelScrollsChat(t *testing.T) {
 	if next.top >= before {
 		t.Fatalf("top %d want less than %d", next.top, before)
 	}
-	if next.focus != focusScroll {
+	if next.focus != focusCompose {
 		t.Fatalf("focus %d", next.focus)
 	}
 	if next.follow {
@@ -293,21 +293,21 @@ func TestMouseWheelScrollsChat(t *testing.T) {
 func TestMouseClickSelectsPeer(t *testing.T) {
 	s := newScreen(nil)
 	s.width = 80
-	s.height = 12
+	s.height = 24
 	s, _, _ = applyNote(s, note{kind: noteLookup, key: "alice", state: "available", address: "1"})
 	s, _, _ = applyNote(s, note{kind: noteLookup, key: "bob", state: "available", address: "2"})
 	s.sel = 0
-	s.focus = focusCompose
+	s.focus = focusPeers
 	next, _, _ := reduce(s, tea.MouseMsg{
 		X:      1,
-		Y:      2,
+		Y:      3,
 		Action: tea.MouseActionPress,
 		Button: tea.MouseButtonLeft,
 	})
 	if next.focus != focusPeers {
 		t.Fatalf("focus %d", next.focus)
 	}
-	if next.sel != 1 {
+	if next.sel != 2 {
 		t.Fatalf("sel %d", next.sel)
 	}
 }
@@ -315,12 +315,12 @@ func TestMouseClickSelectsPeer(t *testing.T) {
 func TestMouseClickDismissesToast(t *testing.T) {
 	s := newScreen(nil)
 	s.width = 80
-	s.height = 12
+	s.height = 24
 	s, _, _ = applyNote(s, note{kind: noteToast, level: toastInfo, text: "hello"})
-	width, _, _, _, _ := s.geom()
+	width, _, _, _, body := s.geom()
 	next, _, _ := reduce(s, tea.MouseMsg{
 		X:      width - 1,
-		Y:      0,
+		Y:      body - 1,
 		Action: tea.MouseActionPress,
 		Button: tea.MouseButtonLeft,
 	})
@@ -549,11 +549,12 @@ func TestPeerPaneShowsLabelAndShortKey(t *testing.T) {
 	s, _, _ = applyNote(s, note{kind: noteLookup, key: key, state: "available", address: "127.0.0.1:9"})
 	_, _, leftW, _, body := s.geom()
 	rows := s.peerLines(leftW, body)
-	if !strings.Contains(rows[1], "bob") || (!strings.Contains(rows[1], "?") && !strings.Contains(rows[1], "[?]")) {
-		t.Fatalf("labeled row %q", rows[1])
+	joined := strings.Join(rows, "\n")
+	if !strings.Contains(joined, "bob") || (!strings.Contains(joined, "?") && !strings.Contains(joined, "[?]")) {
+		t.Fatalf("labeled row %q", joined)
 	}
-	if strings.Contains(rows[1], key) {
-		t.Fatalf("raw key leaked %q", rows[1])
+	if strings.Contains(joined, key) {
+		t.Fatalf("raw key leaked %q", joined)
 	}
 
 	unlabeled := testPublic(t)
@@ -562,21 +563,23 @@ func TestPeerPaneShowsLabelAndShortKey(t *testing.T) {
 	s, _, _ = applyNote(s, note{kind: noteLookup, key: unlabeled, state: "available", address: "1"})
 	_, _, leftW, _, body = s.geom()
 	rows = s.peerLines(leftW, body)
+	joined = strings.Join(rows, "\n")
 	short := shortKey(unlabeled)
-	if !strings.Contains(rows[1], "?") && !strings.Contains(rows[1], "[?]") {
-		t.Fatalf("short row %q missing verification", rows[1])
+	if !strings.Contains(joined, "?") && !strings.Contains(joined, "[?]") {
+		t.Fatalf("short row %q missing verification", joined)
 	}
-	if !strings.Contains(rows[1], short[:4]) {
-		t.Fatalf("short row %q want prefix of %s", rows[1], short)
+	if !strings.Contains(joined, short[:4]) {
+		t.Fatalf("short row %q want prefix of %s", joined, short)
 	}
-	if strings.Contains(rows[1], unlabeled) {
-		t.Fatalf("full key in pane %q", rows[1])
+	if strings.Contains(joined, unlabeled) {
+		t.Fatalf("full key in pane %q", joined)
 	}
 	s.width, s.height = 80, 24
 	_, _, leftW, _, body = s.geom()
 	rows = s.peerLines(leftW, body)
-	if (!strings.Contains(rows[1], "?") && !strings.Contains(rows[1], "[?]")) || strings.Contains(rows[1], unlabeled) {
-		t.Fatalf("wide short row %q", rows[1])
+	joined = strings.Join(rows, "\n")
+	if (!strings.Contains(joined, "?") && !strings.Contains(joined, "[?]")) || strings.Contains(joined, unlabeled) {
+		t.Fatalf("wide short row %q", joined)
 	}
 }
 

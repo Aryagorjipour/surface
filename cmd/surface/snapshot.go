@@ -2,6 +2,7 @@ package main
 
 import (
 	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/Aryagorjipour/surface/pkg/session"
@@ -73,11 +74,39 @@ func copyChannels(in []channelSnap) []channelSnap {
 	out := make([]channelSnap, len(in))
 	for i, ch := range in {
 		out[i] = channelSnap{
-			id:        ch.id,
-			label:     ch.label,
-			members:   copyStringSlice(ch.members),
-			membersOK: ch.membersOK,
+			id:         ch.id,
+			label:      ch.label,
+			mode:       ch.mode,
+			members:    copyStringSlice(ch.members),
+			membersOK:  ch.membersOK,
+			epoch:      ch.epoch,
+			publishers: copyStringSlice(ch.publishers),
+			admins:     copyStringSlice(ch.admins),
+			removed:    ch.removed,
+			roleOK:     ch.roleOK,
+			messages:   copyChannelMsgs(ch.messages),
+			syncErr:    ch.syncErr,
 		}
+	}
+	return out
+}
+
+func copyChannelMsgs(in []channelMsg) []channelMsg {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make([]channelMsg, len(in))
+	copy(out, in)
+	return out
+}
+
+func copyIntMap(in map[string]int) map[string]int {
+	if len(in) == 0 {
+		return map[string]int{}
+	}
+	out := make(map[string]int, len(in))
+	for k, v := range in {
+		out[k] = v
 	}
 	return out
 }
@@ -99,6 +128,11 @@ type deskSnapshot struct {
 	ownKey           string
 	channels         []channelSnap
 	identityMismatch bool
+	connectorURL     string
+	connected        bool
+	liveUnread       map[string]int
+	safety           map[string]string
+	mailboxOn        bool
 }
 
 type snapshotMsg deskSnapshot
@@ -111,6 +145,8 @@ func (a *app) captureDeskSnapshot() deskSnapshot {
 		sessionModes: map[string]string{},
 		offlinePeers: map[string]bool{},
 		verified:     map[string]bool{},
+		liveUnread:   map[string]int{},
+		safety:       map[string]string{},
 	}
 	if a == nil {
 		return snap
@@ -135,6 +171,11 @@ func (a *app) captureDeskSnapshot() deskSnapshot {
 	a.mu.Unlock()
 
 	snap.ownKey = a.peerKey()
+	snap.connectorURL = a.base
+	a.mu.Lock()
+	snap.connected = a.connectorOK
+	a.mu.Unlock()
+	snap.mailboxOn = a.mailboxBox() != nil
 
 	if registry != nil {
 		if focused, ok := registry.Focused(); ok && focused != nil {
@@ -156,8 +197,15 @@ func (a *app) captureDeskSnapshot() deskSnapshot {
 			if id := registry.IDForPeer(peer); id != "" {
 				snap.liveIDs[peer] = id
 			}
-			if len(fields) > peerIdx+1 && fields[peerIdx+1] == "resume" {
+			resumeAt := peerIdx + 1
+			if len(fields) > resumeAt && fields[resumeAt] == "resume" {
 				snap.liveResume[peer] = true
+				resumeAt++
+			}
+			if len(fields) > resumeAt {
+				if n, err := strconv.Atoi(fields[len(fields)-1]); err == nil && n > 0 {
+					snap.liveUnread[peer] = n
+				}
 			}
 		}
 		if snap.focused && snap.focusedPeer != "" {
@@ -196,8 +244,14 @@ func (a *app) captureDeskSnapshot() deskSnapshot {
 		}
 	}
 	if a.identity != nil {
+		self := a.identity.PublicKey().Bytes()
 		for key := range keys {
-			snap.verified[key] = verifiedFromPins(a.identity.PublicKey().Bytes(), key, verifiedPins)
+			snap.verified[key] = verifiedFromPins(self, key, verifiedPins)
+			if peer, err := session.ParsePublic(key); err == nil {
+				if fp, err := session.SafetyNumber(self, peer.Bytes()); err == nil {
+					snap.safety[key] = fp.Display
+				}
+			}
 		}
 	}
 	return snap
@@ -235,7 +289,10 @@ func (a *app) captureChannels() []channelSnap {
 	out := make([]channelSnap, 0, len(ids))
 	for _, id := range ids {
 		stored := file.Channels[id]
-		ch := channelSnap{id: id, label: stored.Label}
+		ch := channelSnap{id: id, label: stored.Label, mode: stored.Mode, removed: stored.Removed}
+		for _, msg := range stored.Messages {
+			ch.messages = append(ch.messages, channelMsg{sender: msg.Sender, text: msg.Text})
+		}
 		loaded, err := loadChannel(a.sessionID, stored)
 		if err == nil {
 			raw := loaded.Members()
@@ -249,6 +306,23 @@ func (a *app) captureChannels() []channelSnap {
 			sort.Strings(members)
 			ch.members = members
 			ch.membersOK = true
+			ch.epoch = loaded.Epoch()
+			if state, err := loaded.State(); err == nil {
+				ch.mode = string(state.Mode)
+				ch.roleOK = true
+				for _, pub := range state.Publishers {
+					if key := sessionPublicText(pub); key != "" {
+						ch.publishers = append(ch.publishers, key)
+					}
+				}
+				for _, admin := range state.Admins {
+					if key := sessionPublicText(admin); key != "" {
+						ch.admins = append(ch.admins, key)
+					}
+				}
+				sort.Strings(ch.publishers)
+				sort.Strings(ch.admins)
+			}
 		}
 		out = append(out, ch)
 	}
@@ -273,20 +347,22 @@ func (s screen) applySnapshot(snap deskSnapshot) screen {
 		ownKey:           snap.ownKey,
 		channels:         copyChannels(snap.channels),
 		identityMismatch: snap.identityMismatch,
+		connectorURL:     snap.connectorURL,
+		connected:        snap.connected,
+		liveUnread:       copyIntMap(snap.liveUnread),
+		safety:           copyStringMap(snap.safety),
+		mailboxOn:        snap.mailboxOn,
 	}
 	s.limitText = snap.limitText
 	s.limitLevel = snap.limitLevel
-	if s.openChannel != "" {
-		if _, ok := s.channelByID(s.openChannel); !ok {
+	s.loading = false
+	if id := s.showingChannel(); id != "" {
+		if _, ok := s.channelByID(id); !ok {
 			s.openChannel = ""
+			s.active = viewRef{}
 		}
 	}
-	if s.sel >= s.listLen() {
-		s.sel = s.listLen() - 1
-	}
-	if s.sel < 0 {
-		s.sel = 0
-	}
+	s = s.clampSelection()
 	return s.stick()
 }
 
@@ -295,8 +371,4 @@ func (s screen) refreshSnapshot() screen {
 		return s
 	}
 	return s.applySnapshot(s.app.captureDeskSnapshot())
-}
-
-func (s screen) listLen() int {
-	return len(s.rows) + len(s.snap.channels)
 }

@@ -36,6 +36,11 @@ const (
 	notePhase
 	noteClear
 	noteToast
+	noteLobby
+	noteChannel
+	noteDetails
+	noteHelp
+	noteAsync
 )
 
 type toastLevel uint8
@@ -66,8 +71,28 @@ type row struct {
 }
 
 type intent struct {
-	line string
-	quit bool
+	line    string
+	quit    bool
+	suspend bool
+}
+
+type viewKind uint8
+
+const (
+	viewLobby viewKind = iota
+	viewLive
+	viewAsync
+	viewChannel
+)
+
+type viewRef struct {
+	kind viewKind
+	id   string
+}
+
+type draft struct {
+	text   string
+	cursor int
 }
 
 type lineDone struct{ err error }
@@ -88,28 +113,40 @@ const (
 )
 
 type screen struct {
-	app         *app
-	phase       phase
-	focus       focus
-	rows        []row
-	sel         int
-	lines       []string
-	follow      bool
-	top         int
-	compose     string
-	cursor      int
-	width       int
-	height      int
-	myKey       string
-	hint        string
-	toasts      []toast
-	toastSeq    uint64
-	limitText   string
-	limitLevel  toastLevel
-	snap        deskSnapshot
-	ascii       bool
-	noColor     bool
-	openChannel string
+	app           *app
+	phase         phase
+	focus         focus
+	rows          []row
+	sel           int
+	lines         []string
+	follow        bool
+	top           int
+	compose       string
+	cursor        int
+	width         int
+	height        int
+	myKey         string
+	hint          string
+	toasts        []toast
+	toastSeq      uint64
+	limitText     string
+	limitLevel    toastLevel
+	snap          deskSnapshot
+	ascii         bool
+	noColor       bool
+	openChannel   string
+	active        viewRef
+	modal         modalKind
+	modalReturn   focus
+	modalTop      int
+	modalTarget   string
+	drafts        map[string]draft
+	blockedDrafts map[string]string
+	leftTop       int
+	channelUnread map[string]int
+	asyncLines    map[string][]string
+	syncing       string
+	loading       bool
 }
 
 func newScreen(a *app) screen {
@@ -118,17 +155,18 @@ func newScreen(a *app) screen {
 		key = a.myKey
 	}
 	s := screen{
-		app:     a,
-		follow:  true,
-		width:   80,
-		height:  24,
-		myKey:   key,
-		ascii:   detectASCII(),
-		noColor: detectNoColor(),
-		lines: []string{
-			"commands: lookup <key> | connect <key> | accept <id> | reject <id> | fingerprint [key] | safety <key> | verify <key> | unverify <key> | start <key> <text> | label <name> <key> | trust <name> | channel ... | quit",
-			"(in chat: type messages; /chats /focus /quit; lobby verbs still work)",
-		},
+		app:           a,
+		follow:        true,
+		width:         80,
+		height:        24,
+		myKey:         key,
+		ascii:         detectASCII(),
+		noColor:       detectNoColor(),
+		drafts:        map[string]draft{},
+		blockedDrafts: map[string]string{},
+		channelUnread: map[string]int{},
+		asyncLines:    map[string][]string{},
+		loading:       a != nil,
 	}
 	return s.refreshSnapshot()
 }
@@ -151,6 +189,9 @@ func (s screen) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		return next, tea.Quit
 	}
+	if in.suspend {
+		return next, tea.Suspend
+	}
 	var action tea.Cmd
 	if next.app != nil && in.line != "" {
 		app := next.app
@@ -165,50 +206,67 @@ func (s screen) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 }
 
 func (s screen) View() string {
-	width, height, leftW, rightW, body := s.geom()
-	left := s.peerLines(leftW, body)
-	right := s.chatLines(rightW, body)
-	headerN := s.rightHeaderLines()
+	g := s.layout()
+	if g.kind == layoutTooSmall {
+		return strings.Join(tooSmallLines(s.width, s.height), "\n")
+	}
+	width, height, leftW, rightW, body := g.width, g.height, g.leftW, g.rightW, g.body
 	rows := make([]string, 0, height)
-	sepGlyph := "│"
-	if s.ascii {
-		sepGlyph = "|"
-	}
-	for i := 0; i < body; i++ {
-		l := s.stylePeerCell(left[i], leftW, i == 0)
-		r := fit(right[i].text, rightW)
-		if !s.noColor {
-			r = styleChatCell(right[i], rightW, i < headerN, s.focus == focusScroll)
+	if g.kind == layoutSingle {
+		if s.focus == focusPeers && s.modal == modalNone {
+			left := s.peerLines(width, body)
+			for i := 0; i < body; i++ {
+				rows = append(rows, s.stylePeerCell(left[i], width, i == 0 && s.leftTop == 0))
+			}
+		} else {
+			right := s.chatLines(width, body)
+			headerN := s.rightHeaderLines()
+			for i := 0; i < body; i++ {
+				r := padDisplay(right[i].text, width)
+				if !s.noColor {
+					r = styleChatCell(right[i], width, i < headerN, s.focus == focusScroll)
+				}
+				rows = append(rows, r)
+			}
 		}
-		sep := sepGlyph
-		if !s.noColor {
-			sep = styleSep.Render(sepGlyph)
+	} else {
+		left := s.peerLines(leftW, body)
+		right := s.chatLines(rightW, body)
+		headerN := s.rightHeaderLines()
+		sepGlyph := "│"
+		if s.ascii {
+			sepGlyph = "|"
 		}
-		rows = append(rows, l+sep+r)
+		for i := 0; i < body; i++ {
+			l := s.stylePeerCell(left[i], leftW, i == 0 && s.leftTop == 0)
+			r := padDisplay(right[i].text, rightW)
+			if !s.noColor {
+				r = styleChatCell(right[i], rightW, i < headerN, s.focus == focusScroll)
+			}
+			sep := sepGlyph
+			if !s.noColor {
+				sep = styleSep.Render(sepGlyph)
+			}
+			rows = append(rows, l+sep+r)
+		}
 	}
-	warn := s.limitText
-	warnStyle := lipgloss.NewStyle().Foreground(colorWarn)
-	if s.limitLevel == toastError {
-		warnStyle = lipgloss.NewStyle().Foreground(colorErr)
-	}
-	statusLine := fit(s.statusText(), width)
-	composeLine := fit(s.composeText(), width)
+	statusLine := padDisplay(truncateDisplay(s.statusText(), width, ellipsisGlyph(s.ascii)), width)
+	composeLine := padDisplay(s.composeText(), width)
 	status := statusLine
 	compose := composeLine
 	if !s.noColor {
 		status = styleStatus.Width(width).Render(statusLine)
-		compose = styleCompose(s.focus == focusCompose).Width(width).Render(composeLine)
-	}
-	if warn != "" {
-		if s.noColor {
-			status += " " + warn
-		} else {
-			status += warnStyle.Render(" " + warn)
-		}
+		compose = styleCompose(s.focus == focusCompose && s.modal == modalNone).Width(width).Render(composeLine)
 	}
 	rows = append(rows, status)
 	rows = append(rows, compose)
-	rows = s.overlayToasts(rows, width)
+	if s.modal == modalNone {
+		rows = s.overlayToasts(rows, width, body)
+	}
+	rows = s.drawOverlay(rows, width)
+	for i := range rows {
+		rows[i] = padDisplay(rows[i], width)
+	}
 	return strings.Join(rows, "\n")
 }
 
@@ -223,6 +281,9 @@ func reduce(s screen, msg tea.Msg) (screen, intent, tea.Cmd) {
 		s.width = m.Width
 		s.height = m.Height
 		s = s.stick()
+		return s, intent{}, nil
+	case tea.ResumeMsg:
+		s.loading = s.app != nil
 		return s, intent{}, nil
 	case note:
 		return applyNote(s, m)
@@ -244,11 +305,28 @@ func reduce(s screen, msg tea.Msg) (screen, intent, tea.Cmd) {
 
 func applyNote(s screen, n note) (screen, intent, tea.Cmd) {
 	switch n.kind {
-	case noteText:
+	case noteText, noteLobby:
 		text := strings.Trim(n.text, "\n")
 		if text != "" {
 			s = s.addLine(text)
 		}
+	case noteChannel:
+		if n.id != "" && s.showingChannel() != n.id {
+			if s.channelUnread == nil {
+				s.channelUnread = map[string]int{}
+			}
+			s.channelUnread[n.id]++
+		}
+		s.syncing = ""
+	case noteDetails:
+		s = s.openModal(modalDetails, n.id)
+	case noteHelp:
+		s = s.openModal(modalHelp, s.activeDetailsID())
+	case noteAsync:
+		if s.asyncLines == nil {
+			s.asyncLines = map[string][]string{}
+		}
+		s.asyncLines[n.key] = append(append([]string(nil), s.asyncLines[n.key]...), n.text)
 	case notePeer:
 		s = s.addLine("peer: " + n.text)
 	case noteSelf:
@@ -269,6 +347,9 @@ func applyNote(s screen, n note) (screen, intent, tea.Cmd) {
 		s.hint = ""
 		if s.phase == phaseChat {
 			s.focus = focusCompose
+			if s.snap.focusedPeer != "" {
+				s.active = viewRef{kind: viewLive, id: s.snap.focusedPeer}
+			}
 		}
 		if s.phase == phaseLobby && s.compose == "" {
 			s.focus = focusPeers
@@ -343,6 +424,23 @@ func reduceKey(s screen, k tea.KeyMsg) (screen, intent, tea.Cmd) {
 	switch k.String() {
 	case "ctrl+c":
 		return s, intent{quit: true}, nil
+	case "ctrl+z":
+		return s, intent{suspend: true}, nil
+	}
+	if s.tooSmall() {
+		if k.String() == "q" && s.focus != focusCompose {
+			return s, intent{quit: true}, nil
+		}
+		return s, intent{}, nil
+	}
+	if s.modal != modalNone {
+		return reduceModal(s, k)
+	}
+	switch k.String() {
+	case "f1":
+		return s.openModal(modalHelp, s.activeDetailsID()), intent{}, nil
+	case "f2":
+		return s.openModal(modalDetails, s.activeDetailsID()), intent{}, nil
 	case "esc":
 		if s.focus == focusCompose || s.focus == focusScroll {
 			s.focus = focusPeers
@@ -381,29 +479,129 @@ func reduceKey(s screen, k tea.KeyMsg) (screen, intent, tea.Cmd) {
 	}
 }
 
+func (s screen) openModal(kind modalKind, target string) screen {
+	s.modalReturn = s.focus
+	s.modal = kind
+	s.modalTop = 0
+	s.modalTarget = target
+	s.hint = ""
+	return s
+}
+
+func (s screen) closeModal() screen {
+	s.modal = modalNone
+	s.focus = s.modalReturn
+	s.modalTop = 0
+	s.modalTarget = ""
+	return s
+}
+
+func reduceModal(s screen, k tea.KeyMsg) (screen, intent, tea.Cmd) {
+	content := s.modalLines()
+	visible := s.overlayBox().contentH
+	maxTop := len(content) - visible
+	if maxTop < 0 {
+		maxTop = 0
+	}
+	switch k.String() {
+	case "esc", "q":
+		return s.closeModal(), intent{}, nil
+	case "?", "f1":
+		if s.modal == modalHelp {
+			return s.closeModal(), intent{}, nil
+		}
+		s.modal = modalHelp
+		s.modalTop = 0
+		return s, intent{}, nil
+	case "f2":
+		if s.modal == modalDetails {
+			return s.closeModal(), intent{}, nil
+		}
+		s.modal = modalDetails
+		s.modalTop = 0
+		s.modalTarget = s.activeDetailsID()
+		return s, intent{}, nil
+	case "j", "down":
+		if s.modalTop < maxTop {
+			s.modalTop++
+		}
+	case "k", "up":
+		if s.modalTop > 0 {
+			s.modalTop--
+		}
+	case "pgdown":
+		s.modalTop += visible - 1
+		if s.modalTop > maxTop {
+			s.modalTop = maxTop
+		}
+	case "pgup":
+		s.modalTop -= visible - 1
+		if s.modalTop < 0 {
+			s.modalTop = 0
+		}
+	case "g", "home":
+		s.modalTop = 0
+	case "G", "end":
+		s.modalTop = maxTop
+	}
+	return s, intent{}, nil
+}
+
 func reduceMouse(s screen, m tea.MouseMsg) (screen, intent, tea.Cmd) {
+	if s.tooSmall() {
+		return s, intent{}, nil
+	}
 	width, _, leftW, _, body := s.geom()
-	if m.Button == tea.MouseButtonWheelUp || m.Button == tea.MouseButtonWheelDown {
-		overChat := m.X > leftW
-		overPeers := m.X <= leftW
-		if overChat || s.focus == focusScroll {
-			s.focus = focusScroll
-			s.follow = false
-			if m.Button == tea.MouseButtonWheelUp && s.top > 0 {
-				s.top--
+	g := s.layout()
+	if s.modal != modalNone {
+		box := s.overlayBox()
+		inside := m.X >= box.x && m.X < box.x+box.w && m.Y >= box.y && m.Y < box.y+box.h
+		if m.Button == tea.MouseButtonWheelUp || m.Button == tea.MouseButtonWheelDown {
+			if m.Button == tea.MouseButtonWheelUp && s.modalTop > 0 {
+				s.modalTop--
 			}
-			if m.Button == tea.MouseButtonWheelDown && s.top+1 < s.chatLen() {
-				s.top++
+			if m.Button == tea.MouseButtonWheelDown {
+				s.modalTop++
 			}
 			return s, intent{}, nil
 		}
-		if overPeers {
-			s.focus = focusPeers
-			if m.Button == tea.MouseButtonWheelUp && s.sel > 0 {
-				s.sel--
+		if m.Action == tea.MouseActionPress && m.Button == tea.MouseButtonLeft {
+			if inside && m.Y == box.y && m.X >= box.x+box.w-5 {
+				return s.closeModal(), intent{}, nil
 			}
-			if m.Button == tea.MouseButtonWheelDown && s.sel+1 < s.listLen() {
-				s.sel++
+			if !inside {
+				return s.closeModal(), intent{}, nil
+			}
+		}
+		return s, intent{}, nil
+	}
+	if m.Button == tea.MouseButtonWheelUp || m.Button == tea.MouseButtonWheelDown {
+		overLeft := g.kind == layoutSingle && s.focus == focusPeers || g.kind == layoutSplit && m.X <= leftW
+		if overLeft {
+			if m.Button == tea.MouseButtonWheelUp && s.leftTop > 0 {
+				s.leftTop -= 3
+				if s.leftTop < 0 {
+					s.leftTop = 0
+				}
+			}
+			if m.Button == tea.MouseButtonWheelDown {
+				s.leftTop += 3
+			}
+			return s, intent{}, nil
+		}
+		s.follow = false
+		if m.Button == tea.MouseButtonWheelUp {
+			s.top -= 3
+			if s.top < 0 {
+				s.top = 0
+			}
+		}
+		if m.Button == tea.MouseButtonWheelDown {
+			s.top += 3
+			s = s.clampTop()
+			if s.top+s.chatViewHeight() >= s.chatLen() {
+				s.follow = true
+				s = s.stick()
 			}
 		}
 		return s, intent{}, nil
@@ -421,41 +619,80 @@ func reduceMouse(s screen, m tea.MouseMsg) (screen, intent, tea.Cmd) {
 	case m.Y >= body+1:
 		s.focus = focusCompose
 		s.hint = ""
-	case m.X <= leftW:
+	case g.kind == layoutSplit && m.X <= leftW || g.kind == layoutSingle && s.focus == focusPeers:
+		item, ok := s.leftRowAt(m.Y)
 		s.focus = focusPeers
 		s.hint = ""
-		row := m.Y - 1
-		if row >= 0 && row < s.listLen() {
-			s.sel = row
+		if ok && item.selIndex >= 0 {
+			if item.selIndex == s.sel {
+				next, in := s.openSelected()
+				return next, in, nil
+			}
+			s.sel = item.selIndex
 		}
 	default:
+		if m.Y < s.rightHeaderLines()+len(s.pinnedWarnLines(g.rightW)) {
+			return s.openModal(modalDetails, s.activeDetailsID()), intent{}, nil
+		}
+		if s.onboardingVisible() {
+			if n := onboardingClick(m.Y); n != "" {
+				next, in := s.prefillOnboarding(n)
+				return next, in, nil
+			}
+		}
 		s.focus = focusScroll
 		s.hint = ""
 	}
 	return s, intent{}, nil
 }
 
+func onboardingClick(y int) string {
+	switch y {
+	case 6, 7:
+		return "1"
+	case 8, 9:
+		return "2"
+	case 10, 11, 12:
+		return "3"
+	default:
+		return ""
+	}
+}
+
 func (s screen) toastHit(x, y, width int) (uint64, bool) {
-	if y < 0 || y >= len(s.toasts) {
+	if len(s.toasts) == 0 {
 		return 0, false
 	}
-	t := s.toasts[y]
-	label := toastLabel(t)
-	if !s.noColor {
-		label = toastStyle(t.level).MaxWidth(toastMaxW).Render(label)
-	}
-	tw := lipgloss.Width(label)
-	if tw > width {
-		tw = width
-	}
-	start := width - tw
-	if start < 0 {
-		start = 0
-	}
-	if x < start {
+	g := s.layout()
+	body := g.body
+	header := s.rightHeaderLines()
+	bottom := body - 1
+	limit := len(s.toasts)
+	avail := bottom - header
+	if avail < 1 {
 		return 0, false
 	}
-	return t.id, true
+	if limit > avail {
+		limit = avail
+	}
+	startToast := len(s.toasts) - limit
+	for i := 0; i < limit; i++ {
+		row := bottom - (limit - 1 - i)
+		if y != row {
+			continue
+		}
+		t := s.toasts[startToast+i]
+		label := toastLabel(t)
+		tw := displayWidth(label)
+		if tw > width {
+			tw = width
+		}
+		start := width - tw
+		if x >= start {
+			return t.id, true
+		}
+	}
+	return 0, false
 }
 
 func reducePeers(s screen, k tea.KeyMsg) (screen, intent) {
@@ -469,48 +706,191 @@ func reducePeers(s screen, k tea.KeyMsg) (screen, intent) {
 			s.sel--
 		}
 	case "enter":
-		if ch, ok := s.selectedChannel(); ok {
-			s.openChannel = ch.id
-			s.focus = focusScroll
-			return s, intent{line: "channel read " + ch.id}
-		}
-		row, ok := s.selected()
-		if !ok || row.key == "" {
-			break
-		}
-		s.openChannel = ""
-		if id := s.liveIDFor(row.key); id != "" {
-			return s, intent{line: "/focus " + string(id)}
-		}
-		s.phase = phaseConnecting
-		s.hint = "connecting"
-		return s, intent{line: "connect " + row.key}
+		return s.openSelected()
 	case "a":
-		row, ok := s.selected()
-		if ok && row.invite != "" {
-			return s, intent{line: "accept " + row.invite}
+		if item, ok := s.selectedItem(); ok && item.kind == itemPeer && item.peer.invite != "" {
+			return s, intent{line: "accept " + item.peer.invite}
 		}
 	case "r":
-		row, ok := s.selected()
-		if ok && row.invite != "" {
-			return s, intent{line: "reject " + row.invite}
+		if item, ok := s.selectedItem(); ok && item.kind == itemPeer && item.peer.invite != "" {
+			return s, intent{line: "reject " + item.peer.invite}
 		}
 	case "q":
-		if s.phase == phaseChat {
+		if s.showingLive() || s.phase == phaseChat {
 			s.hint = "type /quit to leave chat"
+			return s, intent{}
+		}
+		if s.showingChannel() != "" || s.active.kind == viewAsync {
+			s.hint = "type /lobby to return to Lobby"
 			return s, intent{}
 		}
 		return s, intent{line: "quit"}
 	case "l":
 		s.focus = focusCompose
+	case "?", "f1":
+		return s.openModal(modalHelp, s.activeDetailsID()), intent{}
+	case "i":
+		if item, ok := s.selectedItem(); ok {
+			return s.openModal(modalDetails, item.id), intent{}
+		}
+	case "s":
+		return s.syncSelected()
+	case "1", "2", "3":
+		if s.onboardingVisible() {
+			return s.prefillOnboarding(k.String())
+		}
+	case "[":
+		s = s.jumpSection(-1)
+	case "]":
+		s = s.jumpSection(1)
+	case ":", "/":
+		s.focus = focusCompose
+		if s.compose == "" {
+			s = s.insert(k.String())
+		}
 	case "g":
 		s.top = 0
 		s.follow = false
 	case "G":
 		s.follow = true
 		s = s.stick()
+	case "pgdown", "pgup":
+		next, _ := reduceScroll(s, k)
+		return next, intent{}
 	}
 	return s, intent{}
+}
+
+func (s screen) openSelected() (screen, intent) {
+	item, ok := s.selectedItem()
+	if !ok {
+		return s, intent{}
+	}
+	s = s.saveDraft()
+	switch item.kind {
+	case itemLobby:
+		s.active = viewRef{kind: viewLobby}
+		s.openChannel = ""
+		s.focus = focusScroll
+		s = s.restoreDraft()
+		return s, intent{}
+	case itemChannel:
+		s.active = viewRef{kind: viewChannel, id: item.channel.id}
+		s.openChannel = item.channel.id
+		s.channelUnread[item.channel.id] = 0
+		if s.channelWritable(item.channel) {
+			s.focus = focusCompose
+		} else {
+			s.focus = focusScroll
+		}
+		s = s.restoreDraft()
+		if item.channel.removed {
+			return s, intent{}
+		}
+		s.syncing = item.channel.id
+		return s, intent{line: "channel sync " + item.channel.id}
+	case itemPeer:
+		row := item.peer
+		if id := s.liveIDFor(row.key); id != "" {
+			s.active = viewRef{kind: viewLive, id: row.key}
+			s.openChannel = ""
+			s.focus = focusCompose
+			s.phase = phaseChat
+			s = s.restoreDraft()
+			return s, intent{line: "/focus " + string(id)}
+		}
+		if s.snap.offlinePeers[row.key] {
+			s.active = viewRef{kind: viewAsync, id: row.key}
+			s.openChannel = ""
+			s.focus = focusCompose
+			s = s.restoreDraft()
+			return s, intent{}
+		}
+		s.openChannel = ""
+		s.phase = phaseConnecting
+		s.hint = "connecting"
+		target := row.key
+		if row.address != "" && strings.Contains(row.address, "@") {
+			target = row.address
+		}
+		return s, intent{line: "connect " + target}
+	}
+	return s, intent{}
+}
+
+func (s screen) syncSelected() (screen, intent) {
+	item, ok := s.selectedItem()
+	if !ok {
+		return s, intent{}
+	}
+	if item.kind == itemLobby {
+		s.syncing = "all"
+		return s, intent{line: "channel sync"}
+	}
+	if item.kind == itemChannel {
+		s.syncing = item.channel.id
+		return s, intent{line: "channel sync " + item.channel.id}
+	}
+	return s, intent{}
+}
+
+func (s screen) jumpSection(dir int) screen {
+	items := s.selectableItems()
+	if len(items) == 0 {
+		return s
+	}
+	cur, _ := s.selectedItem()
+	if dir > 0 {
+		for _, item := range items {
+			if item.selIndex > s.sel && item.kind != cur.kind {
+				s.sel = item.selIndex
+				return s
+			}
+		}
+		s.sel = items[len(items)-1].selIndex
+		return s
+	}
+	for i := len(items) - 1; i >= 0; i-- {
+		if items[i].selIndex < s.sel && items[i].kind != cur.kind {
+			s.sel = items[i].selIndex
+			return s
+		}
+	}
+	s.sel = 0
+	return s
+}
+
+func (s screen) prefillOnboarding(n string) (screen, intent) {
+	text := onboardingPrefill(n)
+	if text == "" {
+		return s, intent{}
+	}
+	if strings.TrimSpace(s.compose) != "" {
+		s.hint = "draft kept — clear it with Ctrl+U"
+		if s.ascii {
+			s.hint = "draft kept - clear it with Ctrl+U"
+		}
+		return s, intent{}
+	}
+	s.compose = text
+	s.cursor = graphemeCount(text)
+	s.focus = focusCompose
+	return s, intent{}
+}
+
+func (s screen) saveDraft() screen {
+	if s.drafts == nil {
+		s.drafts = map[string]draft{}
+	}
+	s.drafts[s.viewID()] = draft{text: s.compose, cursor: s.cursor}
+	return s
+}
+
+func (s screen) restoreDraft() screen {
+	d := s.drafts[s.viewID()]
+	s.compose = d.text
+	s.cursor = d.cursor
+	return s
 }
 
 func reduceScroll(s screen, k tea.KeyMsg) (screen, intent) {
@@ -542,6 +922,28 @@ func reduceScroll(s screen, k tea.KeyMsg) (screen, intent) {
 	case "G":
 		s.follow = true
 		s = s.stick()
+	case "enter":
+		s.focus = focusCompose
+	case "?", "f1":
+		return s.openModal(modalHelp, s.activeDetailsID()), intent{}
+	case "i", "f2":
+		return s.openModal(modalDetails, s.activeDetailsID()), intent{}
+	case "s":
+		if id := s.showingChannel(); id != "" {
+			s.syncing = id
+			return s, intent{line: "channel sync " + id}
+		}
+	case "1", "2", "3":
+		if s.onboardingVisible() {
+			return s.prefillOnboarding(k.String())
+		}
+	case ":", "/":
+		s.focus = focusCompose
+		if s.compose == "" {
+			s = s.insert(k.String())
+		}
+	case "l":
+		s.focus = focusCompose
 	}
 	return s, intent{}
 }
@@ -555,20 +957,72 @@ func reduceCompose(s screen, k tea.KeyMsg) (screen, intent, tea.Cmd) {
 			s.cursor = 0
 			return s, intent{}, nil
 		}
-		if s.composeSendBlocked(line) {
+		parsed := parseDeskLine(line)
+		if parsed.help {
+			s.compose = ""
+			s.cursor = 0
+			return s.openModal(modalHelp, s.activeDetailsID()), intent{}, nil
+		}
+		if parsed.details {
+			s.compose = ""
+			s.cursor = 0
+			return s.openModal(modalDetails, s.activeDetailsID()), intent{}, nil
+		}
+		if parsed.lobby {
+			s.compose = ""
+			s.cursor = 0
+			s = s.saveDraft()
+			s.active = viewRef{kind: viewLobby}
+			s.openChannel = ""
+			s.phase = phaseLobby
+			s = s.restoreDraft()
+			return s, intent{}, nil
+		}
+		if parsed.unknown {
+			s.hint = "unknown command"
+			return s, intent{}, nil
+		}
+		if s.composeSendBlocked(line) && !parsed.command {
 			next, cmd := s.pushToast(toastError, sendBlockedToast(blockedNamesFromScreen(s), s.ascii))
 			return next, intent{}, cmd
 		}
+		if id := s.showingChannel(); id != "" && !parsed.command && !parsed.literal {
+			ch, _ := s.channelByID(id)
+			if !s.channelWritable(ch) {
+				s.hint = s.readOnlyPlaceholder()
+				return s, intent{}, nil
+			}
+			if s.composeSendBlocked(line) {
+				next, cmd := s.pushToast(toastError, sendBlockedToast(blockedNamesFromScreen(s), s.ascii))
+				return next, intent{}, cmd
+			}
+			s.compose = ""
+			s.cursor = 0
+			return s, intent{line: "channel send " + id + " " + parsed.text}, nil
+		}
+		if s.active.kind == viewAsync && !parsed.command && !parsed.literal {
+			if !s.snap.mailboxOn && s.app != nil {
+				s.hint = "start error: mailbox is off"
+				return s, intent{}, nil
+			}
+			s.compose = ""
+			s.cursor = 0
+			return s, intent{line: "start " + s.active.id + " " + parsed.text}, nil
+		}
 		s.compose = ""
 		s.cursor = 0
-		if s.openChannel != "" && !composeIsCommand(line) {
-			return s, intent{line: "channel send " + s.openChannel + " " + line}, nil
+		out := parsed.text
+		if parsed.literal {
+			out = parsed.text
 		}
-		if s.phase != phaseChat && strings.HasPrefix(line, "connect ") {
+		if s.showingLive() && !parsed.command {
+			return s, intent{line: out}, nil
+		}
+		if s.phase != phaseChat && strings.HasPrefix(out, "connect ") {
 			s.phase = phaseConnecting
 			s.hint = "connecting"
 		}
-		return s, intent{line: line}, nil
+		return s, intent{line: out}, nil
 	case "backspace":
 		s = s.deleteBack()
 	case "left":
@@ -576,11 +1030,11 @@ func reduceCompose(s screen, k tea.KeyMsg) (screen, intent, tea.Cmd) {
 			s.cursor--
 		}
 	case "right":
-		if s.cursor < len([]rune(s.compose)) {
+		if s.cursor < graphemeCount(s.compose) {
 			s.cursor++
 		}
 	case " ":
-		s = s.insert(" ")
+		s = s.insertWritable(" ")
 	default:
 		if k.Type == tea.KeyRunes {
 			text := string(k.Runes)
@@ -588,26 +1042,23 @@ func reduceCompose(s screen, k tea.KeyMsg) (screen, intent, tea.Cmd) {
 				text = sanitizePaste(text)
 			}
 			if text != "" {
-				s = s.insert(text)
+				s = s.insertWritable(text)
 			}
 		}
 	}
 	return s, intent{}, nil
 }
 
-func (s screen) selected() (row, bool) {
-	if s.sel < 0 || s.sel >= len(s.rows) {
-		return row{}, false
+func (s screen) insertWritable(text string) screen {
+	if id := s.showingChannel(); id != "" {
+		if ch, ok := s.channelByID(id); ok && !s.channelWritable(ch) && s.compose == "" {
+			if text != ":" && text != "/" && !strings.HasPrefix(text, ":") && !strings.HasPrefix(text, "/") {
+				s.hint = s.readOnlyPlaceholder()
+				return s
+			}
+		}
 	}
-	return s.rows[s.sel], true
-}
-
-func (s screen) selectedChannel() (channelSnap, bool) {
-	idx := s.sel - len(s.rows)
-	if idx < 0 || idx >= len(s.snap.channels) {
-		return channelSnap{}, false
-	}
-	return s.snap.channels[idx], true
+	return s.insert(text)
 }
 
 func (s screen) touch(key, state, address, invite string) screen {
@@ -629,14 +1080,14 @@ func (s screen) touch(key, state, address, invite string) screen {
 			rows[i].invite = invite
 		}
 		s.rows = rows
-		s.sel = i
+		s = s.selectID(peerItemID(key))
 		return s
 	}
 	if state == "" {
 		state = "request"
 	}
 	s.rows = append(rows, row{key: key, state: state, address: address, invite: invite})
-	s.sel = len(s.rows) - 1
+	s = s.selectID(peerItemID(key))
 	return s
 }
 
@@ -671,34 +1122,6 @@ func (s screen) clampTop() screen {
 	return s
 }
 
-func (s screen) geom() (width, height, leftW, rightW, body int) {
-	width = s.width
-	height = s.height
-	if width < 20 {
-		width = 20
-	}
-	if height < 6 {
-		height = 6
-	}
-	leftW = 22
-	if width < 70 {
-		leftW = 16
-	}
-	rightW = width - leftW - 1
-	if rightW < 8 {
-		rightW = 8
-		leftW = width - rightW - 1
-		if leftW < 8 {
-			leftW = 8
-		}
-	}
-	body = height - chromeLines
-	if body < 1 {
-		body = 1
-	}
-	return width, height, leftW, rightW, body
-}
-
 func (s screen) bodyHeight() int {
 	_, _, _, _, body := s.geom()
 	return body
@@ -712,7 +1135,47 @@ func (s screen) rightHeaderLines() int {
 }
 
 func (s screen) conversationOpen() bool {
-	return s.openChannel != "" || s.snap.focused
+	return s.showingChannel() != "" || s.showingLive() || s.active.kind == viewAsync
+}
+
+func (s screen) showingChannel() string {
+	if s.active.kind == viewChannel && s.active.id != "" {
+		return s.active.id
+	}
+	return s.openChannel
+}
+
+func (s screen) showingLive() bool {
+	if s.showingChannel() != "" || s.active.kind == viewAsync {
+		return false
+	}
+	if s.active.kind == viewLive {
+		return true
+	}
+	return s.snap.focused && s.active.kind == viewLobby && s.phase == phaseChat
+}
+
+func (s screen) activePeerKey() string {
+	if s.active.kind == viewLive || s.active.kind == viewAsync {
+		return s.active.id
+	}
+	if s.showingLive() {
+		return s.snap.focusedPeer
+	}
+	return ""
+}
+
+func (s screen) viewID() string {
+	if id := s.showingChannel(); id != "" {
+		return "channel:" + id
+	}
+	if s.active.kind == viewAsync {
+		return "async:" + s.active.id
+	}
+	if s.showingLive() {
+		return "live:" + s.activePeerKey()
+	}
+	return "lobby"
 }
 
 func (s screen) pinnedWarnLines(width int) []string {
@@ -739,10 +1202,34 @@ func (s screen) chatViewHeight() int {
 }
 
 func (s screen) chatSourceLines() []string {
-	if s.openChannel != "" {
-		return s.lines
+	if id := s.showingChannel(); id != "" {
+		ch, ok := s.channelByID(id)
+		if !ok {
+			return nil
+		}
+		if len(ch.messages) == 0 {
+			return []string{"(no messages)"}
+		}
+		out := make([]string, 0, len(ch.messages))
+		for _, msg := range ch.messages {
+			text := sanitizeDisplay(msg.text)
+			if msg.sender == s.snap.ownKey {
+				out = append(out, "you: "+text)
+				continue
+			}
+			name := sanitizeDisplay(s.displayPeer(msg.sender))
+			out = append(out, name+": "+text)
+		}
+		return out
 	}
-	if s.snap.focused {
+	if s.active.kind == viewAsync {
+		lines := s.asyncLines[s.active.id]
+		if len(lines) == 0 {
+			return []string{"(no messages)"}
+		}
+		return lines
+	}
+	if s.showingLive() {
 		return s.snap.focusedLines
 	}
 	return s.lines
@@ -758,89 +1245,107 @@ func (s screen) chatLen() int {
 }
 
 func (s screen) insert(text string) screen {
-	runes := []rune(s.compose)
-	if s.cursor > len(runes) {
-		s.cursor = len(runes)
+	n := graphemeCount(s.compose)
+	if s.cursor > n {
+		s.cursor = n
 	}
-	head := string(runes[:s.cursor])
-	tail := string(runes[s.cursor:])
+	head := sliceGraphemes(s.compose, 0, s.cursor)
+	tail := sliceGraphemes(s.compose, s.cursor, n)
 	s.compose = head + text + tail
-	s.cursor += len([]rune(text))
+	s.cursor += graphemeCount(text)
 	return s
 }
 
 func (s screen) deleteBack() screen {
-	runes := []rune(s.compose)
-	if s.cursor == 0 || len(runes) == 0 {
+	n := graphemeCount(s.compose)
+	if s.cursor == 0 || n == 0 {
 		return s
 	}
-	if s.cursor > len(runes) {
-		s.cursor = len(runes)
+	if s.cursor > n {
+		s.cursor = n
 	}
-	s.compose = string(runes[:s.cursor-1]) + string(runes[s.cursor:])
+	s.compose = sliceGraphemes(s.compose, 0, s.cursor-1) + sliceGraphemes(s.compose, s.cursor, n)
 	s.cursor--
 	return s
 }
 
-func (s screen) peerLines(width, n int) []string {
-	out := make([]string, n)
-	out[0] = fit("peers", width)
-	cursor := "▸ "
-	if s.ascii {
-		cursor = "> "
+func (s screen) channelHeaderLine2(ch channelSnap, narrow bool) string {
+	if ch.syncErr != "" {
+		return "MLS-classical · sync failed"
 	}
-	for i := 1; i < n; i++ {
-		idx := i - 1
-		if idx >= s.listLen() {
-			out[i] = ""
-			continue
-		}
-		mark := "  "
-		if idx == s.sel && s.focus == focusPeers {
-			mark = cursor
-		}
-		if idx < len(s.rows) {
-			row := s.rows[idx]
-			name := sanitizeDisplay(s.displayPeer(row.key))
-			if s.ascii {
-				name = strings.ReplaceAll(name, "…", "...")
-			}
-			code := cryptoCode(cryptoForPeer(s.snap, row.key))
-			glyph := verifyGlyph(verifyForPeer(s.snap, row.key), s.ascii)
-			out[i] = formatBadgeRow(mark, name, code, glyph, width, s.ascii)
-			continue
-		}
-		ch := s.snap.channels[idx-len(s.rows)]
-		name := ch.label
-		if name == "" {
-			name = ch.id
-		}
-		kind, _, _ := verifyForMembers(s.snap, ch.members, ch.membersOK)
-		out[i] = formatBadgeRow(mark, sanitizeDisplay(name), cryptoCode(cryptoMLS), verifyGlyph(kind, s.ascii), width, s.ascii)
+	if ch.removed {
+		return "MLS-classical · removed"
 	}
-	return out
+	count := len(ch.members)
+	memberWord := "members"
+	if count == 1 {
+		memberWord = "member"
+	}
+	if ch.mode == "broadcast" {
+		role := "sub (read-only)"
+		if s.channelRole(ch) == "pub" {
+			role = "pub"
+		} else if !ch.roleOK {
+			role = "role unknown"
+		}
+		if narrow {
+			return "MLS-classical · " + role
+		}
+		return "MLS-classical · " + role + " · " + itoa(count) + " " + memberWord + " · epoch " + itoa(int(ch.epoch))
+	}
+	role := "member"
+	for _, admin := range ch.admins {
+		if admin == s.snap.ownKey {
+			role = "admin"
+			break
+		}
+	}
+	if narrow {
+		line := "MLS-classical · group"
+		extra := " · " + itoa(count) + " " + memberWord
+		return line + extra
+	}
+	return "MLS-classical · group · " + itoa(count) + " " + memberWord + " · epoch " + itoa(int(ch.epoch)) + " · " + role
 }
 
 func (s screen) chatLines(width, n int) []chatCell {
 	out := make([]chatCell, n)
 	header := s.rightHeaderLines()
 	warns := s.pinnedWarnLines(width)
-	if s.openChannel != "" {
-		ch, _ := s.channelByID(s.openChannel)
+	if id := s.showingChannel(); id != "" {
+		ch, _ := s.channelByID(id)
 		name := ch.label
 		if name == "" {
 			name = ch.id
 		}
+		if ch.mode == "broadcast" {
+			name = channelGlyph(ch, s.ascii)[:len(channelGlyph(ch, s.ascii))-1] + " " + name
+		} else {
+			name = "# " + name
+		}
 		kind, verified, total := verifyForMembers(s.snap, ch.members, ch.membersOK)
 		verify := verifyHeader(kind, verified, total, true, s.ascii)
 		narrow := width < 44
-		out[0] = chatCell{text: conversationTitle(name, "", false, narrow, s.ascii, width, verify)}
-		if header > 1 && n > 1 {
-			crypto := cryptoHeader(cryptoMLS, narrow, s.ascii, false)
-			out[1] = chatCell{text: padDisplay(" "+crypto, width)}
+		if narrow && ch.mode == "broadcast" {
+			role := "sub (read-only)"
+			if s.channelRole(ch) == "pub" {
+				role = "pub"
+			}
+			out[0] = chatCell{text: layoutHeaderLine(" "+sanitizeDisplay(name), role, width, ellipsisGlyph(s.ascii))}
+			if header > 1 && n > 1 {
+				out[1] = chatCell{text: layoutHeaderLine(" MLS-classical", verify, width, ellipsisGlyph(s.ascii))}
+			}
+		} else {
+			out[0] = chatCell{text: conversationTitle(name, "", false, narrow, s.ascii, width, verify)}
+			if header > 1 && n > 1 {
+				out[1] = chatCell{text: padDisplay(" "+s.channelHeaderLine2(ch, narrow), width)}
+			}
 		}
 	} else if s.conversationOpen() {
-		peer := s.snap.focusedPeer
+		peer := s.activePeerKey()
+		if peer == "" {
+			peer = s.snap.focusedPeer
+		}
 		name := sanitizeDisplay(s.displayPeer(peer))
 		if s.ascii {
 			name = strings.ReplaceAll(name, "…", "...")
@@ -854,12 +1359,17 @@ func (s screen) chatLines(width, n int) []chatCell {
 			crypto := cryptoHeader(cryptoForPeer(s.snap, peer), narrow, s.ascii, s.snap.liveResume[peer])
 			out[1] = chatCell{text: padDisplay(" "+crypto, width)}
 		}
-	} else {
-		title := "chat"
-		if s.myKey != "" {
-			title = s.myKey
+	} else if s.onboardingVisible() {
+		out[0] = chatCell{text: padDisplay(" Lobby", width)}
+		onboard := s.onboardingLines(width)
+		for i, line := range onboard {
+			if i+1 < n {
+				out[i+1] = chatCell{text: line}
+			}
 		}
-		out[0] = chatCell{text: title}
+		return out
+	} else {
+		out[0] = chatCell{text: padDisplay(" Lobby", width)}
 	}
 	for i, line := range warns {
 		idx := header + i
@@ -873,7 +1383,7 @@ func (s screen) chatLines(width, n int) []chatCell {
 	if visible < 1 {
 		visible = 1
 	}
-	if (s.snap.focused || s.openChannel != "") && s.follow {
+	if s.conversationOpen() && s.follow {
 		start = len(cells) - visible
 		if start < 0 {
 			start = 0
@@ -896,30 +1406,75 @@ func (s screen) liveIDFor(peer string) ConvID {
 	return s.snap.liveIDs[peer]
 }
 
-func (s screen) statusText() string {
-	if s.hint != "" {
-		return s.hint
+func (s screen) focusWord() string {
+	if s.modal == modalHelp {
+		return "help"
 	}
-	extra := strings.Join(s.snap.statusLines, " | ")
-	var base string
-	switch s.phase {
-	case phaseChat:
-		base = "chat  tab panes  enter send  wheel scroll  click focus  /focus /chats  /quit leave"
-	case phaseConnecting:
-		base = "connecting"
+	if s.modal == modalDetails {
+		return "details"
+	}
+	switch s.focus {
+	case focusCompose:
+		return "compose"
+	case focusScroll:
+		return "chat"
 	default:
-		base = "lobby  j/k move  enter connect  a/r invite  wheel/click  l type  q quit"
+		return "list"
 	}
-	status := base
-	if extra != "" {
-		status += "  " + extra
+}
+
+func (s screen) statusText() string {
+	word := s.focusWord()
+	parts := []string{word}
+	if s.hint != "" {
+		parts = append(parts, s.hint)
+	} else if s.loading {
+		parts = append(parts, "loading")
+	} else if s.syncing != "" {
+		parts = append(parts, "syncing "+s.syncing)
+	} else if s.phase == phaseConnecting {
+		parts = append(parts, "connecting")
 	}
 	if n := pendingCount(s.snap.pending); n > 0 && len(s.activePending()) == 0 {
-		status += "  " + keyChangeStatus(n)
+		parts = append(parts, keyChangeStatus(n))
 	} else if len(s.activePending()) > 0 {
-		status += "  ! key changed"
+		parts = append(parts, "! key changed")
 	}
-	return status
+	if !s.snap.connected && s.snap.connectorURL != "" {
+		if s.layout().narrowHeader {
+			parts = append(parts, "! disconnected")
+		} else {
+			parts = append(parts, "! Connector: disconnected")
+		}
+	}
+	if s.limitText != "" {
+		parts = append(parts, s.limitText)
+	}
+	if s.modal == modalHelp || s.modal == modalDetails {
+		parts = append(parts, "j/k scroll")
+		if s.layout().width >= 70 {
+			parts = append(parts, "PgUp/PgDn page")
+		}
+		parts = append(parts, "Esc close")
+		return strings.Join(parts, "  ")
+	}
+	if s.onboardingVisible() && s.focus != focusCompose {
+		parts = append(parts, "? help", "1-3 start", "l command", "Tab panes")
+		return strings.Join(parts, "  ")
+	}
+	if id := s.showingChannel(); id != "" {
+		if ch, ok := s.channelByID(id); ok && !s.channelWritable(ch) {
+			parts = append(parts, "? help", "Tab panes", "i details", "Esc list")
+			return strings.Join(parts, "  ")
+		}
+	}
+	switch s.focus {
+	case focusCompose, focusScroll:
+		parts = append(parts, "F1 help", "Tab panes", "Enter send", "Esc list")
+	default:
+		parts = append(parts, "? help", "Tab panes")
+	}
+	return strings.Join(parts, "  ")
 }
 
 func (s screen) composeText() string {
@@ -929,34 +1484,96 @@ func (s screen) composeText() string {
 		prompt = "> "
 		cursor = "_"
 	}
-	runes := []rune(s.compose)
-	if s.cursor > len(runes) {
-		s.cursor = len(runes)
+	if s.modal != modalNone {
+		return prompt + s.compose
 	}
+	if id := s.showingChannel(); id != "" && s.compose == "" {
+		if ch, ok := s.channelByID(id); ok && !s.channelWritable(ch) {
+			return s.readOnlyPlaceholder()
+		}
+	}
+	if s.cursor > graphemeCount(s.compose) {
+		s.cursor = graphemeCount(s.compose)
+	}
+	left := sliceGraphemes(s.compose, 0, s.cursor)
+	right := sliceGraphemes(s.compose, s.cursor, graphemeCount(s.compose))
 	if s.focus == focusCompose {
-		return prompt + string(runes[:s.cursor]) + cursor + string(runes[s.cursor:])
+		return prompt + left + cursor + right
 	}
-	return prompt + string(runes)
+	return prompt + s.compose
 }
 
-func (s screen) overlayToasts(rows []string, width int) []string {
+func (s screen) readOnlyPlaceholder() string {
+	width := s.layout().width
+	dash := "—"
+	if s.ascii {
+		dash = "-"
+	}
+	if id := s.showingChannel(); id != "" {
+		if ch, ok := s.channelByID(id); ok && ch.removed {
+			return "removed from channel " + dash + " : or / for commands"
+		}
+		if ch, ok := s.channelByID(id); ok && !ch.roleOK && ch.mode == "broadcast" {
+			return "role unknown " + dash + " : or / for commands"
+		}
+	}
+	switch {
+	case width >= 49:
+		return "  read-only broadcast " + dash + " press : or / for commands"
+	case width >= 47:
+		return "read-only broadcast " + dash + " press : or / for commands"
+	default:
+		return "  read-only " + dash + " press : or / for commands"
+	}
+}
+
+func (s screen) overlayToasts(rows []string, width, body int) []string {
 	if len(s.toasts) == 0 || width < 8 {
 		return rows
 	}
-	limit := len(s.toasts)
-	if limit > len(rows) {
-		limit = len(rows)
+	g := s.layout()
+	paneW := g.rightW
+	if g.kind == layoutSingle {
+		paneW = width
 	}
+	header := s.rightHeaderLines()
+	warns := len(s.pinnedWarnLines(paneW))
+	top := header + warns
+	bottom := body - 1
+	if bottom < top {
+		return rows
+	}
+	avail := bottom - top + 1
+	limit := len(s.toasts)
+	if limit > avail {
+		limit = avail
+	}
+	startToast := len(s.toasts) - limit
 	for i := 0; i < limit; i++ {
-		label := toastLabel(s.toasts[i])
+		t := s.toasts[startToast+i]
+		label := toastLabel(t)
 		maxW := toastMaxW
-		if strings.Contains(s.toasts[i].text, "key changed") {
-			maxW = width
+		if strings.Contains(t.text, "key changed") {
+			maxW = paneW
 		}
 		if !s.noColor {
-			label = toastStyle(s.toasts[i].level).MaxWidth(maxW).Render(label)
+			label = toastStyle(t.level).MaxWidth(maxW).Render(label)
 		}
-		rows[i] = overlayRight(rows[i], label, width)
+		y := bottom - (limit - 1 - i)
+		if y < 0 || y >= len(rows) {
+			continue
+		}
+		if g.kind == layoutSplit {
+			left := g.leftW + 1
+			base := rows[y]
+			right := ""
+			if displayWidth(base) > left {
+				right = base[left:]
+			}
+			rows[y] = padDisplay(truncateDisplay(base, left, ""), left) + overlayRight(right, label, paneW)
+			continue
+		}
+		rows[y] = overlayRight(rows[y], label, width)
 	}
 	return rows
 }

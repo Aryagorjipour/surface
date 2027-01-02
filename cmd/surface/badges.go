@@ -31,10 +31,23 @@ const (
 )
 
 type channelSnap struct {
-	id        string
-	label     string
-	members   []string
-	membersOK bool
+	id         string
+	label      string
+	mode       string
+	members    []string
+	membersOK  bool
+	epoch      uint64
+	publishers []string
+	admins     []string
+	removed    bool
+	roleOK     bool
+	messages   []channelMsg
+	syncErr    string
+}
+
+type channelMsg struct {
+	sender string
+	text   string
 }
 
 func detectASCII() bool {

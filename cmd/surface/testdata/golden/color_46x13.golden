@@ -1,0 +1,13 @@
+▸ Lobby         │ Lobby                       
+Peers           │ X25519: Q2x7Lm…4qTs         
+  (no peers)    │ Q2x7Lm9pR4tV8sN1cB6yH3kD5fG0
+Channels        │ jA2eU7wZ9xP4qTs             
+  (no channels) │ Connector: connected        
+                │ 1 Share key / connect peer  
+                │ 2 Start async PQXDH message 
+                │ 3 Create / join MLS channel 
+                │ ? for help                  
+                │                             
+                │                             
+list  ? help  1-3 start  l command  Tab panes 
+›                                             

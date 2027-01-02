@@ -53,6 +53,22 @@ func (a *app) println(args ...any) {
 	fmt.Println(args...)
 }
 
+func (a *app) lobbyLog(text string) {
+	if a != nil && a.deskCh != nil {
+		a.note(note{kind: noteLobby, text: text})
+		return
+	}
+	fmt.Println(text)
+}
+
+func (a *app) confirm(text string) {
+	if a != nil && a.deskCh != nil {
+		a.note(note{kind: noteToast, level: toastSuccess, text: text})
+		return
+	}
+	fmt.Println(text)
+}
+
 func (a *app) serveDesk(in io.Reader, out io.Writer) error {
 	s := newScreen(a)
 	opts := []tea.ProgramOption{tea.WithAltScreen(), tea.WithMouseCellMotion()}
