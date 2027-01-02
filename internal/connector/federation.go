@@ -114,8 +114,10 @@ func (l *FedLimits) SetSourceAllow(n int) {
 
 // AllowSource reports whether this source host may proceed.
 // A refused call does not occupy a slot. The map holds at most
-// maxLimitEntries ids, drops idle ids after the window, and evicts
-// the oldest id when the map is full.
+// maxLimitEntries ids, drops idle ids after the window, and when
+// full evicts the oldest id that is not currently at or over its
+// allowance. If every entry is at or over allowance, the new id
+// is refused.
 func (l *FedLimits) AllowSource(host string) bool {
 	if l == nil {
 		return true
@@ -137,8 +139,8 @@ func (l *FedLimits) AllowSource(host string) bool {
 	if l.sources == nil {
 		l.sources = make(map[string][]time.Time)
 	}
-	if _, ok := l.sources[host]; !ok && len(l.sources) >= maxLimitEntries {
-		evictOldest(l.sources, nil)
+	if !admitLimitID(l.sources, host, now, allow) {
+		return false
 	}
 	l.sources[host] = append(kept, now)
 	return true

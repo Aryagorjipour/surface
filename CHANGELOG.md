@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Security
+
+- Rate-limit maps for connector sources, connector keys, and inbound `/fed/v1/` sources never evict an id that is currently at or over its allowance. When a map of 4096 ids is full, the oldest id that is still under its allowance is evicted. If every entry is at or over its allowance, the new id is refused until a window ends.
+
 ## [0.7.1] - 2027-01-02
 
 **The Hybrid Wire, Patched**
