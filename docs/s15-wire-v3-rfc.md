@@ -44,9 +44,9 @@ Out of scope for v0.7.0:
   lightweight live handshake. It does not adopt Double Ratchet state.
 
 S15 left two questions open. This RFC locks them as follows: default
-live policy is wire-v2 fallback with a visible classical badge, and
-strict PQ-only is opt-in; live wire-v3 stays a lightweight `Session`
-handshake.
+live policy is wire-v2 fallback with a visible classical badge and a
+one-time notice, and strict PQ-only is opt-in; live wire-v3 stays a
+lightweight `Session` handshake.
 
 ## Current wire-v2 handshake
 
@@ -147,18 +147,30 @@ one ciphertext.
 
 ### Version negotiation
 
-1. A v0.7.0 dialer offers wire-v3 first, unless strict mode is off
-   and this peer identity is already known to be wire-v2 only.
+1. A v0.7.0 dialer offers wire-v3 first. A known-v3 peer identity
+   never offers or accepts wire-v2. Strict PQ-only never offers or
+   accepts wire-v2.
 2. A v0.7.0 listener that reads version 3 completes wire-v3. It does
    not answer a v3 offer with a v2 reply.
 3. A v0.6.x listener runs `checkWire`, sees version 3, returns
-   `ErrVersion`, and `finishAdmit` closes the carrier.
-4. After that refusal, a v0.7.0 dialer may retry the same request on
-   a new carrier with wire-v2, unless strict PQ-only is set.
-5. A v0.7.0 listener that reads a valid wire-v2 offer completes
-   wire-v2, unless strict PQ-only is set.
-6. A dialer that offered v3 accepts only a v3 reply. A v2 reply on
-   that attempt is refused.
+   `ErrVersion`, and `finishAdmit` closes the carrier. That close
+   happens before any v3 reply frame is written.
+4. Fallback to wire-v2 is allowed only when the carrier closes, or
+   the attempt times out, before any v3 reply frame has been
+   received. The dialer then retries the same request on a new
+   carrier with wire-v2, unless the peer is known-v3 or strict
+   PQ-only is set.
+5. If a v3 reply frame arrives and then fails, the attempt is a hard
+   refuse. There is no wire-v2 retry. Failures in this class are:
+   bad length, bad KEM ciphertext length, reply MAC mismatch,
+   confirm MAC mismatch, or a v2 reply to a v3 offer. A received
+   reply is evidence of tampering or a protocol bug, not of an old
+   peer. The client shows a visible warning.
+6. A v0.7.0 listener that reads a valid wire-v2 offer completes
+   wire-v2, unless the peer is known-v3 or strict PQ-only is set.
+7. A successful wire-v2 fallback shows the classical header badge
+   and a one-time visible notice (toast or status). A strict-mode
+   refusal shows the user why the live session was refused.
 
 `HandshakeKey` stays on `surface-admit-v2` so a v0.7.0 client and a
 v0.6.x client still share the admission MAC key during fallback.
@@ -273,20 +285,28 @@ Only the version byte and the v3 chain keys change.
 ## Downgrade policy
 
 Approved default: a v0.7.0 client talking to a wire-v2 peer falls
-back to wire-v2. The TUI shows a visible classical badge. Proposed
-copy, matching current `cryptoHeader` style:
+back to wire-v2 only under the negotiation trigger above. The TUI
+shows a visible classical badge and a one-time notice. Proposed
+copy, matching current `cryptoHeader` and `fallbackWarnLine` style:
 
 - hybrid live: `wire-v3 · hybrid X25519+ML-KEM-1024 · live`
-- classical fallback: `wire-v2 · classical X25519 · live`
+- classical fallback badge: `wire-v2 · classical X25519 · live`
+- one-time fallback notice: `! Classical fallback — this session did not use ML-KEM-1024`
 
 The classical badge is the same live classical badge v0.6.0 already
-shows. Fallback is visible. It is not a silent PQ claim.
+shows. The one-time notice is a toast or status line, shown once
+when fallback completes. Fallback is visible. It is not a silent PQ
+claim.
 
 Strict PQ-only is opt-in and refuses wire-v2:
 
 - flag: `--live-pq-only`
 - env: `SURFACE_LIVE_PQ_ONLY=1` (also `true` / `t`, matching
   `SURFACE_ALLOW_CLASSIC_FALLBACK`)
+
+A strict-mode refusal shows the user why: the peer did not complete
+wire-v3, and this client refuses classical wire-v2. Known-v3
+identities never fall back, in default or strict mode.
 
 Strict mode does not change async `SURFACE_ALLOW_CLASSIC_FALLBACK`.
 The two settings stay independent.
@@ -307,13 +327,16 @@ both speak v3.
    confirm key, and root KDF.
 4. The attacker cannot replace the reply with a classical X25519
    reply: the dialer offered v3 and `FinishOffer` requires a v3
-   reply whose confirm MAC covers the KEM ciphertext.
+   reply whose confirm MAC covers the KEM ciphertext. A v2 reply
+   after a v3 offer is a hard refuse with no wire-v2 retry.
 5. Completing v3 without the ML-KEM secret produces a confirm MAC
-   the dialer rejects.
+   the dialer rejects. That reject is also a hard refuse with no
+   wire-v2 retry.
 
 So a handshake that both sides complete as wire-v3 cannot be turned
 into a classical session while both peers still believe they
-finished v3.
+finished v3. A v3 reply that arrives and then fails also cannot be
+converted into a wire-v2 retry.
 
 ### Compatibility fallback and first contact
 
@@ -321,20 +344,28 @@ Unmodified wire-v2 frames have no spare authenticated field. Offer
 and reply parsers require exact lengths, so a TLS-style downgrade
 sentinel cannot be added to v2 without changing old clients.
 
-A v0.6.x listener that receives a v3 offer closes the carrier. An
-on-path attacker can also close or drop that attempt. After a failed
-v3 attempt, default policy retries wire-v2 so a real old peer can
-still chat. That retry is first-contact indistinguishable from a
-forced fallback. The classical badge is the user-visible signal.
+A v0.6.x listener that receives a v3 offer closes the carrier before
+writing a reply. An on-path attacker can also close the carrier or
+hold it until timeout. Default policy retries wire-v2 only in those
+two cases, and only when no v3 reply frame has been received. That
+retry is first-contact indistinguishable from a forced close or
+timeout. The classical badge and the one-time notice are the
+user-visible signals.
+
+If any v3 reply frame arrives, fallback is forbidden. A truncated
+reply, a bad KEM ciphertext length, a reply or confirm MAC mismatch,
+or a v2 reply to a v3 offer is a hard refuse with a visible warning.
 
 After a peer identity has completed wire-v3 once, the client records
-that capability and refuses later wire-v2 from that identity. Persist
-the pin next to the existing peer pin. Exact file layout is an
-implementation choice for M2/M3.
+that capability and refuses later wire-v2 from that identity.
+Known-v3 identities never fall back, even if a later v3 attempt
+closes or times out before a reply. Persist the pin next to the
+existing peer pin. Exact file layout is an implementation choice for
+M2/M3.
 
 Strict PQ-only refuses the v2 retry, so first-contact new-to-new
-cannot be forced onto wire-v2. New-to-old then fails, which is the
-point of the setting.
+cannot be forced onto wire-v2. New-to-old then fails, and the client
+shows why the live session was refused.
 
 ## Resume and rekey
 
@@ -357,11 +388,11 @@ point of the setting.
 | Dialer | Listener | Default policy | Strict PQ-only |
 | --- | --- | --- | --- |
 | old wire-v2 | old wire-v2 | wire-v2 classical | n/a (old clients have no strict flag) |
-| old wire-v2 | new v0.7.0 | wire-v2 classical, visible classical badge | refuse |
-| new v0.7.0 | old wire-v2 | v3 refused, retry wire-v2, visible classical badge | refuse after v3 fails |
+| old wire-v2 | new v0.7.0 | wire-v2 classical, classical badge and one-time notice | refuse, show why |
+| new v0.7.0 | old wire-v2 | carrier closes before any v3 reply, retry wire-v2, classical badge and one-time notice | refuse, show why |
 | new v0.7.0 | new v0.7.0 | wire-v3 hybrid | wire-v3 hybrid |
-| strict v0.7.0 | old wire-v2 | refuse | refuse |
-| old wire-v2 | strict v0.7.0 | refuse | refuse |
+| strict v0.7.0 | old wire-v2 | refuse, show why | refuse, show why |
+| old wire-v2 | strict v0.7.0 | refuse, show why | refuse, show why |
 | strict v0.7.0 | default v0.7.0 | wire-v3 hybrid | wire-v3 hybrid |
 
 "Old" means v0.5.x or v0.6.x live clients. Those clients only speak
@@ -412,13 +443,15 @@ ciphertext on one frame without raising `MaxCarrierMessage`.
 | --- | --- |
 | Version byte not 2 or 3 | `ErrVersion` |
 | v3 offer with wrong length or bad `kemEK` | refuse |
-| v3 reply with wrong length or bad `kemCT` length | refuse |
-| Offer or reply MAC mismatch | refuse |
-| Confirm MAC mismatch after implicit-rejection KEM | refuse |
-| Dialer offered v3, received v2 reply | refuse |
+| v3 reply with wrong length or bad `kemCT` length | hard refuse, no v2 retry, visible warning |
+| Offer MAC mismatch | refuse |
+| v3 reply MAC or confirm MAC mismatch | hard refuse, no v2 retry, visible warning |
+| Confirm MAC mismatch after implicit-rejection KEM | hard refuse, no v2 retry, visible warning |
+| Dialer offered v3, received v2 reply | hard refuse, no v2 retry, visible warning |
 | Listener received v3, strict or otherwise | never reply v2 |
-| v3 attempt fails against old peer, default policy | retry wire-v2, classical badge |
-| v3 attempt fails, strict PQ-only | refuse, no v2 retry |
+| Carrier closes or attempt times out before any v3 reply, default policy, peer not known-v3 | retry wire-v2, classical badge and one-time notice |
+| Carrier closes or attempt times out before any v3 reply, strict PQ-only | refuse, no v2 retry, show why |
+| Carrier closes or attempt times out before any v3 reply, known-v3 peer | refuse, no v2 retry, show why |
 | Known-v3 peer later offers v2 | refuse |
 | Resume version differs from the live session | refuse |
 | Frame larger than `MaxCarrierMessage` on ICE/UDP/relay | carrier refuse |
@@ -440,17 +473,29 @@ M2/M3 implement these checks. This RFC PR adds none of them.
   flip a ciphertext byte; swap identity strings; send a v2 reply to
   a v3 offer; retry v2 after a completed v3 with the same peer;
   strict mode against a v2 peer.
-- Interop: new↔new hybrid; new↔old fallback with classical badge;
-  strict↔old refuse; pairwise `SendGroup` over a hybrid live
-  session.
+- Tampered v3 reply does not trigger v2 retry: after a v3 offer, a
+  reply with bad length, bad KEM ciphertext length, reply MAC
+  mismatch, confirm MAC mismatch, or version 2 is a hard refuse.
+  The dialer must not open a wire-v2 retry, and the client must
+  show a visible warning.
+- Timeout before reply does trigger v2 retry: if the carrier closes
+  or the attempt times out before any v3 reply frame is received,
+  default policy retries wire-v2, shows the classical badge, and
+  shows the one-time fallback notice. The same close or timeout
+  against a known-v3 identity, or in strict mode, refuses and shows
+  why.
+- Interop: new↔new hybrid; new↔old fallback with classical badge
+  and one-time notice; strict↔old refuse with a visible reason;
+  pairwise `SendGroup` over a hybrid live session.
 - Fuzz the v3 offer and reply parsers (`go test -fuzz`) with
   truncated frames, long frames, wrong version, and random KEM
   bytes.
 - Benchmarks: `go test -bench=... -benchmem ./pkg/session` for
   wire-v2 vs wire-v3 live handshake size and latency, recorded in a
   `docs/reviews/` note using the S10 methodology.
-- TUI golden tests for the hybrid badge and the classical fallback
-  badge (M3).
+- TUI golden tests for the hybrid badge, the classical fallback
+  badge, the one-time fallback notice, the tampered-reply warning,
+  and the strict-mode refusal reason (M3).
 
 ## Implementation notes for later PRs
 
@@ -476,4 +521,6 @@ Follow the code where S15 is looser:
 - S15 asks to bind the ML-KEM encapsulation key and ciphertext.
   One KEM ciphertext is enough for the two-message live handshake.
 - S15 asked for explicit fallback. The approved default is
-  transparent wire-v2 fallback with a visible classical badge.
+  transparent wire-v2 fallback with a visible classical badge and a
+  one-time notice, and only when the carrier closes or the attempt
+  times out before any v3 reply.
