@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -186,6 +187,9 @@ func run(args []string, lookup func(string) (string, bool), logger *slog.Logger,
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	endpoint, _ := lookup("OTEL_EXPORTER_OTLP_ENDPOINT")
+	if err := shared.RequireTraceEndpoint(endpoint); err != nil {
+		return err
+	}
 	shutdown, traceErr := shared.InitOTEL(ctx, "surface", logger, endpoint)
 	if traceErr != nil {
 		logger.Warn("otel init failed, continuing without traces", "err", traceErr)
@@ -468,7 +472,7 @@ func (a *app) handleLobbyVerb(verb string, rest []string) error {
 		if a.deskCh != nil {
 			a.note(note{kind: noteLookup, key: p.Key, state: p.State, address: p.Address, text: text})
 		} else {
-			fmt.Println(text)
+			fmt.Println(sanitizeDisplay(text))
 		}
 		if print, ferr := fingerprintOf(presentedKey(p)); ferr == nil {
 			a.println("fingerprint", print)
@@ -1018,7 +1022,7 @@ func (a *app) showInvite(id, from string) {
 		a.note(note{kind: noteInvite, key: from, id: id})
 		return
 	}
-	fmt.Printf("\n>>> incoming request from %s\n>>> id: %s\n>>> type: accept %s   or   reject %s\n> ", a.displayPeer(from), id, id, id)
+	fmt.Printf("\n>>> incoming request from %s\n>>> id: %s\n>>> type: accept %s   or   reject %s\n> ", sanitizeDisplay(a.displayPeer(from)), id, id, id)
 }
 
 func (a *app) resurfaceHeldInvites() {
@@ -1145,16 +1149,47 @@ func (a *app) doConnect(ref string) error {
 	return fmt.Errorf("timeout waiting for accept")
 }
 
+const (
+	wsReadHeaderTimeout = 5 * time.Second
+	wsIdleTimeout       = 60 * time.Second
+)
+
+type hijackDeadlines struct {
+	http.ResponseWriter
+	conn net.Conn
+}
+
+func (w *hijackDeadlines) Hijack() (net.Conn, *bufio.ReadWriter, error) {
+	hj, ok := w.ResponseWriter.(http.Hijacker)
+	if !ok {
+		return nil, nil, errors.New("response does not support hijack")
+	}
+	conn, rw, err := hj.Hijack()
+	if err == nil {
+		w.conn = conn
+	}
+	return conn, rw, err
+}
+
 func (a *app) serveWS() {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
-		c, err := websocket.Accept(w, r, nil)
+		hw := &hijackDeadlines{ResponseWriter: w}
+		c, err := websocket.Accept(hw, r, nil)
 		if err != nil {
 			return
 		}
+		if hw.conn != nil {
+			_ = hw.conn.SetDeadline(time.Time{})
+		}
 		a.onIncoming(wrapWS(c))
 	})
-	srv := &http.Server{Addr: a.listenAddr.String(), Handler: mux}
+	srv := &http.Server{
+		Addr:              a.listenAddr.String(),
+		Handler:           mux,
+		ReadHeaderTimeout: wsReadHeaderTimeout,
+		IdleTimeout:       wsIdleTimeout,
+	}
 	go func() {
 		<-a.ctx.Done()
 		if err := srv.Shutdown(context.Background()); err != nil && a.logger != nil {
@@ -1200,10 +1235,10 @@ func (a *app) say(args ...any) {
 		return
 	}
 	if a == nil || a.out == nil {
-		fmt.Println(args...)
+		fmt.Println(sanitizeArgs(args)...)
 		return
 	}
-	_, _ = fmt.Fprintln(a.out, args...)
+	_, _ = fmt.Fprintln(a.out, sanitizeArgs(args)...)
 }
 
 func liveHandshakeNotice(text string) bool {
@@ -1399,7 +1434,7 @@ func (a *app) handleConvEvent(ev ConvEvent) {
 		if a.deskCh != nil {
 			a.note(note{kind: notePeer, text: ev.Text, id: string(ev.ID), key: ev.Peer})
 		} else {
-			fmt.Printf("peer: %s\n> ", ev.Text)
+			fmt.Printf("peer: %s\n> ", sanitizeDisplay(ev.Text))
 		}
 	case EvSelfLine:
 		if a.deskCh != nil {

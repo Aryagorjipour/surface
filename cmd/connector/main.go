@@ -25,13 +25,17 @@ import (
 
 // installTracer starts the shared exporter. Setup failure is logged and the
 // process still serves. A nil shutdown means nothing was installed.
-func installTracer(ctx context.Context, logger *slog.Logger, endpoint string) func(context.Context) error {
+// An invalid endpoint is returned so startup can refuse it.
+func installTracer(ctx context.Context, logger *slog.Logger, endpoint string) (func(context.Context) error, error) {
+	if err := shared.RequireTraceEndpoint(endpoint); err != nil {
+		return nil, err
+	}
 	shutdown, err := shared.InitOTEL(ctx, "connector", logger, endpoint)
 	if err != nil {
 		logger.Warn("otel init failed, continuing without traces", "err", err)
-		return nil
+		return nil, nil
 	}
-	return shutdown
+	return shutdown, nil
 }
 
 func main() {
@@ -63,7 +67,11 @@ func run(args []string, lookup func(string) (string, bool), logger *slog.Logger,
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	if shutdown := installTracer(ctx, logger, op.TraceEndpoint); shutdown != nil {
+	shutdown, err := installTracer(ctx, logger, op.TraceEndpoint)
+	if err != nil {
+		return err
+	}
+	if shutdown != nil {
 		defer func() {
 			if err := shutdown(context.Background()); err != nil {
 				logger.Warn("otel shutdown", "err", err)

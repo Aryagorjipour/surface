@@ -66,6 +66,8 @@ The optional connector join token is not per-user authentication. User actions r
 
 The connector speaks cleartext unless `--tls-cert` and `--tls-key` are both set. A non-loopback listen, including `0.0.0.0`, without those flags is refused unless `--insecure` or `SURFACE_INSECURE` is set. When both TLS flags are unset, register and lookup send peer keys, addresses, identities, the session token, and any join token in cleartext.
 
+The `surface` direct WebSocket listener closes a connection that does not finish request headers within 5 seconds. Idle HTTP connections close after 60 seconds. After a successful upgrade the chat connection is long-lived. Line-mode chat strips terminal escapes from inbound peer text before printing.
+
 ## Session cryptography (S09)
 
 S09 adds a separate X3DH + Double Ratchet path for asynchronous session start. Live chats use the live session codec described under S15. The connector stores published prekey bundles and pops at most one unused one-time prekey per fetch. `surface` can show a safety number, persist a local verified flag, and clear that flag when a pinned identity key changes. Commands are `safety`, `verify`, `unverify`, and `start`.

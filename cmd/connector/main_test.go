@@ -29,6 +29,27 @@ import (
 	"github.com/redis/go-redis/v9"
 )
 
+func TestTraceEndpointHostPortRefusedAtStartup(t *testing.T) {
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	listened := false
+	err := run([]string{"--trace-endpoint", "127.0.0.1:18888", "--listen", "127.0.0.1:0", "--insecure"}, func(string) (string, bool) {
+		return "", false
+	}, logger, func(*http.Server) error {
+		listened = true
+		return nil
+	})
+	if err == nil {
+		t.Fatal("host:port trace endpoint was accepted")
+	}
+	msg := err.Error()
+	if !strings.Contains(msg, "--trace-endpoint") && !strings.Contains(msg, "OTEL_EXPORTER_OTLP_ENDPOINT") {
+		t.Fatalf("error %q does not name the flag or env var", msg)
+	}
+	if listened {
+		t.Fatal("listen was called")
+	}
+}
+
 func TestOTELInitFailureContinues(t *testing.T) {
 	t.Setenv("OTEL_STDOUT", "")
 	t.Setenv("OTEL_EXPORTER_OTLP_CERTIFICATE", writeCert(t))
@@ -36,7 +57,10 @@ func TestOTELInitFailureContinues(t *testing.T) {
 	logger := slog.New(slog.NewTextHandler(&buf, nil))
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
-	shutdown := installTracer(ctx, logger, "127.0.0.1:9")
+	shutdown, err := installTracer(ctx, logger, "http://127.0.0.1:9")
+	if err != nil {
+		t.Fatal(err)
+	}
 	if shutdown != nil {
 		t.Fatal("setup failure returned a shutdown func")
 	}

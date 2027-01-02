@@ -165,8 +165,14 @@ is required even when the URL is a `file:` database.
 an open public network.
 
 The supported connector topology is a single node. Peers live in
-SQLite or libSQL. Pending connect requests, ICE signaling, and the rate
-limiter stay in that process.
+SQLite or libSQL. A local `file:` database is mode 0600. Pending
+connect requests, ICE signaling, and the rate limiter stay in that
+process.
+
+Traces stay off until `--trace-endpoint` or
+`OTEL_EXPORTER_OTLP_ENDPOINT` is set. The value must be an `http://`
+or `https://` URL with a host. A bare `host:port` is refused at
+startup.
 
 Redis is optional. It keeps pending connect requests across a connector
 restart and holds a peer cache. Leave `SURFACE_REDIS_ADDR` empty, or
@@ -365,7 +371,8 @@ Direct sockets stay cleartext unless you pass `--direct-cert` and
 `--direct-key`. A non-loopback listen address without those flags is
 refused unless you pass `--insecure` or set `SURFACE_INSECURE`. The
 just recipes do not pass those flags. The default listen address is
-loopback.
+loopback. The direct listener closes a connection that does not finish
+request headers within 5 seconds.
 
 ## When these pages change
 
