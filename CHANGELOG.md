@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Security
+
+- Offline mailbox collect binds a held sender by the mailbox public key fingerprint. A peer held under an identity key or another local label can open mail sealed with the sender's local name. A drop that fails to open stays on the shelf until it expires, and `surface` prints `collect refused` with the error class. The version-2 blob format is unchanged, so v0.6.x and v0.7.0 senders stay compatible.
+
 ## [0.7.0] - 2027-01-02
 
 **The Hybrid Wire**
