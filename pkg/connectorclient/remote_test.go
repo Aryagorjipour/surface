@@ -31,6 +31,11 @@ func TestParseRemoteAddr(t *testing.T) {
 		t.Fatalf("loopback %+v %v", got, err)
 	}
 
+	got, err = ParseRemoteAddr(pub + "@HTTP://B.Example.COM")
+	if err != nil || got.Origin != "http://b.example.com" {
+		t.Fatalf("canonical %+v %v", got, err)
+	}
+
 	for _, bad := range []string{
 		"",
 		pub,

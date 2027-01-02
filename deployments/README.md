@@ -309,7 +309,10 @@ The connector keeps a long-term Ed25519 key. The key comes from
 auto-generated `federation.key` in the data directory. The file mode is
 0600. `SURFACE_FEDERATION_ALLOW` lists allowed origins, optionally
 pinned as `origin=pubkey`. `SURFACE_FEDERATION_BLOCK` lists blocked
-origins. Connector-to-connector calls use signed `/fed/v1/` headers.
+origins. The connector enforces those lists on inbound `/fed/v1/`
+requests and on outbound lookup, prekey, connect, and ICE calls.
+A refused origin returns 403 and is not contacted. Connector-to-connector
+calls use signed `/fed/v1/` headers and do not follow redirects.
 
 A client looks up and connects to a remote peer as
 `<pubkey>@<connector-url>`. `SURFACE_REFUSE_UNKNOWN_NETWORKS=1` or

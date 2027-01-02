@@ -7,7 +7,9 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"fmt"
+	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -139,10 +141,7 @@ func (h *Handlers) SetFederation(cfg FederationConfig) {
 		h.federation = nil
 		return
 	}
-	httpClient := cfg.HTTP
-	if httpClient == nil {
-		httpClient = &http.Client{Timeout: fedHTTPTimeout}
-	}
+	httpClient := fedHTTPClient(cfg.HTTP)
 	limits := cfg.Limits
 	if limits == nil {
 		limits = NewFedLimits(fedDefaultAllow, fedDefaultAllow)
@@ -277,12 +276,69 @@ func validFedPub(text string) bool {
 	return err == nil && len(raw) == ed25519.PublicKeySize && base64.RawURLEncoding.EncodeToString(raw) == text
 }
 
+func fedHTTPClient(base *http.Client) *http.Client {
+	if base == nil {
+		base = &http.Client{Timeout: fedHTTPTimeout}
+	}
+	clone := *base
+	clone.CheckRedirect = func(_ *http.Request, _ []*http.Request) error {
+		return http.ErrUseLastResponse
+	}
+	if clone.Timeout == 0 {
+		clone.Timeout = fedHTTPTimeout
+	}
+	return &clone
+}
+
+func fedCanonicalOrigin(origin string) string {
+	normalized, err := connectorclient.NormalizeOrigin(origin)
+	if err != nil {
+		return ""
+	}
+	u, err := url.Parse(normalized)
+	if err != nil || u.Hostname() == "" {
+		return ""
+	}
+	port := u.Port()
+	if port == "" {
+		if u.Scheme == "https" {
+			port = "443"
+		} else {
+			port = "80"
+		}
+	}
+	return u.Scheme + "://" + net.JoinHostPort(strings.ToLower(u.Hostname()), port)
+}
+
 func (f *fedService) blocked(origin string) bool {
 	if f == nil {
 		return true
 	}
+	want := fedCanonicalOrigin(origin)
+	if want == "" {
+		return true
+	}
 	for _, item := range f.block {
-		if item == origin {
+		if fedCanonicalOrigin(item) == want {
+			return true
+		}
+	}
+	return false
+}
+
+func (f *fedService) allowedOrigin(origin string) bool {
+	if f == nil || f.blocked(origin) {
+		return false
+	}
+	want := fedCanonicalOrigin(origin)
+	if want == "" {
+		return false
+	}
+	if len(f.allow) == 0 {
+		return true
+	}
+	for _, item := range f.allow {
+		if fedCanonicalOrigin(item.origin) == want {
 			return true
 		}
 	}
@@ -290,14 +346,15 @@ func (f *fedService) blocked(origin string) bool {
 }
 
 func (f *fedService) allowed(origin, pub string) bool {
-	if f == nil || f.blocked(origin) {
+	if !f.allowedOrigin(origin) {
 		return false
 	}
 	if len(f.allow) == 0 {
 		return true
 	}
+	want := fedCanonicalOrigin(origin)
 	for _, item := range f.allow {
-		if item.origin != origin {
+		if fedCanonicalOrigin(item.origin) != want {
 			continue
 		}
 		if item.pin != "" && item.pin != pub {

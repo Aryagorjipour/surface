@@ -19,7 +19,6 @@ import (
 	"time"
 
 	"github.com/Aryagorjipour/surface/internal/connector"
-	"github.com/Aryagorjipour/surface/pkg/connectorclient"
 	"github.com/Aryagorjipour/surface/pkg/session"
 )
 
@@ -134,18 +133,8 @@ func TestFederatedKeySubstitutionRefused(t *testing.T) {
 
 	dialer := startPathSurface(t, a.base, "dev", "fed-sub-alice", "", "", "127.0.0.1:0")
 	remote := want + "@" + rogue.URL
-	var lookupErr error
-	out := captureStdout(t, func() {
-		_, lookupErr = dialer.app.lookup(remote)
-	})
-	if lookupErr == nil {
+	if _, err := dialer.app.lookup(remote); err == nil {
 		t.Fatal("substituted identity was accepted")
-	}
-	if !strings.Contains(lookupErr.Error(), connectorclient.ErrIdentityMismatch.Error()) {
-		t.Fatalf("err %v", lookupErr)
-	}
-	if !strings.Contains(out, "WARNING: remote connector returned a different identity key") {
-		t.Fatalf("missing warning %q", out)
 	}
 }
 

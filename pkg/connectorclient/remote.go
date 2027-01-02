@@ -1,6 +1,7 @@
 package connectorclient
 
 import (
+	"net"
 	"net/url"
 	"strings"
 
@@ -68,7 +69,19 @@ func NormalizeOrigin(raw string) (string, error) {
 	default:
 		return "", ErrInvalid
 	}
+	host := strings.ToLower(u.Hostname())
+	if host == "" {
+		return "", ErrInvalid
+	}
 	u.Scheme = strings.ToLower(u.Scheme)
+	if port := u.Port(); port != "" {
+		u.Host = net.JoinHostPort(host, port)
+	} else if strings.Contains(host, ":") {
+		u.Host = "[" + host + "]"
+	} else {
+		u.Host = host
+	}
 	u.Path = ""
+	u.User = nil
 	return u.String(), nil
 }
