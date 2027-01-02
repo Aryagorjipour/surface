@@ -2,21 +2,28 @@
 
 ## [Unreleased]
 
+## [0.7.0] - 2027-01-02
+
+**The Hybrid Wire**
+
+This release covers S15 (the live hybrid `wire-v3` design RFC, `X25519 + ML-KEM-1024` handshake, known-v3 pins, `--live-pq-only`, desk badges and handshake notices, handshake measurements, and post-quantum MLS tracking). Hybrid `ML-KEM-1024` covers the live 1:1 handshake, pairwise groups on those live sessions, default offline start, and the hybrid mailbox wrap. MLS Suite 1 shared channels and groups stay classical. Wire-v2 fallback is classical. The Double Ratchet after hybrid start and identity/prekey signatures also stay classical.
+
 ### Added
 
-- Live 1:1 sessions offer hybrid `wire-v3` (`X25519 + ML-KEM-1024`) first. A received `wire-v3` reply that fails is refused and is not retried as `wire-v2`. Fallback to classical `wire-v2` happens only when the carrier closes or the attempt times out before any `wire-v3` reply arrives.
+- Live 1:1 sessions offer hybrid `wire-v3` (`X25519 + ML-KEM-1024`) first. A received `wire-v3` reply that fails is refused and is not retried as `wire-v2`. Fallback to classical `wire-v2` happens only when the carrier closes or the attempt times out before any `wire-v3` reply arrives. Wire-v2 fallback is classical.
 - After a peer identity completes `wire-v3` once, `pins.json` records that key in optional `known_v3`. Later `wire-v2` offers from or to that identity are refused. `pins.json` stays version 1, and older pin files without `known_v3` still load.
-- `--live-pq-only` and `SURFACE_LIVE_PQ_ONLY` (`1`, `true`, or `t`) refuse classical `wire-v2`. That setting is independent of `SURFACE_ALLOW_CLASSIC_FALLBACK`.
-- Live sessions expose whether the completed handshake was hybrid `wire-v3` or classical `wire-v2`.
+- `--live-pq-only` and `SURFACE_LIVE_PQ_ONLY` (`1`, `true`, or `t`) refuse classical `wire-v2`. That setting is independent of `SURFACE_ALLOW_CLASSIC_FALLBACK`. `surface --help` documents both.
 - The desk shows the focused live crypto badge: hybrid `wire-v3 · hybrid X25519+ML-KEM-1024 · live`, or classical fallback `wire-v2 · classical X25519 · live`. A resumed session keeps that badge.
-- The one-time classical fallback notice, the tampered `wire-v3` reply warning, and the strict-mode refusal reason appear as visible desk status lines. Line-mode and CLI output print the same lines. `--live-pq-only` and `SURFACE_LIVE_PQ_ONLY` are documented in `surface --help`.
-- `SECURITY.md` and the README Limits section describe live `wire-v3`. Hybrid `ML-KEM-1024` covers the live 1:1 handshake and offline PQXDH. MLS suite 1 channels and groups, Ed25519 signatures, the Double Ratchet DH steps, and `wire-v2` fallback stay classical. First-contact fallback can be forced by a close or timeout; the classical badge, the known-v3 pin, and strict mode are the mitigations.
-- Post-quantum MLS tracking is in `docs/reviews/s15-pq-mls-tracking.md`.
-- Design RFC for live hybrid `wire-v3` (`X25519 + ML-KEM-1024`) in `docs/s15-wire-v3-rfc.md`. MLS suite 1 stays classical. Post-quantum MLS remains a separate tracking item.
-- Handshake size and latency measurements for `wire-v2` and `wire-v3` in `docs/reviews/s15-wire-v3-bench.md`.
+- The one-time classical fallback notice, the tampered `wire-v3` reply warning, and the strict-mode refusal reason appear as visible desk status lines. Line-mode and CLI output print the same lines.
 - Datagram carriers split `wire-v3` sealed ICE frames and UDP session frames larger than 1,200 B into two fragments. `wire-v2` frames of any size stay byte-identical, so a long classical chat line still reaches a v0.6.x peer. A relay-only ICE test against the stock `internal/relay` TURN server completes a `wire-v3` handshake and one chat line each way.
 - On UDP, a junk or failed reply is ignored until the `wire-v3` deadline. The first valid `wire-v3` reply finishes the handshake. If the deadline passes after a failed `wire-v3`-shaped reply, the attempt is refused and is not retried as `wire-v2`.
-- Every live handshake path records a completed `wire-v3` peer and shows the classical fallback notice at most once per peer.
+- Design RFC for live hybrid `wire-v3` (`X25519 + ML-KEM-1024`) in `docs/s15-wire-v3-rfc.md`.
+- Handshake size and latency measurements for `wire-v2` and `wire-v3` in `docs/reviews/s15-wire-v3-bench.md`.
+- Post-quantum MLS tracking is in `docs/reviews/s15-pq-mls-tracking.md`. MLS Suite 1 shared channels and groups stay classical.
+
+### Changed
+
+- `SECURITY.md` and the README Limits section describe live `wire-v3`. Hybrid `ML-KEM-1024` covers the live 1:1 handshake and offline PQXDH. MLS Suite 1 shared channels and groups stay classical. Ed25519 signatures and the Double Ratchet DH steps stay classical. Wire-v2 fallback is classical. First-contact fallback can be forced by a close or timeout; the classical badge, the known-v3 pin, and strict mode are the mitigations.
 
 ## [0.6.0] - 2027-01-02
 
@@ -228,7 +235,8 @@ First public release.
 - After both peers accept, they talk directly.
 - A local run of the connector is published under `deployments/`, with a cache and a secret store beside it. The chat program itself is not part of that local stack.
 
-[Unreleased]: https://github.com/Aryagorjipour/surface/compare/v0.6.0...HEAD
+[Unreleased]: https://github.com/Aryagorjipour/surface/compare/v0.7.0...HEAD
+[0.7.0]: https://github.com/Aryagorjipour/surface/compare/v0.6.0...v0.7.0
 [0.6.0]: https://github.com/Aryagorjipour/surface/compare/v0.5.1...v0.6.0
 [0.5.1]: https://github.com/Aryagorjipour/surface/compare/v0.5.0...v0.5.1
 [0.5.0]: https://github.com/Aryagorjipour/surface/compare/v0.4.0...v0.5.0

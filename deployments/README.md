@@ -311,7 +311,7 @@ way. [DATA.md](../DATA.md) lists the stored fields.
 
 Use this when an operator gave you a connector URL, and a join token when one is set.
 
-Download the v0.6.0 `surface` binary for your machine. Check it with
+Download the v0.7.0 `surface` binary for your machine. Check it with
 [Verify a release](../README.md#verify-a-release).
 
 Do not use `just surface` for that connector. `just surface` is a dev
@@ -320,7 +320,7 @@ and defaults the token to `dev`.
 
 ```sh
 export SURFACE_CONNECTOR_TOKEN=<token from the operator>
-./surface_v0.6.0_linux_amd64 <connector-url> <my-key> <listen-addr>
+./surface_v0.7.0_linux_amd64 <connector-url> <my-key> <listen-addr>
 ```
 
 Use the file name you downloaded. Windows names end in `.exe`.
