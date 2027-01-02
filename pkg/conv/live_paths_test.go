@@ -2,6 +2,7 @@ package conv
 
 import (
 	"context"
+	"sync"
 	"testing"
 	"time"
 
@@ -39,30 +40,162 @@ func TestUDPJunkThenValidV3ReplySucceeds(t *testing.T) {
 }
 
 func TestUDPOnlyBadV3RepliesDoNotFallback(t *testing.T) {
-	alice, bob, aliceID, bobID := testIdentities(t)
-	const requestID = "req-junk-bad"
-	aliceKey, bobKey := handshakePair(t, alice, bob, requestID)
-	left, right := transport.Pipe()
-	t.Cleanup(func() { _ = left.Close(); _ = right.Close() })
-	ctx, cancel := context.WithTimeout(context.Background(), 400*time.Millisecond)
-	t.Cleanup(cancel)
-
-	go func() {
-		for {
-			if _, err := right.Read(ctx); err != nil {
-				return
-			}
-			_ = right.Write(ctx, []byte{0x02, session.WireVersionV3, 0x01, 0x02})
-		}
-	}()
-
-	n := testNode(t)
-	bindIDs(n, aliceID, bobID)
-	ok, hard := n.udpDialWire(ctx, left, bobID, requestID, aliceID, bobID, aliceKey, true)
+	ok, hard, wires := runUDPBadV3Attempt(t, "req-junk-bad", false)
 	if ok || !hard {
 		t.Fatalf("bad v3 replies ok=%v hard=%v", ok, hard)
 	}
-	_ = bobKey
+	assertOnlyV3Offers(t, wires)
+}
+
+func TestUDPBadV3ReplyAfterSlowPeerStillHardFails(t *testing.T) {
+	ok, hard, wires := runUDPBadV3Attempt(t, "req-junk-bad-slow", true)
+	if ok || !hard {
+		t.Fatalf("bad v3 replies ok=%v hard=%v", ok, hard)
+	}
+	assertOnlyV3Offers(t, wires)
+}
+
+func runUDPBadV3Attempt(t *testing.T, requestID string, delayFirstReply bool) (bool, bool, []byte) {
+	t.Helper()
+	alice, bob, aliceID, bobID := testIdentities(t)
+	aliceKey, _ := handshakePair(t, alice, bob, requestID)
+	n := testNode(t)
+	bindIDs(n, aliceID, bobID)
+
+	ok, hard, wires := runUDPBadV3Wire(t, n, requestID, aliceID, bobID, aliceKey, delayFirstReply)
+	keep, dialWires := runUDPBadV3Dial(t, n, requestID+"-dial", aliceID, bobID, aliceKey, delayFirstReply)
+	if !keep {
+		t.Fatal("bad v3 replies fell through instead of a hard failure")
+	}
+	assertOnlyV3Offers(t, dialWires)
+	return ok, hard, wires
+}
+
+func runUDPBadV3Wire(t *testing.T, n *Node, requestID, aliceID, bobID string, aliceKey session.HandshakeKey, delayFirstReply bool) (bool, bool, []byte) {
+	t.Helper()
+	left, ctx, cancel, processed, release, offered := startBadV3Harness(t, delayFirstReply)
+	logged := &wireLog{Transport: left}
+	done := make(chan udpWireResult, 1)
+	go func() {
+		ok, hard := n.udpDialWire(ctx, logged, bobID, requestID, aliceID, bobID, aliceKey, true)
+		done <- udpWireResult{ok: ok, hard: hard}
+	}()
+	waitForBadV3Processed(t, delayFirstReply, offered, release, processed, done, cancel)
+	got := <-done
+	return got.ok, got.hard, logged.versions()
+}
+
+func runUDPBadV3Dial(t *testing.T, n *Node, requestID, aliceID, bobID string, aliceKey session.HandshakeKey, delayFirstReply bool) (bool, []byte) {
+	t.Helper()
+	left, ctx, cancel, processed, release, offered := startBadV3Harness(t, delayFirstReply)
+	logged := &wireLog{Transport: left}
+	done := make(chan udpWireResult, 1)
+	go func() {
+		keep := n.udpDial(ctx, logged, bobID, requestID, aliceID, bobID, aliceKey)
+		done <- udpWireResult{ok: keep}
+	}()
+	waitForBadV3Processed(t, delayFirstReply, offered, release, processed, done, cancel)
+	got := <-done
+	return got.ok, logged.versions()
+}
+
+func startBadV3Harness(t *testing.T, delayFirstReply bool) (transport.Transport, context.Context, context.CancelFunc, <-chan struct{}, chan struct{}, <-chan struct{}) {
+	t.Helper()
+	left, right := transport.Pipe()
+	t.Cleanup(func() { _ = left.Close(); _ = right.Close() })
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	t.Cleanup(cancel)
+
+	processed := make(chan struct{})
+	release := make(chan struct{})
+	offered := make(chan struct{})
+	go replyUntilBadV3Processed(ctx, right, delayFirstReply, offered, release, processed)
+	return left, ctx, cancel, processed, release, offered
+}
+
+func waitForBadV3Processed(t *testing.T, delayFirstReply bool, offered <-chan struct{}, release chan struct{}, processed <-chan struct{}, done <-chan udpWireResult, cancel context.CancelFunc) {
+	t.Helper()
+	if delayFirstReply {
+		select {
+		case <-offered:
+			close(release)
+		case got := <-done:
+			t.Fatalf("udp dial finished before the offer ok=%v hard=%v", got.ok, got.hard)
+		}
+	}
+	select {
+	case <-processed:
+		cancel()
+	case got := <-done:
+		t.Fatalf("udp dial finished before a bad v3 reply was processed ok=%v hard=%v", got.ok, got.hard)
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for a processed bad v3 reply")
+	}
+}
+
+func replyUntilBadV3Processed(ctx context.Context, right transport.Transport, delayFirstReply bool, offered chan struct{}, release <-chan struct{}, processed chan struct{}) {
+	offers := 0
+	var once sync.Once
+	for {
+		if _, err := right.Read(ctx); err != nil {
+			return
+		}
+		offers++
+		if offers == 1 {
+			close(offered)
+			if delayFirstReply {
+				select {
+				case <-release:
+				case <-ctx.Done():
+					return
+				}
+			}
+		}
+		if err := right.Write(ctx, []byte{0x02, session.WireVersionV3, 0x01, 0x02}); err != nil {
+			return
+		}
+		if offers == 2 {
+			once.Do(func() { close(processed) })
+		}
+	}
+}
+
+func assertOnlyV3Offers(t *testing.T, wires []byte) {
+	t.Helper()
+	if len(wires) == 0 {
+		t.Fatal("no UDP offers were written")
+	}
+	for _, wire := range wires {
+		if wire != session.WireVersionV3 {
+			t.Fatalf("bad v3 replies fell back to wire %d", wire)
+		}
+	}
+}
+
+type udpWireResult struct {
+	ok   bool
+	hard bool
+}
+
+type wireLog struct {
+	transport.Transport
+	mu    sync.Mutex
+	wires []byte
+}
+
+func (w *wireLog) Write(ctx context.Context, frame []byte) error {
+	if len(frame) >= 2 {
+		w.mu.Lock()
+		w.wires = append(w.wires, frame[1])
+		w.mu.Unlock()
+	}
+	return w.Transport.Write(ctx, frame)
+}
+
+func (w *wireLog) versions() []byte {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return append([]byte(nil), w.wires...)
 }
 
 func TestHandshakePathsObserveSession(t *testing.T) {

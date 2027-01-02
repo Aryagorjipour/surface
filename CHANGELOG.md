@@ -14,6 +14,10 @@ This patch fixes the findings of an internal round-3 security and performance re
 - When channels are enabled, the connector creates SQLite tables `ds_key_packages`, `ds_channels`, `ds_handshake`, and `ds_messages` at start. The same migration still runs on the first Delivery Service request and stays idempotent. With channels disabled, those tables are not created.
 - The `surface` direct WebSocket listener closes an upgraded peer that does not complete the session handshake within 15 seconds. Accepted and dialed WebSocket transports send a ping every 30 seconds and close the connection if the pong does not arrive within 10 seconds. Each WebSocket write has a 10 second budget. A live chat with no user messages stays open.
 
+### Fixed
+
+- `TestUDPOnlyBadV3RepliesDoNotFallback` waits until a v3-shaped failed reply is delivered and processed before ending the UDP attempt. A slow runner can no longer hit the old 400 ms deadline first and report `hard=false`. A bad v3 reply remains a hard failure and is not retried as wire-v2.
+
 ### Changed
 
 - `SECURITY.md` and `DATA.md` state that when a 4096-slot rate-limit map is full, an evicted under-allowance id may return with a fresh counter, and a throttled id never does. Making room requires 4096 other distinct ids, each of which already has its own full allowance, so the total extra requests are bounded by the number of admissions.
