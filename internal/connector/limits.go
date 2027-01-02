@@ -13,7 +13,10 @@ import (
 	"github.com/Aryagorjipour/surface/pkg/session"
 )
 
-const window = 60 * time.Second
+const (
+	window          = 60 * time.Second
+	maxLimitEntries = 4096
+)
 
 // Config is the operator's ceilings and allowances for one Connector process.
 type Config struct {
@@ -44,6 +47,9 @@ func DefaultConfig() Config {
 }
 
 // Limits counts requests for one Connector process.
+// Each of the source and key maps holds at most maxLimitEntries live ids.
+// Idle ids are dropped after the 60 second window. A new id that would
+// grow a full map is refused.
 type Limits struct {
 	cfg     Config
 	mu      sync.Mutex
@@ -104,9 +110,13 @@ func (l *Limits) AllowSource(host string) bool {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	now := l.clock()
+	sweepIdle(l.sources, now)
 	kept := sweep(l.sources[host], now)
 	if len(kept) >= l.cfg.SourceAllowance {
 		storeStamps(l.sources, host, kept)
+		return false
+	}
+	if _, ok := l.sources[host]; !ok && len(l.sources) >= maxLimitEntries {
 		return false
 	}
 	l.sources[host] = append(kept, now)
@@ -123,7 +133,9 @@ func (l *Limits) AllowKey(keys ...string) bool {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	now := l.clock()
+	sweepIdle(l.keys, now)
 	kept := make([][]time.Time, len(distinct))
+	fresh := 0
 	for i, key := range distinct {
 		kept[i] = sweep(l.keys[key], now)
 		if len(kept[i]) >= l.cfg.KeyAllowance {
@@ -132,6 +144,15 @@ func (l *Limits) AllowKey(keys ...string) bool {
 			}
 			return false
 		}
+		if _, ok := l.keys[key]; !ok {
+			fresh++
+		}
+	}
+	if len(l.keys)+fresh > maxLimitEntries {
+		for i, key := range distinct {
+			storeStamps(l.keys, key, kept[i])
+		}
+		return false
 	}
 	for i, key := range distinct {
 		l.keys[key] = append(kept[i], now)
@@ -176,6 +197,12 @@ func storeStamps(m map[string][]time.Time, id string, stamps []time.Time) {
 		return
 	}
 	m[id] = stamps
+}
+
+func sweepIdle(m map[string][]time.Time, now time.Time) {
+	for id, stamps := range m {
+		storeStamps(m, id, sweep(stamps, now))
+	}
 }
 
 func bad(phrase string) (Fault, bool) {

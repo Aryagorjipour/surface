@@ -2,6 +2,7 @@ package connector
 
 import (
 	"net/http"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -277,5 +278,104 @@ func TestKeyWindow(t *testing.T) {
 		if !bad.AllowKey(long) {
 			t.Fatal("oversized key became a rate-limit identity")
 		}
+	}
+}
+
+func TestLimiterDropsIdleEntriesAfterWindow(t *testing.T) {
+	cfg := DefaultConfig()
+	lim := NewLimits(cfg)
+	now := time.Date(2026, 10, 15, 12, 0, 0, 0, time.UTC)
+	lim.SetNow(func() time.Time { return now })
+
+	for i := 0; i < 32; i++ {
+		host := "198.51.100." + strconv.Itoa(i+1)
+		if !lim.AllowSource(host) {
+			t.Fatalf("source %s refused", host)
+		}
+		if !lim.AllowKey(testPeerKey("idle-" + strconv.Itoa(i))) {
+			t.Fatalf("key %d refused", i)
+		}
+	}
+	lim.mu.Lock()
+	sources, keys := len(lim.sources), len(lim.keys)
+	lim.mu.Unlock()
+	if sources != 32 || keys != 32 {
+		t.Fatalf("filled sources %d keys %d", sources, keys)
+	}
+
+	now = now.Add(window + time.Nanosecond)
+	if !lim.AllowSource("203.0.113.1") {
+		t.Fatal("fresh source refused after idle window")
+	}
+	if !lim.AllowKey(testPeerKey("fresh")) {
+		t.Fatal("fresh key refused after idle window")
+	}
+	lim.mu.Lock()
+	sources, keys = len(lim.sources), len(lim.keys)
+	_, keptOld := lim.sources["198.51.100.1"]
+	lim.mu.Unlock()
+	if sources != 1 || keys != 1 {
+		t.Fatalf("idle entries remained sources %d keys %d", sources, keys)
+	}
+	if keptOld {
+		t.Fatal("idle source stamp survived the window")
+	}
+}
+
+func TestLimiterMapCapFailsClosed(t *testing.T) {
+	cfg := DefaultConfig()
+	cfg.SourceAllowance = 2
+	cfg.KeyAllowance = 2
+	lim := NewLimits(cfg)
+	now := time.Date(2026, 10, 15, 12, 0, 0, 0, time.UTC)
+	lim.SetNow(func() time.Time { return now })
+
+	for i := 0; i < maxLimitEntries; i++ {
+		host := "cap-src-" + strconv.Itoa(i)
+		if !lim.AllowSource(host) {
+			t.Fatalf("source %d refused before the cap", i)
+		}
+		if !lim.AllowKey(testPeerKey("cap-key-" + strconv.Itoa(i))) {
+			t.Fatalf("key %d refused before the cap", i)
+		}
+	}
+	lim.mu.Lock()
+	sources, keys := len(lim.sources), len(lim.keys)
+	lim.mu.Unlock()
+	if sources != maxLimitEntries || keys != maxLimitEntries {
+		t.Fatalf("cap fill sources %d keys %d", sources, keys)
+	}
+
+	if lim.AllowSource("cap-src-new") {
+		t.Fatal("source past the map cap was allowed")
+	}
+	if lim.AllowKey(testPeerKey("cap-key-new")) {
+		t.Fatal("key past the map cap was allowed")
+	}
+	if !lim.AllowSource("cap-src-0") {
+		t.Fatal("existing source under allowance was refused at the cap")
+	}
+	if !lim.AllowKey(testPeerKey("cap-key-0")) {
+		t.Fatal("existing key under allowance was refused at the cap")
+	}
+	lim.mu.Lock()
+	sources, keys = len(lim.sources), len(lim.keys)
+	lim.mu.Unlock()
+	if sources != maxLimitEntries || keys != maxLimitEntries {
+		t.Fatalf("cap grew sources %d keys %d", sources, keys)
+	}
+
+	now = now.Add(window + time.Nanosecond)
+	if !lim.AllowSource("cap-src-new") {
+		t.Fatal("source refused after idle entries expired")
+	}
+	if !lim.AllowKey(testPeerKey("cap-key-new")) {
+		t.Fatal("key refused after idle entries expired")
+	}
+	lim.mu.Lock()
+	sources, keys = len(lim.sources), len(lim.keys)
+	lim.mu.Unlock()
+	if sources != 1 || keys != 1 {
+		t.Fatalf("after expiry sources %d keys %d", sources, keys)
 	}
 }
