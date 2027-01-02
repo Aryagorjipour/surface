@@ -4,7 +4,15 @@
 
 ### Added
 
-- Design RFC for live hybrid `wire-v3` (`X25519 + ML-KEM-1024`) in `docs/s15-wire-v3-rfc.md`. This note records the RFC only. Live sessions still use classical `wire-v2`. MLS suite 1 stays classical. Post-quantum MLS remains a separate tracking item.
+- Live 1:1 sessions offer hybrid `wire-v3` (`X25519 + ML-KEM-1024`) first. A received `wire-v3` reply that fails is refused and is not retried as `wire-v2`. Fallback to classical `wire-v2` happens only when the carrier closes or the attempt times out before any `wire-v3` reply arrives.
+- After a peer identity completes `wire-v3` once, `pins.json` records that key in optional `known_v3`. Later `wire-v2` offers from or to that identity are refused. `pins.json` stays version 1, and older pin files without `known_v3` still load.
+- `--live-pq-only` and `SURFACE_LIVE_PQ_ONLY` (`1`, `true`, or `t`) refuse classical `wire-v2`. That setting is independent of `SURFACE_ALLOW_CLASSIC_FALLBACK`.
+- Live sessions expose whether the completed handshake was hybrid `wire-v3` or classical `wire-v2`, so a later desk change can render the badge. This change does not add the TUI badge.
+- Design RFC for live hybrid `wire-v3` (`X25519 + ML-KEM-1024`) in `docs/s15-wire-v3-rfc.md`. MLS suite 1 stays classical. Post-quantum MLS remains a separate tracking item.
+- Handshake size and latency measurements for `wire-v2` and `wire-v3` in `docs/reviews/s15-wire-v3-bench.md`.
+- Datagram carriers split `wire-v3` sealed ICE frames and UDP session frames larger than 1,200 B into two fragments. `wire-v2` frames of any size stay byte-identical, so a long classical chat line still reaches a v0.6.x peer. A relay-only ICE test against the stock `internal/relay` TURN server completes a `wire-v3` handshake and one chat line each way.
+- On UDP, a junk or failed reply is ignored until the `wire-v3` deadline. The first valid `wire-v3` reply finishes the handshake. If the deadline passes after a failed `wire-v3`-shaped reply, the attempt is refused and is not retried as `wire-v2`.
+- Every live handshake path records a completed `wire-v3` peer and shows the classical fallback notice at most once per peer.
 
 ## [0.6.0] - 2027-01-02
 

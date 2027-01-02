@@ -134,7 +134,7 @@ If the variable is unset or blank, `surface` uses `surface-identity/<my-key>`. A
 
 `surface` keeps `surface-peers/<my-key>/pins.json` in its working directory. The file mode is 0600. The directory mode is 0700. The connector does not read this file.
 
-The file stores pinned peer public keys, local display labels, redirects, optional verified safety numbers with timestamps, and optional pending key-change records. Peers are identified by the unpadded base64url public key. Labels stay local to the client.
+The file stores pinned peer public keys, local display labels, redirects, optional verified safety numbers with timestamps, optional pending key-change records, and optional `known_v3` public keys. `pins.json` stays version 1. A file without `known_v3` loads as an empty set. After a peer identity completes live `wire-v3` once, `surface` appends that public key to `known_v3` and later refuses classical `wire-v2` from or to that identity. Peers are identified by the unpadded base64url public key. Labels stay local to the client.
 
 The first time a peer key or local label is seen, `surface` records that public key. A later lookup, connect, accept, or label bind that presents a different identity key does not overwrite the pin. The client prints both fingerprints, clears any verified safety number, stores the pending change, and waits for `trust`. While that pending change remains, the desk blocks message sends to the peer. `fingerprint` prints a short grouped hash of a public key. `safety` prints the 60-digit safety number. `verify` stores that number. `unverify` deletes the stored number.
 
@@ -204,7 +204,7 @@ If `OTEL_STDOUT` is `1`, spans go to stdout and the OTLP exporter is not started
 
 The connector does not store chat plaintext.
 
-A live chat still uses `session.Seal`. That seals each line with AES-GCM. The message key comes from `chainStep`. The frame header is authenticated as GCM additional data. The HKDF labels are `surface-chain-dialer-v2` and `surface-chain-listener-v2`. Handshake, resume, and chat frames carry wire version 2.
+A live chat still uses `session.Seal`. That seals each line with AES-GCM. The message key comes from `chainStep`. The frame header is authenticated as GCM additional data. A hybrid live session uses HKDF labels `surface-chain-dialer-v3`, `surface-chain-listener-v3`, and `surface-resume-v3`, and handshake, resume, and chat frames carry wire version 3. A classical fallback session keeps the `wire-v2` labels and version byte.
 
 An offline line uses the Double Ratchet after X3DH or hybrid PQXDH. The connector stores only the sealed mailbox blob.
 

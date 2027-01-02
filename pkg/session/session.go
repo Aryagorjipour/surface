@@ -3,9 +3,10 @@
 // Peer identifiers are unpadded base64url X25519 identity public keys
 // ([PublicText]). Handshake state is the exported [Handshake] type.
 //
-// Live chats still use [Session] (wire version 2). Asynchronous X3DH initiation,
-// the Double Ratchet, safety numbers, and mailbox envelopes live alongside that
-// codec. Those APIs do not change [Session] frames.
+// Live chats use [Session]. [Offer] speaks wire-v3 (X25519 + ML-KEM-1024).
+// [OfferV2] remains for classical fallback and old-peer interop. Asynchronous
+// X3DH initiation, the Double Ratchet, safety numbers, and mailbox envelopes
+// live alongside that codec. Those APIs do not change [Session] frames.
 //
 // This is a pre-release internal API. It is not yet tagged or released as a
 // public module.
@@ -17,11 +18,13 @@ import (
 	"crypto/ecdh"
 	"crypto/hkdf"
 	"crypto/hmac"
+	"crypto/mlkem"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"sync"
 	"time"
 )
@@ -44,16 +47,36 @@ const (
 	chatHeader = 22
 )
 
-// WireVersion is the session codec version carried on handshake, resume, and chat frames.
+// WireVersion is the classical session codec version carried on wire-v2 frames.
 const WireVersion byte = 2
+
+// WireVersionV3 is the hybrid live codec version (X25519 + ML-KEM-1024).
+const WireVersionV3 byte = 3
 
 var (
 	// ErrRefused is returned when a handshake, proof, or frame is rejected.
 	ErrRefused = errors.New("refused")
 	// ErrFinished is returned when Seal, Open, or End is called on a finished session.
 	ErrFinished = errors.New("finished")
-	// ErrVersion is returned when a handshake, resume, or chat frame is not WireVersion.
+	// ErrVersion is returned when a handshake, resume, or chat frame is not version 2 or 3.
 	ErrVersion = errors.New("session wire version")
+	// ErrV3Handshake is returned when a received wire-v3 reply fails. Callers must not retry wire-v2.
+	ErrV3Handshake = errors.New("wire-v3 handshake failed")
+	// ErrClassicalRefused is returned when wire-v2 is refused by strict PQ-only mode or a known-v3 pin.
+	ErrClassicalRefused = errors.New("classical wire-v2 refused")
+	// ErrNeedV2Fallback is returned when a wire-v3 attempt closed or timed out before any reply.
+	ErrNeedV2Fallback = errors.New("wire-v3 reply missing")
+)
+
+const (
+	// ClassicalFallbackNotice is the one-time visible notice after a wire-v2 fallback.
+	ClassicalFallbackNotice = "! Classical fallback — this session did not use ML-KEM-1024"
+	// StrictPQOnlyReason is shown when --live-pq-only refuses classical wire-v2.
+	StrictPQOnlyReason = "peer did not complete wire-v3; this client refuses classical wire-v2"
+	// KnownV3Reason is shown when a peer that already completed wire-v3 is offered or offers wire-v2.
+	KnownV3Reason = "peer previously completed wire-v3; classical wire-v2 is refused"
+	// V3HandshakeWarning is shown when a received wire-v3 reply fails.
+	V3HandshakeWarning = "! wire-v3 reply failed; classical retry refused"
 )
 
 // HandshakeKey is the 32-byte admission proof both peers derive for one request.
@@ -131,6 +154,9 @@ type Handshake struct {
 	key       HandshakeKey
 	priv      *ecdh.PrivateKey
 	eph       []byte
+	wire      byte
+	kem       *mlkem.DecapsulationKey1024
+	kemEK     []byte
 }
 
 func frameHash(frame []byte) [sha256.Size]byte {
@@ -155,11 +181,52 @@ type Session struct {
 	opened   map[uint64][sha256.Size]byte
 	finished bool
 	notice   []byte
+	wire     byte
+	hybrid   bool
 }
 
-// Offer builds a type 0x01 handshake message and the dialer [Handshake].
+// Hybrid reports whether sess completed a wire-v3 hybrid handshake.
+func Hybrid(sess *Session) bool {
+	if sess == nil {
+		return false
+	}
+	sess.mu.Lock()
+	defer sess.mu.Unlock()
+	return sess.hybrid
+}
+
+// SessionWire returns the live codec version of sess, or 0 when sess is nil.
+func SessionWire(sess *Session) byte {
+	if sess == nil {
+		return 0
+	}
+	sess.mu.Lock()
+	defer sess.mu.Unlock()
+	if sess.wire == 0 {
+		return WireVersion
+	}
+	return sess.wire
+}
+
+func liveWire(v byte) bool {
+	return v == WireVersion || v == WireVersionV3
+}
+
+func sessionWire(sess *Session) byte {
+	if sess == nil || sess.wire == 0 {
+		return WireVersion
+	}
+	return sess.wire
+}
+
+// Offer builds a wire-v3 type 0x01 handshake message and the dialer [Handshake].
 // callerID and targetID are the peers' identity public keys in [PublicText] form.
 func Offer(requestID, callerKey, targetKey, callerID, targetID string, key HandshakeKey) ([]byte, *Handshake, error) {
+	return offerV3(requestID, callerKey, targetKey, callerID, targetID, key)
+}
+
+// OfferV2 builds a classical wire-v2 type 0x01 handshake message.
+func OfferV2(requestID, callerKey, targetKey, callerID, targetID string, key HandshakeKey) ([]byte, *Handshake, error) {
 	priv, eph, err := newEph()
 	if err != nil {
 		return nil, nil, err
@@ -174,13 +241,36 @@ func Offer(requestID, callerKey, targetKey, callerID, targetID string, key Hands
 		key:       key,
 		priv:      priv,
 		eph:       eph,
+		wire:      WireVersion,
 	}
 	return msg, st, nil
 }
 
 // AcceptOffer checks a type 0x01 message and returns the type 0x02 reply and the listener session.
+// Version 3 completes wire-v3. Version 2 completes classical wire-v2.
 // alreadyAdmitted refuses a second accept for the same request.
 func AcceptOffer(msg []byte, requestID, callerKey, targetKey, callerID, targetID string, key HandshakeKey, alreadyAdmitted bool) ([]byte, *Session, error) {
+	if err := checkWire(msg); err != nil {
+		return nil, nil, err
+	}
+	if msg[1] == WireVersionV3 {
+		return acceptOfferV3(msg, requestID, callerKey, targetKey, callerID, targetID, key, alreadyAdmitted)
+	}
+	return acceptOfferV2(msg, requestID, callerKey, targetKey, callerID, targetID, key, alreadyAdmitted)
+}
+
+// AcceptOfferV2 is the classical-only listener. A wire-v3 offer returns [ErrVersion].
+func AcceptOfferV2(msg []byte, requestID, callerKey, targetKey, callerID, targetID string, key HandshakeKey, alreadyAdmitted bool) ([]byte, *Session, error) {
+	if len(msg) < 2 {
+		return nil, nil, ErrRefused
+	}
+	if msg[1] != WireVersion {
+		return nil, nil, ErrVersion
+	}
+	return acceptOfferV2(msg, requestID, callerKey, targetKey, callerID, targetID, key, alreadyAdmitted)
+}
+
+func acceptOfferV2(msg []byte, requestID, callerKey, targetKey, callerID, targetID string, key HandshakeKey, alreadyAdmitted bool) ([]byte, *Session, error) {
 	eph, mac, err := splitOffer(msg)
 	if err != nil {
 		return nil, nil, err
@@ -210,10 +300,38 @@ func AcceptOffer(msg []byte, requestID, callerKey, targetKey, callerID, targetID
 }
 
 // FinishOffer checks a type 0x02 reply and returns the dialer session.
+// A wire-v3 offer accepts only a wire-v3 reply. A failed v3 reply is [ErrV3Handshake].
 func FinishOffer(reply []byte, state *Handshake) (*Session, error) {
 	if state == nil {
 		return nil, ErrRefused
 	}
+	offered := state.wire
+	if offered == 0 {
+		offered = WireVersion
+	}
+	if offered == WireVersionV3 {
+		if len(reply) < 2 {
+			return nil, fmt.Errorf("%w: truncated reply", ErrV3Handshake)
+		}
+		if !liveWire(reply[1]) {
+			return nil, ErrVersion
+		}
+		if reply[1] != WireVersionV3 {
+			return nil, fmt.Errorf("%w: dialer offered wire-v3 and received a version %d reply", ErrV3Handshake, reply[1])
+		}
+		sess, err := finishOfferV3(reply, state)
+		if err != nil {
+			if errors.Is(err, ErrVersion) || errors.Is(err, ErrV3Handshake) {
+				return nil, err
+			}
+			return nil, fmt.Errorf("%w: %v", ErrV3Handshake, err)
+		}
+		return sess, nil
+	}
+	return finishOfferV2(reply, state)
+}
+
+func finishOfferV2(reply []byte, state *Handshake) (*Session, error) {
 	mine, mac, err := splitReply(reply)
 	if err != nil {
 		return nil, err
@@ -276,6 +394,9 @@ func Open(sess *Session, frame []byte) (plaintext string, display bool, err erro
 	typ, seq, ack, ct, perr := parseChat(frame)
 	if perr != nil {
 		return "", false, perr
+	}
+	if len(frame) < 2 || frame[1] != sessionWire(sess) {
+		return "", false, ErrVersion
 	}
 	if typ != typeChat && typ != typeEnd {
 		return "", false, ErrRefused
@@ -384,7 +505,10 @@ func AcceptResume(sess *Session, msg []byte, now, deadline time.Time) ([]byte, e
 	if id != sess.request || len(msg) < 2 {
 		return nil, ErrRefused
 	}
-	sum := proofMAC(sess.resume, resumeInput(msg[0], id, next, highest))
+	if msg[1] != sessionWire(sess) {
+		return nil, ErrVersion
+	}
+	sum := proofMAC(sess.resume, resumeInput(sessionWire(sess), msg[0], id, next, highest))
 	if !hmac.Equal(sum, mac) {
 		return nil, ErrRefused
 	}
@@ -467,7 +591,7 @@ func (s *Session) sealLocked(typ byte, plaintext string, ack uint64) ([]byte, er
 	}
 	header := make([]byte, chatHeader)
 	header[0] = typ
-	header[1] = WireVersion
+	header[1] = sessionWire(s)
 	binary.BigEndian.PutUint64(header[2:10], seq)
 	binary.BigEndian.PutUint64(header[10:18], ack)
 	binary.BigEndian.PutUint32(header[18:22], uint32(len(plain)+gcm.Overhead()))
@@ -496,12 +620,6 @@ func (s *Session) applyAck(ack uint64) {
 		return
 	}
 	s.peerAck = ack
-}
-
-func (s *Session) resumeMsg(typ byte) []byte {
-	body := resumeHead(typ, s.request, s.nextSend, s.highest)
-	mac := proofMAC(s.resume, resumeInput(typ, s.request, s.nextSend, s.highest))
-	return append(body, mac...)
 }
 
 func newSession(sendDir byte, requestID, callerKey, targetKey string, shared []byte, key HandshakeKey) (*Session, error) {
@@ -537,6 +655,7 @@ func newSession(sendDir byte, requestID, callerKey, targetKey string, shared []b
 		nextRecv: 1,
 		sent:     make(map[uint64][]byte),
 		opened:   make(map[uint64][sha256.Size]byte),
+		wire:     WireVersion,
 	}, nil
 }
 
@@ -651,6 +770,9 @@ func splitOffer(msg []byte) (eph, mac []byte, err error) {
 	if err := checkWire(msg); err != nil {
 		return nil, nil, err
 	}
+	if msg[1] != WireVersion {
+		return nil, nil, ErrRefused
+	}
 	if len(msg) < 2+2+2+32+32 || msg[0] != typeOffer {
 		return nil, nil, ErrRefused
 	}
@@ -669,6 +791,9 @@ func splitOffer(msg []byte) (eph, mac []byte, err error) {
 func splitReply(msg []byte) (eph, mac []byte, err error) {
 	if err := checkWire(msg); err != nil {
 		return nil, nil, err
+	}
+	if msg[1] != WireVersion {
+		return nil, nil, ErrRefused
 	}
 	if len(msg) != 2+32+32 || msg[0] != typeReply {
 		return nil, nil, ErrRefused
@@ -694,22 +819,29 @@ func checkWire(msg []byte) error {
 	if len(msg) < 2 {
 		return ErrRefused
 	}
-	if msg[1] != WireVersion {
+	if !liveWire(msg[1]) {
 		return ErrVersion
 	}
 	return nil
 }
 
-func resumeHead(typ byte, requestID string, next, highest uint64) []byte {
-	body := append([]byte{typ, WireVersion}, u16(requestID)...)
+func (s *Session) resumeMsg(typ byte) []byte {
+	wire := sessionWire(s)
+	body := resumeHeadWire(wire, typ, s.request, s.nextSend, s.highest)
+	mac := proofMAC(s.resume, resumeInput(wire, typ, s.request, s.nextSend, s.highest))
+	return append(body, mac...)
+}
+
+func resumeHeadWire(wire, typ byte, requestID string, next, highest uint64) []byte {
+	body := append([]byte{typ, wire}, u16(requestID)...)
 	tail := make([]byte, 16)
 	binary.BigEndian.PutUint64(tail[:8], next)
 	binary.BigEndian.PutUint64(tail[8:], highest)
 	return append(body, tail...)
 }
 
-func resumeInput(typ byte, requestID string, next, highest uint64) []byte {
-	out := []byte{typ, WireVersion}
+func resumeInput(wire, typ byte, requestID string, next, highest uint64) []byte {
+	out := []byte{typ, wire}
 	out = append(out, requestID...)
 	tail := make([]byte, 16)
 	binary.BigEndian.PutUint64(tail[:8], next)

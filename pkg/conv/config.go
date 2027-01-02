@@ -126,6 +126,12 @@ type Config struct {
 	BeginChat BeginChatFunc
 	// OnAttemptEnd runs after an attempt finishes, whether or not a chat started.
 	OnAttemptEnd func()
+	// LivePQOnly refuses classical wire-v2 live sessions.
+	LivePQOnly bool
+	// KnownV3 reports whether a peer identity already completed wire-v3.
+	KnownV3 func(peerIdentity string) bool
+	// RecordV3 persists that a peer identity completed wire-v3.
+	RecordV3 func(peerIdentity string)
 }
 
 func (c Config) withDefaults() Config {

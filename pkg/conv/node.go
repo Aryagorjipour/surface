@@ -35,6 +35,7 @@ func New(cfg Config) *Node {
 	if cfg.Readable != nil {
 		n.gate.SetReadable(cfg.Readable)
 	}
+	n.gate.SetLivePolicy(LivePolicy{PQOnly: cfg.LivePQOnly, KnownV3: cfg.KnownV3, RecordV3: cfg.RecordV3, Say: cfg.Say})
 	n.gate.SetUntil(n.registry.ResumeUntil)
 	n.gate.SetBootstrapOK(func(id string) bool {
 		return n.registry.BootstrapOpen(ConvID(id))

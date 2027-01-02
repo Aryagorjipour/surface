@@ -222,8 +222,48 @@ func (n *Node) dialDirect(ctx context.Context, raw, id, caller, target string, p
 	sess, err := n.gate.DialAdmitted(ctx, c, id, caller, target, callerID, targetID, proof)
 	if err != nil {
 		_ = c.Close()
+		if errors.Is(err, session.ErrNeedV2Fallback) {
+			return n.dialDirectV2(ctx, raw, id, caller, target, callerID, targetID, proof)
+		}
+		if hardLiveError(err) {
+			n.say(err.Error())
+			return true
+		}
 		return false
 	}
+	n.noteLiveSession(sess, targetID)
+	return n.finishDirectDial(c, sess, id, target, raw)
+}
+
+func (n *Node) dialDirectV2(ctx context.Context, raw, id, caller, target, callerID, targetID string, proof session.HandshakeKey) bool {
+	if refuse := n.livePolicy().refuseClassical(targetID); refuse != nil {
+		n.say(refuse.Error())
+		return true
+	}
+	direct := n.directDialer()
+	if direct == nil {
+		return false
+	}
+	dialCtx, cancel := context.WithTimeout(ctx, n.DialTimeout())
+	c, err := direct.Dial(dialCtx, raw)
+	cancel()
+	if err != nil {
+		return false
+	}
+	sess, err := n.gate.DialAdmittedV2(ctx, c, id, caller, target, callerID, targetID, proof)
+	if err != nil {
+		_ = c.Close()
+		if hardLiveError(err) {
+			n.say(err.Error())
+			return true
+		}
+		return false
+	}
+	n.noteLiveSession(sess, targetID)
+	return n.finishDirectDial(c, sess, id, target, raw)
+}
+
+func (n *Node) finishDirectDial(c transport.Transport, sess *session.Session, id, target, raw string) bool {
 	if n.onBootstrap(id) {
 		if err := n.registry.Migrate(ConvID(id), c, sess); err != nil {
 			_ = c.Close()
@@ -288,19 +328,17 @@ func (n *Node) icePath(ctx context.Context, id, caller, target string, proof ses
 	}()
 	if dialer {
 		callerID, targetID := n.handshakeIDs(id)
-		msg, st, err := session.Offer(id, caller, target, callerID, targetID, proof)
+		sess, err := n.streamHandshake(ctx, link, id, caller, target, callerID, targetID, proof, true)
 		if err != nil {
-			return
-		}
-		if err := link.Write(ctx, msg); err != nil {
-			return
-		}
-		reply, err := link.Read(ctx)
-		if err != nil {
-			return
-		}
-		sess, err := session.FinishOffer(reply, st)
-		if err != nil {
+			if errors.Is(err, session.ErrNeedV2Fallback) {
+				_ = link.Close()
+				owned = false
+				n.icePathV2(ctx, id, caller, target, proof)
+				return
+			}
+			if hardLiveError(err) {
+				n.say(err.Error())
+			}
 			return
 		}
 		if n.beginChat(link, sess, true, "", ConvID(id), target, false, time.Time{}) {
@@ -375,19 +413,68 @@ func (n *Node) datagramCtx(ctx context.Context) (context.Context, context.Cancel
 }
 
 func (n *Node) udpDial(ctx context.Context, link transport.Transport, peer, id, caller, target string, proof session.HandshakeKey) bool {
-	callerID, targetID := n.handshakeIDs(id)
-	msg, st, err := session.Offer(id, caller, target, callerID, targetID, proof)
-	if err != nil {
+	v3ctx := ctx
+	if deadline, ok := ctx.Deadline(); ok {
+		left := time.Until(deadline)
+		if left > 2*n.cfg.PunchEvery {
+			var cancel context.CancelFunc
+			v3ctx, cancel = context.WithTimeout(ctx, left/2)
+			defer cancel()
+		}
+	}
+	ok, hard := n.udpDialWire(v3ctx, link, peer, id, caller, target, proof, true)
+	if ok {
+		return true
+	}
+	if hard {
+		return true
+	}
+	if n.chatting(id) {
+		return true
+	}
+	if ctx.Err() != nil {
 		return false
+	}
+	ok, _ = n.udpDialWire(ctx, link, peer, id, caller, target, proof, false)
+	return ok
+}
+
+func (n *Node) udpDialWire(ctx context.Context, link transport.Transport, peer, id, caller, target string, proof session.HandshakeKey, hybrid bool) (bool, bool) {
+	callerID, targetID := n.handshakeIDs(id)
+	var (
+		msg []byte
+		st  *session.Handshake
+		err error
+	)
+	if hybrid {
+		msg, st, err = session.Offer(id, caller, target, callerID, targetID, proof)
+	} else {
+		if refuse := n.livePolicy().refuseClassical(targetID); refuse != nil {
+			n.say(refuse.Error())
+			return false, true
+		}
+		msg, st, err = session.OfferV2(id, caller, target, callerID, targetID, proof)
+	}
+	if err != nil {
+		return false, false
 	}
 	tick := time.NewTicker(n.cfg.PunchEvery)
 	defer tick.Stop()
+	sawReply := false
+	sawFailedV3 := false
 	for {
 		if n.chatting(id) || ctx.Err() != nil {
-			return false
+			if hybrid && ctx.Err() != nil && sawFailedV3 {
+				n.say(session.V3HandshakeWarning)
+				return false, true
+			}
+			if hybrid && !sawReply && ctx.Err() != nil {
+				return false, false
+			}
+			return n.chatting(id), false
 		}
 		if err := link.Write(ctx, msg); err != nil {
-			return false
+			return false, false
 		}
 		readCtx, cancel := context.WithTimeout(ctx, n.cfg.PunchEvery)
 		reply, err := link.Read(readCtx)
@@ -395,20 +482,32 @@ func (n *Node) udpDial(ctx context.Context, link transport.Transport, peer, id, 
 		if err != nil {
 			select {
 			case <-ctx.Done():
-				return false
+				if hybrid && sawFailedV3 {
+					n.say(session.V3HandshakeWarning)
+					return false, true
+				}
+				return false, false
 			case <-tick.C:
 				continue
 			}
 		}
+		sawReply = true
 		sess, err := session.FinishOffer(reply, st)
 		if err != nil {
+			if hybrid {
+				if v3ShapedReply(reply) {
+					sawFailedV3 = true
+				}
+				continue
+			}
 			continue
 		}
+		n.noteLiveSession(sess, targetID)
 		if n.beginChat(link, sess, true, peer, ConvID(id), target, false, time.Time{}) {
 			n.say(ConnectedPrompt(true))
-			return true
+			return true, false
 		}
-		return false
+		return false, false
 	}
 }
 
@@ -452,6 +551,12 @@ func (n *Node) takeUDPOffer(cache *offerCache, msg []byte, id, caller, target st
 
 func (n *Node) acceptDirect(msg []byte, id, caller, target string, proof session.HandshakeKey) ([]byte, *session.Session, error) {
 	callerID, targetID := n.handshakeIDs(id)
+	if offerWire(msg) == session.WireVersion {
+		if err := n.livePolicy().refuseClassical(callerID); err != nil {
+			n.say(err.Error())
+			return nil, nil, err
+		}
+	}
 	reply, sess, err := session.AcceptOffer(msg, id, caller, target, callerID, targetID, proof, n.gate.AlreadyAdmitted(id))
 	if err != nil {
 		return nil, nil, err
@@ -459,6 +564,7 @@ func (n *Node) acceptDirect(msg []byte, id, caller, target string, proof session
 	if err := n.gate.Admit(id, sess); err != nil {
 		return nil, nil, err
 	}
+	n.noteLiveSession(sess, callerID)
 	return reply, sess, nil
 }
 
@@ -493,19 +599,17 @@ func (n *Node) relayPath(ctx context.Context, id, caller, target string, proof s
 	}()
 	if dialer {
 		callerID, targetID := n.handshakeIDs(id)
-		msg, st, err := session.Offer(id, caller, target, callerID, targetID, proof)
+		sess, err := n.streamHandshake(ctx, link, id, caller, target, callerID, targetID, proof, true)
 		if err != nil {
-			return
-		}
-		if err := link.Write(ctx, msg); err != nil {
-			return
-		}
-		reply, err := link.Read(ctx)
-		if err != nil {
-			return
-		}
-		sess, err := session.FinishOffer(reply, st)
-		if err != nil {
+			if errors.Is(err, session.ErrNeedV2Fallback) {
+				_ = link.Close()
+				owned = false
+				n.relayPathV2(ctx, id, caller, target, proof)
+				return
+			}
+			if hardLiveError(err) {
+				n.say(err.Error())
+			}
 			return
 		}
 		if n.beginChat(link, sess, true, "", ConvID(id), target, true, deadlineOf(ctx)) {

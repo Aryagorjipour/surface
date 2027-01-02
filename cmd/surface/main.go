@@ -114,6 +114,8 @@ type app struct {
 	pinRedirects     map[string]string
 	pendingPins      map[string]pendingPin
 	verifiedPins     map[string]verifiedPin
+	knownV3          map[string]struct{}
+	livePQOnly       bool
 	seenInvites      map[string]bool
 	heldInvites      map[string]savedCaller
 	warnedInvite     map[string]bool
@@ -207,6 +209,7 @@ func run(args []string, lookup func(string) (string, bool), logger *slog.Logger,
 		sessionID:       sessionID,
 		offline:         map[string]*offlineSession{},
 		allowClassic:    allowClassic,
+		livePQOnly:      cfg.livePQOnly,
 		direct:          cfg.direct,
 		directSecure:    cfg.direct.Cert != "",
 		directRoots:     roots,
@@ -1263,6 +1266,9 @@ func (a *app) initRegistry() {
 		Identity:       a.identity,
 		RelayAddr:      a.relayAddr,
 		HandshakeIDs:   a.handshakeIDs,
+		LivePQOnly:     a.livePQOnly,
+		KnownV3:        a.peerKnownV3,
+		RecordV3:       a.recordPeerV3,
 		CallerFor:      a.callerFor,
 		Readable:       a.requestReadable,
 		LookupAddr:     a.lookupAddr,

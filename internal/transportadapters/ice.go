@@ -70,6 +70,7 @@ type ICE struct {
 	aead  cipher.AEAD
 	mu    sync.Mutex
 	once  sync.Once
+	reasm *reassembler
 }
 
 // NewICE returns a Transport that reads and writes sealed length-prefixed frames on conn.
@@ -81,7 +82,7 @@ func NewICE(conn *ice.Conn, agent *ice.Agent, key session.HandshakeKey) (*ICE, e
 	if err != nil {
 		return nil, err
 	}
-	return &ICE{conn: conn, agent: agent, aead: aead}, nil
+	return &ICE{conn: conn, agent: agent, aead: aead, reasm: newReassembler(MaxCarrierMessage + iceSealOverhead + 4)}, nil
 }
 
 func iceAEAD(key session.HandshakeKey) (cipher.AEAD, error) {
@@ -119,17 +120,29 @@ func (i *ICE) Read(ctx context.Context) ([]byte, error) {
 	stop := context.AfterFunc(ctx, func() { _ = i.conn.SetReadDeadline(time.Now()) })
 	defer stop()
 	buf := make([]byte, MaxCarrierMessage+iceSealOverhead+4)
-	n, err := i.conn.Read(buf)
-	if err != nil {
-		if ctxErr := ctx.Err(); ctxErr != nil {
-			return nil, ctxErr
+	for {
+		if err := ctx.Err(); err != nil {
+			return nil, err
 		}
-		if ne, ok := err.(net.Error); ok && ne.Timeout() && ctx.Err() != nil {
-			return nil, ctx.Err()
+		n, err := i.conn.Read(buf)
+		if err != nil {
+			if ctxErr := ctx.Err(); ctxErr != nil {
+				return nil, ctxErr
+			}
+			if ne, ok := err.(net.Error); ok && ne.Timeout() && ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
+			return nil, err
 		}
-		return nil, err
+		if i.reasm == nil {
+			i.reasm = newReassembler(MaxCarrierMessage + iceSealOverhead + 4)
+		}
+		sealed, ok := i.reasm.push(buf[:n], time.Now())
+		if !ok {
+			continue
+		}
+		return i.openFrame(sealed)
 	}
-	return i.openFrame(buf[:n])
 }
 
 // Write sends one session frame.
@@ -157,14 +170,19 @@ func (i *ICE) Write(ctx context.Context, frame []byte) error {
 	}
 	stop := context.AfterFunc(ctx, func() { _ = i.conn.SetWriteDeadline(time.Now()) })
 	defer stop()
+	parts, err := datagramsForFrame(frame, sealed, MaxCarrierMessage+iceSealOverhead+4)
+	if err != nil {
+		return err
+	}
 	i.mu.Lock()
 	defer i.mu.Unlock()
-	_, err = i.conn.Write(sealed)
-	if err != nil {
-		if ctxErr := ctx.Err(); ctxErr != nil {
-			return ctxErr
+	for _, part := range parts {
+		if _, err = i.conn.Write(part); err != nil {
+			if ctxErr := ctx.Err(); ctxErr != nil {
+				return ctxErr
+			}
+			return err
 		}
-		return err
 	}
 	return nil
 }

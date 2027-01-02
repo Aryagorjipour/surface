@@ -17,6 +17,7 @@ import (
 	"github.com/Aryagorjipour/surface/internal/connector"
 	"github.com/Aryagorjipour/surface/internal/relay"
 	"github.com/Aryagorjipour/surface/pkg/connectorclient"
+	"github.com/Aryagorjipour/surface/pkg/session"
 )
 
 const iceE2ESecret = "ice-e2e-relay-secret"
@@ -35,6 +36,43 @@ func TestDirectICESessionChat(t *testing.T) {
 	if !bytes.Contains([]byte(stdout), []byte("peer: surface-round-trip")) {
 		t.Fatalf("stdout %q", stdout)
 	}
+}
+
+func TestStockTURNRelayOnlyWireV3Chat(t *testing.T) {
+	setTestTimings(t, 12*time.Second, 400*time.Millisecond, 20*time.Millisecond)
+	env := startICETURNEnv(t)
+	dialer, listener := startPathPair(t, env.base, "dev", "ice-v3-alice", "ice-v3-bob", "", "", "", "")
+	env.grantPaid(t, dialer.app.peerKey(), listener.app.peerKey())
+	dialer.app.relayOnly = true
+	listener.app.relayOnly = true
+	rewritePeer(t, listener.app, "127.0.0.1:1")
+	go func() { _ = dialer.app.handleLine("connect " + listener.app.peerKey()) }()
+	acceptPath(t, env.base, "dev", listener)
+	waitPathLine(t, dialer.buf, connectedPrompt(true), 10*time.Second)
+	waitPathLine(t, listener.buf, connectedPrompt(false), 10*time.Second)
+	assertHybridChat(t, dialer.app, listener.app)
+	if err := dialer.app.handleLine("v3-from-dialer"); err != nil {
+		t.Fatal(err)
+	}
+	waitLine(t, listener.app, "v3-from-dialer")
+	if err := listener.app.handleLine("v3-from-listener"); err != nil {
+		t.Fatal(err)
+	}
+	waitLine(t, dialer.app, "v3-from-listener")
+}
+
+func assertHybridChat(t *testing.T, dialer, listener *app) {
+	t.Helper()
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		left, leftOK := dialer.registry.Focused()
+		right, rightOK := listener.registry.Focused()
+		if leftOK && rightOK && left.Hybrid() && right.Hybrid() && left.LiveWire() == session.WireVersionV3 && right.LiveWire() == session.WireVersionV3 {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatal("relay-only chat is not wire-v3")
 }
 
 func TestTURNRelayedICESessionChat(t *testing.T) {

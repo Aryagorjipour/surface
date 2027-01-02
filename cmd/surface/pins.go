@@ -44,6 +44,7 @@ type pinDocument struct {
 	Redirects map[string]string        `json:"redirects,omitempty"`
 	Verified  map[string]verifiedPin   `json:"verified,omitempty"`
 	Pending   map[string]pendingPinDoc `json:"pending,omitempty"`
+	KnownV3   []string                 `json:"known_v3,omitempty"`
 }
 
 type pendingPinDoc struct {
@@ -127,6 +128,7 @@ func (a *app) loadPins() error {
 	redirects := map[string]string{}
 	verified := map[string]verifiedPin{}
 	pending := map[string]pendingPin{}
+	knownV3 := map[string]struct{}{}
 	if err == nil {
 		raw, readErr := os.ReadFile(path)
 		if readErr == nil {
@@ -171,6 +173,12 @@ func (a *app) loadPins() error {
 				}
 				pending[ref] = loaded
 			}
+			for _, key := range doc.KnownV3 {
+				if !session.ValidPublic(key) {
+					return errPinsFile
+				}
+				knownV3[key] = struct{}{}
+			}
 		} else if !os.IsNotExist(readErr) {
 			return readErr
 		}
@@ -184,6 +192,7 @@ func (a *app) loadPins() error {
 	a.pinRedirects = redirects
 	a.verifiedPins = verified
 	a.pendingPins = pending
+	a.knownV3 = knownV3
 	if a.labels == nil {
 		a.labels = labels
 	} else {
@@ -224,6 +233,12 @@ func (a *app) savePinsLocked() error {
 		return errPinsPersist
 	}
 	doc := pinDocument{Version: pinsVersion, Labels: map[string]string{}, Redirects: map[string]string{}, Verified: map[string]verifiedPin{}, Pending: map[string]pendingPinDoc{}}
+	for key := range a.knownV3 {
+		if session.ValidPublic(key) {
+			doc.KnownV3 = append(doc.KnownV3, key)
+		}
+	}
+	sort.Strings(doc.KnownV3)
 	for key := range a.pinnedKeys {
 		doc.Keys = append(doc.Keys, key)
 	}
@@ -630,4 +645,36 @@ func (a *app) showFingerprint(ref string) {
 		return
 	}
 	a.println("fingerprint", print)
+}
+
+func (a *app) peerKnownV3(peer string) bool {
+	if a == nil || peer == "" {
+		return false
+	}
+	if err := a.ensurePins(); err != nil {
+		return false
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	_, ok := a.knownV3[peer]
+	return ok
+}
+
+func (a *app) recordPeerV3(peer string) {
+	if a == nil || !session.ValidPublic(peer) {
+		return
+	}
+	if err := a.ensurePins(); err != nil {
+		return
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.knownV3 == nil {
+		a.knownV3 = map[string]struct{}{}
+	}
+	if _, exists := a.knownV3[peer]; exists {
+		return
+	}
+	a.knownV3[peer] = struct{}{}
+	_ = a.savePinsLocked()
 }
