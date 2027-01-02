@@ -1241,6 +1241,8 @@ func (a *app) onIncoming(c transport.Transport) {
 	}
 	// Take waits only on the peer's handshake or resume frames. Accept already
 	// happened on the connector request, so this budget never covers a local prompt.
+	// hsCtx is used only for those handshake reads and writes. The session,
+	// ready, beginChat, Migrate, and resume all run on the conversation context.
 	hsCtx, cancel := context.WithTimeout(ctx, handshakeBudget())
 	defer cancel()
 	sess, err := a.gate.Take(hsCtx, c, time.Now(), time.Time{}, ready)

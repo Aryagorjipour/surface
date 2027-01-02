@@ -66,3 +66,40 @@ func TestWSLiveChatIdleSurvivesKeepalive(t *testing.T) {
 		t.Fatalf("idle chat stdout %q", stdout)
 	}
 }
+
+func TestWSDirectListenerChatSurvivesHandshakeBudget(t *testing.T) {
+	shortenWSHandshakeBudget(t, 150*time.Millisecond)
+	restore := transportadapters.SetTestWSTimings(40*time.Millisecond, 40*time.Millisecond, 0)
+	t.Cleanup(restore)
+
+	base, _ := startPathConnector(t)
+	const token = "dev"
+	dialer, listener := startPathPair(t, base, token, "ws-direct-alice", "ws-direct-bob", "", "", "", "")
+	go func() { _ = dialer.app.handleLine("connect " + listener.app.peerKey()) }()
+	acceptPath(t, base, token, listener)
+	waitPathLine(t, dialer.buf, connectedPrompt(true), 2*time.Second)
+	waitPathLine(t, listener.buf, connectedPrompt(false), 2*time.Second)
+	assertPathConnected(t, dialer.buf, listener.buf)
+	if dialer.app.registry.Bootstrap(ConvID(acceptID(t, listener))) {
+		t.Fatal("direct chat used a bootstrap carrier")
+	}
+
+	time.Sleep(200 * time.Millisecond)
+
+	if err := dialer.app.handleLine("from-dialer"); err != nil {
+		t.Fatal(err)
+	}
+	waitLine(t, listener.app, "from-dialer")
+	if err := listener.app.handleLine("from-listener"); err != nil {
+		t.Fatal(err)
+	}
+	waitLine(t, dialer.app, "from-listener")
+}
+
+func acceptID(t *testing.T, listener *pathApp) string {
+	t.Helper()
+	if listener.lastID == "" {
+		t.Fatal("missing request id")
+	}
+	return listener.lastID
+}

@@ -149,6 +149,25 @@ func TestWSIdleReaderSurvivesKeepalive(t *testing.T) {
 	}
 }
 
+func TestWSUnreadPeerSurvivesKeepalive(t *testing.T) {
+	shortenWSTimings(t, 40*time.Millisecond, 40*time.Millisecond, 0)
+	server, client := wsAdapterPair(t)
+	defer func() { _ = server.Close() }()
+	defer func() { _ = client.Close() }()
+
+	time.Sleep(3 * pingInterval())
+
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	if err := server.Write(ctx, []byte("handoff-idle")); err != nil {
+		t.Fatalf("unread websocket closed: %v", err)
+	}
+	got, err := client.Read(ctx)
+	if err != nil || string(got) != "handoff-idle" {
+		t.Fatalf("unread read %q %v", got, err)
+	}
+}
+
 func TestWSCloseStopsKeepaliveGoroutine(t *testing.T) {
 	shortenWSTimings(t, 30*time.Millisecond, 20*time.Millisecond, 0)
 	before := runtime.NumGoroutine()
