@@ -23,7 +23,7 @@ const (
 	sessionTTL       = 5 * time.Minute
 	sessionGrace     = 30 * time.Second
 	maxChallenges    = 4096
-	maxRotatedTokens = 4096
+	maxRotatedTokens = 16384
 	sessionMACLabel  = "surface-session-v1"
 	sessionTokenSep  = "."
 	// SessionHeader carries the short-lived per-identity session token.
@@ -384,15 +384,28 @@ func (h *Handlers) acceptSession(w http.ResponseWriter, token string) (string, s
 	if !now.Before(exp.Add(-sessionTTL / 2)) {
 		nextExp := now.Add(sessionTTL)
 		next := issueSessionTokenMailbox(h.sessionSecret, pub, mailbox, nextExp)
-		h.rotated.remember(id, rotatedRec{
+		if h.rotated.remember(id, rotatedRec{
 			graceUntil: now.Add(sessionGrace),
 			expires:    exp,
 			next:       next,
 			nextExp:    nextExp,
-		}, now)
-		h.writeRotated(w, next, nextExp)
+		}, now) {
+			h.writeRotated(w, next, nextExp)
+		} else {
+			h.logRotationPaused(now)
+		}
 	}
 	return pub, mailbox, true
+}
+
+func (h *Handlers) logRotationPaused(now time.Time) {
+	if h == nil || h.logger == nil || h.rotated == nil {
+		return
+	}
+	if !h.rotated.shouldLogPause(now) {
+		return
+	}
+	h.logger.Info("session rotation paused", "reason", "rotated token book full")
 }
 
 func (h *Handlers) writeRotated(w http.ResponseWriter, token string, exp time.Time) {
@@ -416,9 +429,10 @@ type rotatedRec struct {
 }
 
 type rotatedBook struct {
-	mu        sync.Mutex
-	byID      map[string]rotatedRec
-	lastSweep time.Time
+	mu           sync.Mutex
+	byID         map[string]rotatedRec
+	lastSweep    time.Time
+	lastPauseLog time.Time
 }
 
 func newRotatedBook() *rotatedBook {
@@ -436,17 +450,31 @@ func (b *rotatedBook) lookup(id string, now time.Time) (rotatedRec, bool) {
 	return rec, ok
 }
 
-func (b *rotatedBook) remember(id string, rec rotatedRec, now time.Time) {
+func (b *rotatedBook) remember(id string, rec rotatedRec, now time.Time) bool {
 	if b == nil || id == "" {
-		return
+		return false
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.sweepLocked(now)
 	if _, exists := b.byID[id]; !exists && len(b.byID) >= maxRotatedTokens {
-		b.evictOldestLocked()
+		return false
 	}
 	b.byID[id] = rec
+	return true
+}
+
+func (b *rotatedBook) shouldLogPause(now time.Time) bool {
+	if b == nil {
+		return false
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if !b.lastPauseLog.IsZero() && !now.Before(b.lastPauseLog) && now.Sub(b.lastPauseLog) < time.Second {
+		return false
+	}
+	b.lastPauseLog = now
+	return true
 }
 
 func (b *rotatedBook) sweepLocked(now time.Time) {
@@ -458,22 +486,6 @@ func (b *rotatedBook) sweepLocked(now time.Time) {
 		if !now.Before(rec.expires) {
 			delete(b.byID, id)
 		}
-	}
-}
-
-func (b *rotatedBook) evictOldestLocked() {
-	var oldestID string
-	var oldest time.Time
-	found := false
-	for id, rec := range b.byID {
-		if !found || rec.graceUntil.Before(oldest) || (rec.graceUntil.Equal(oldest) && id < oldestID) {
-			oldest = rec.graceUntil
-			oldestID = id
-			found = true
-		}
-	}
-	if found {
-		delete(b.byID, oldestID)
 	}
 }
 

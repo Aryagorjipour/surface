@@ -9,6 +9,7 @@
 - A local connector SQLite file, and any `-wal`, `-shm`, or `-journal` sidecar it creates, is mode 0600. An existing file is tightened to 0600 on start.
 - Line-mode chat strips terminal escapes and other control characters from inbound peer lines and other peer-supplied strings before printing.
 - `--trace-endpoint` and `OTEL_EXPORTER_OTLP_ENDPOINT` must be an `http://` or `https://` URL with a host. A bare `host:port` is refused at startup.
+- Rotated session token ids stay until the original expiry. The connector never evicts a live rotation record. When the rotation book is full, a token past half-life keeps working without a new token header until it expires, and the client re-authenticates on HTTP 401. The book holds at most 16384 records.
 
 ## [0.7.1] - 2027-01-02
 

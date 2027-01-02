@@ -1,6 +1,7 @@
 package connector
 
 import (
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -96,6 +97,86 @@ func TestSessionRotationKeepsMailboxBinding(t *testing.T) {
 	pub, mailbox, ok := parseSession(h.sessionSecret, next, now)
 	if !ok || pub != testPeerKey("alice") || mailbox != "" {
 		t.Fatalf("rotated parse pub=%s mailbox=%s ok=%v", pub, mailbox, ok)
+	}
+}
+
+func TestRotatedOutTokensStayRefusedWhenBookFull(t *testing.T) {
+	store := testStore(t)
+	h := newTestHandlers(store, nil, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	cfg := DefaultConfig()
+	cfg.SourceAllowance = 1_000_000
+	cfg.KeyAllowance = 1_000_000
+	h.SetLimits(NewLimits(cfg))
+	now := time.Unix(1_700_000_000, 0)
+	h.SetNow(func() time.Time { return now })
+	mux := http.NewServeMux()
+	registerTestHandlers(h, mux)
+
+	const extra = 30
+	n := maxRotatedTokens + extra
+	keys := make([]string, n)
+	tokens := make([]string, n)
+	issued := now
+	for i := 0; i < n; i++ {
+		keys[i] = testPeerKey(fmt.Sprintf("rotate-full-%d", i))
+		tokens[i] = mintTestSession(mux, keys[i])
+	}
+
+	now = issued.Add(sessionTTL/2 + time.Second)
+	for i := 0; i < n; i++ {
+		rec := callMuxSession(mux, http.MethodGet, "/pending?key="+keys[i], "", "", testBearer, tokens[i])
+		if rec.Code != http.StatusOK {
+			t.Fatalf("rotate %d: %d %s", i, rec.Code, rec.Body.String())
+		}
+		next := rec.Header().Get(SessionRotateHeader)
+		if i < maxRotatedTokens {
+			if next == "" || next == tokens[i] {
+				t.Fatalf("rotate %d missing new token %q", i, next)
+			}
+			continue
+		}
+		if next != "" {
+			t.Fatalf("full book rotated token %d: %q", i, next)
+		}
+	}
+
+	now = now.Add(sessionGrace + time.Second)
+	for i := 0; i < maxRotatedTokens; i++ {
+		rec := callMuxSession(mux, http.MethodGet, "/pending?key="+keys[i], "", "", testBearer, tokens[i])
+		if rec.Code != http.StatusUnauthorized {
+			t.Fatalf("rotated-out token %d after grace: %d %s", i, rec.Code, rec.Body.String())
+		}
+	}
+	for i := maxRotatedTokens; i < n; i++ {
+		rec := callMuxSession(mux, http.MethodGet, "/pending?key="+keys[i], "", "", testBearer, tokens[i])
+		if rec.Code != http.StatusOK {
+			t.Fatalf("unrotated token %d while book full: %d %s", i, rec.Code, rec.Body.String())
+		}
+		if rec.Header().Get(SessionRotateHeader) != "" {
+			t.Fatalf("full book rotated unrotated token %d", i)
+		}
+	}
+
+	now = issued.Add(sessionTTL - time.Second)
+	for i := 0; i < maxRotatedTokens; i++ {
+		rec := callMuxSession(mux, http.MethodGet, "/pending?key="+keys[i], "", "", testBearer, tokens[i])
+		if rec.Code != http.StatusUnauthorized {
+			t.Fatalf("rotated-out token %d before original expiry: %d %s", i, rec.Code, rec.Body.String())
+		}
+	}
+	for i := maxRotatedTokens; i < n; i++ {
+		rec := callMuxSession(mux, http.MethodGet, "/pending?key="+keys[i], "", "", testBearer, tokens[i])
+		if rec.Code != http.StatusOK {
+			t.Fatalf("unrotated token %d before expiry: %d %s", i, rec.Code, rec.Body.String())
+		}
+	}
+
+	now = issued.Add(sessionTTL)
+	for i := 0; i < n; i++ {
+		rec := callMuxSession(mux, http.MethodGet, "/pending?key="+keys[i], "", "", testBearer, tokens[i])
+		if rec.Code != http.StatusUnauthorized {
+			t.Fatalf("token %d at original expiry: %d %s", i, rec.Code, rec.Body.String())
+		}
 	}
 }
 
