@@ -5,6 +5,8 @@ import (
 	"encoding/binary"
 	"errors"
 	"time"
+
+	"github.com/Aryagorjipour/surface/pkg/session"
 )
 
 const (
@@ -23,6 +25,20 @@ const (
 	fragMaxCount    = 2
 	fragTimeout     = 2 * time.Second
 )
+
+func fragmentWireV3(frame []byte) bool {
+	return len(frame) >= 2 && frame[1] == session.WireVersionV3 && len(frame) > fragMaxDatagram
+}
+
+func datagramsForFrame(plain, payload []byte, maxTotal int) ([][]byte, error) {
+	if !fragmentWireV3(plain) {
+		if len(payload) < 1 || len(payload) > maxTotal {
+			return nil, errFragment
+		}
+		return [][]byte{payload}, nil
+	}
+	return splitDatagrams(payload, maxTotal)
+}
 
 func isFragment(datagram []byte) bool {
 	return len(datagram) >= fragHeaderSize && datagram[0] == fragMagic0 && datagram[1] == fragMagic1
@@ -84,6 +100,7 @@ func newReassembler(maxTotal int) *reassembler {
 // push accepts one datagram. A non-fragment datagram is returned as-is when no
 // reassembly is in flight. Fragments are held until both parts arrive.
 // Duplicates, overlaps, mismatched counts, and expired partials are dropped.
+// A fragment with a new id replaces the in-flight partial.
 func (r *reassembler) push(datagram []byte, now time.Time) ([]byte, bool) {
 	if r == nil {
 		return nil, false
@@ -95,7 +112,7 @@ func (r *reassembler) push(datagram []byte, now time.Time) ([]byte, bool) {
 		if len(datagram) < 1 || len(datagram) > r.maxTotal {
 			return nil, false
 		}
-		return datagram, true
+		return append([]byte(nil), datagram...), true
 	}
 	if len(datagram) > fragMaxDatagram {
 		return nil, false
@@ -107,10 +124,10 @@ func (r *reassembler) push(datagram []byte, now time.Time) ([]byte, bool) {
 	if count != fragMaxCount || index >= count || len(payload) < 1 || len(payload) > fragMaxPayload {
 		return nil, false
 	}
-	if r.cur == nil {
+	if r.cur == nil || r.cur.id != id {
 		r.cur = &fragmentBuf{id: id, count: count, started: now}
 	}
-	if r.cur.id != id || r.cur.count != count {
+	if r.cur.count != count {
 		return nil, false
 	}
 	if r.cur.got[index] {

@@ -31,9 +31,10 @@ wire-v3 offer is 1,749 B. The worst-case sealed offer is 1,862 B.
 
 ## Datagram fragments
 
-Datagram carriers split any sealed ICE frame or UDP session frame larger than
-1,200 B into two fragments. Each fragment is at most 1,200 B, including an
-8-byte header. Frames that already fit in 1,200 B stay byte-identical.
+Datagram carriers split a `wire-v3` sealed ICE frame or UDP session frame larger
+than 1,200 B into two fragments. Each fragment is at most 1,200 B, including an
+8-byte header. `wire-v2` frames of any size, and any frame that already fits in
+1,200 B, stay byte-identical.
 
 | Datagram | Bytes |
 | --- | ---: |

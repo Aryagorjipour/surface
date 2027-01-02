@@ -85,7 +85,7 @@ func (u *UDP) Write(ctx context.Context, frame []byte) error {
 	if len(frame) < 1 || len(frame) > MaxCarrierMessage || u.peer == nil {
 		return fmt.Errorf("refused")
 	}
-	parts, err := splitDatagrams(frame, MaxCarrierMessage)
+	parts, err := datagramsForFrame(frame, frame, MaxCarrierMessage)
 	if err != nil {
 		return err
 	}

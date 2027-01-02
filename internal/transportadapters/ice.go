@@ -170,7 +170,7 @@ func (i *ICE) Write(ctx context.Context, frame []byte) error {
 	}
 	stop := context.AfterFunc(ctx, func() { _ = i.conn.SetWriteDeadline(time.Now()) })
 	defer stop()
-	parts, err := splitDatagrams(sealed, MaxCarrierMessage+iceSealOverhead+4)
+	parts, err := datagramsForFrame(frame, sealed, MaxCarrierMessage+iceSealOverhead+4)
 	if err != nil {
 		return err
 	}
