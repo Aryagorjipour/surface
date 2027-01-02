@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Security
+
+- The TURN relay refuses `CreatePermission` and `ChannelBind` to loopback, unspecified, link-local, RFC1918, IPv6 unique-local, CGNAT `100.64.0.0/10`, multicast, broadcast, and IPv4-mapped forms of those addresses. `--allow-private-peers` or `SURFACE_RELAY_ALLOW_PRIVATE_PEERS` opts in for lab or LAN deployments.
+
 ## [0.7.0] - 2027-01-02
 
 **The Hybrid Wire**

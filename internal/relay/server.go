@@ -37,9 +37,14 @@ type Config struct {
 	// enters or leaves the relay listen socket. The copy is for tests.
 	// The accountant still records byte counts only.
 	PacketTap func([]byte)
+	// AllowPrivatePeers permits CreatePermission and ChannelBind to
+	// loopback, private, link-local, and CGNAT peer addresses. The
+	// default refuses those peers.
+	AllowPrivatePeers bool
 }
 
-// Server is a pion/turn relay with entitlement gating and byte accounting.
+// Server is a pion/turn relay with entitlement gating, peer permission
+// filtering, and byte accounting.
 type Server struct {
 	cfg      Config
 	turn     *turn.Server
@@ -104,6 +109,7 @@ func Listen(cfg Config) (*Server, error) {
 	packetCfgs := []turn.PacketConnConfig{{
 		PacketConn:            udp,
 		RelayAddressGenerator: gen,
+		PermissionHandler:     s.permissionHandler,
 	}}
 
 	var listenerCfgs []turn.ListenerConfig
@@ -117,6 +123,7 @@ func Listen(cfg Config) (*Server, error) {
 		listenerCfgs = []turn.ListenerConfig{{
 			Listener:              tcp,
 			RelayAddressGenerator: gen,
+			PermissionHandler:     s.permissionHandler,
 		}}
 	}
 
@@ -230,6 +237,13 @@ func (s *Server) authHandler(ra *turn.RequestAttributes) (string, []byte, bool) 
 		return "", nil, false
 	}
 	return pub, authKey(ra.Username, ra.Realm, s.cfg.SharedSecret), true
+}
+
+func (s *Server) permissionHandler(_ net.Addr, peerIP net.IP) bool {
+	if s == nil || s.closed.Load() {
+		return false
+	}
+	return peerAllowed(peerIP, s.cfg.AllowPrivatePeers)
 }
 
 func (s *Server) quotaHandler(username, _ string, _ net.Addr) bool {

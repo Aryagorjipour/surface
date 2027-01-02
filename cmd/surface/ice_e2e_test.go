@@ -276,14 +276,15 @@ func startICETURNEnv(t *testing.T) *iceTURNEnv {
 	acct := relay.NewByteAccountant()
 	env := &iceTURNEnv{acct: acct, ents: ents}
 	srv, err := relay.Listen(relay.Config{
-		ListenAddr:   "127.0.0.1:0",
-		PublicIP:     net.ParseIP("127.0.0.1"),
-		Realm:        "surface",
-		SharedSecret: iceE2ESecret,
-		Entitlements: ents,
-		Policy:       relay.PolicyPaidOnly,
-		Accountant:   acct,
-		Logger:       slog.New(slog.DiscardHandler),
+		ListenAddr:        "127.0.0.1:0",
+		PublicIP:          net.ParseIP("127.0.0.1"),
+		Realm:             "surface",
+		SharedSecret:      iceE2ESecret,
+		Entitlements:      ents,
+		Policy:            relay.PolicyPaidOnly,
+		Accountant:        acct,
+		AllowPrivatePeers: true,
+		Logger:            slog.New(slog.DiscardHandler),
 		PacketTap: func(p []byte) {
 			env.mu.Lock()
 			env.packets = append(env.packets, append([]byte(nil), p...))

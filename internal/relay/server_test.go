@@ -179,7 +179,7 @@ func TestRelayRoundTripByteAccounting(t *testing.T) {
 	pub := testPub(t)
 	grantPaid(t, store, pub, 0)
 	acct := NewByteAccountant()
-	srv := startTestRelay(t, Config{Entitlements: store, Policy: PolicyPaidOnly, Accountant: acct})
+	srv := startTestRelay(t, Config{Entitlements: store, Policy: PolicyPaidOnly, Accountant: acct, AllowPrivatePeers: true})
 	creds, err := IssueCredentials(srv.cfg.SharedSecret, pub, time.Minute, time.Now())
 	if err != nil {
 		t.Fatal(err)
@@ -259,10 +259,11 @@ func TestQuotaStopsRelayAndLogsWithoutPayload(t *testing.T) {
 	var logMu sync.Mutex
 	logger := slog.New(slog.NewTextHandler(&lockedWriter{mu: &logMu, buf: &logBuf}, nil))
 	srv := startTestRelay(t, Config{
-		Entitlements: store,
-		Policy:       PolicyPaidOnly,
-		Accountant:   acct,
-		Logger:       logger,
+		Entitlements:      store,
+		Policy:            PolicyPaidOnly,
+		Accountant:        acct,
+		Logger:            logger,
+		AllowPrivatePeers: true,
 	})
 	creds, err := IssueCredentials(srv.cfg.SharedSecret, pub, time.Minute, time.Now())
 	if err != nil {
@@ -374,10 +375,11 @@ func TestTCPRelayRoundTripByteAccounting(t *testing.T) {
 	grantPaid(t, store, pub, 0)
 	acct := NewByteAccountant()
 	srv := startTestRelay(t, Config{
-		ListenTCP:    "127.0.0.1:0",
-		Entitlements: store,
-		Policy:       PolicyPaidOnly,
-		Accountant:   acct,
+		ListenTCP:         "127.0.0.1:0",
+		Entitlements:      store,
+		Policy:            PolicyPaidOnly,
+		Accountant:        acct,
+		AllowPrivatePeers: true,
 	})
 	creds, err := IssueCredentials(srv.cfg.SharedSecret, pub, time.Minute, time.Now())
 	if err != nil {
@@ -476,10 +478,11 @@ func TestTCPRelayQuotaStopsForwarding(t *testing.T) {
 	grantPaid(t, store, pub, 150)
 	acct := NewByteAccountant()
 	srv := startTestRelay(t, Config{
-		ListenTCP:    "127.0.0.1:0",
-		Entitlements: store,
-		Policy:       PolicyPaidOnly,
-		Accountant:   acct,
+		ListenTCP:         "127.0.0.1:0",
+		Entitlements:      store,
+		Policy:            PolicyPaidOnly,
+		Accountant:        acct,
+		AllowPrivatePeers: true,
 	})
 	creds, err := IssueCredentials(srv.cfg.SharedSecret, pub, time.Minute, time.Now())
 	if err != nil {
@@ -575,6 +578,79 @@ func TestCloseIsIdempotent(t *testing.T) {
 	}
 	if err := srv.Close(); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestCreatePermissionRefusesLoopbackPeer(t *testing.T) {
+	store := NewMemoryEntitlementStore()
+	pub := testPub(t)
+	grantPaid(t, store, pub, 0)
+	srv := startTestRelay(t, Config{Entitlements: store, Policy: PolicyPaidOnly})
+	creds, err := IssueCredentials(srv.cfg.SharedSecret, pub, time.Minute, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	client, _, _ := turnClient(t, srv, creds.Username, creds.Password)
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	relayConn, err := client.AllocateWithContext(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = relayConn.Close() }()
+
+	peer, err := net.ListenPacket("udp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = peer.Close() }()
+
+	if err := client.CreatePermission(peer.LocalAddr()); err == nil {
+		t.Fatal("CreatePermission to 127.0.0.1 succeeded")
+	}
+
+	payload := []byte("loopback-peer")
+	_, _ = relayConn.WriteTo(payload, peer.LocalAddr())
+	_ = peer.SetReadDeadline(time.Now().Add(300 * time.Millisecond))
+	buf := make([]byte, 1500)
+	n, _, err := peer.ReadFrom(buf)
+	if err == nil {
+		t.Fatalf("loopback listener received %d bytes", n)
+	}
+
+	publicPeer := &net.UDPAddr{IP: net.ParseIP("203.0.113.10"), Port: 3478}
+	if err := client.CreatePermission(publicPeer); err != nil {
+		t.Fatalf("public-looking peer refused: %v", err)
+	}
+}
+
+func TestCreatePermissionAllowsLoopbackWhenOptedIn(t *testing.T) {
+	store := NewMemoryEntitlementStore()
+	pub := testPub(t)
+	grantPaid(t, store, pub, 0)
+	srv := startTestRelay(t, Config{Entitlements: store, Policy: PolicyPaidOnly, AllowPrivatePeers: true})
+	creds, err := IssueCredentials(srv.cfg.SharedSecret, pub, time.Minute, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	client, _, _ := turnClient(t, srv, creds.Username, creds.Password)
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	relayConn, err := client.AllocateWithContext(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = relayConn.Close() }()
+
+	peer, err := net.ListenPacket("udp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = peer.Close() }()
+	if err := client.CreatePermission(peer.LocalAddr()); err != nil {
+		t.Fatalf("opt-in loopback permission: %v", err)
 	}
 }
 
