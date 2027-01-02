@@ -5,6 +5,7 @@
 ### Security
 
 - The TURN relay refuses `CreatePermission` and `ChannelBind` to loopback, unspecified, `0.0.0.0/8`, link-local, RFC1918, IPv6 unique-local, site-local `fec0::/10`, CGNAT `100.64.0.0/10`, multicast, reserved `240.0.0.0/4`, IETF `192.0.0.0/24`, benchmarking `198.18.0.0/15`, the relay's own public and listen addresses, and IPv4 embedded in mapped, NAT64, 6to4, or IPv4-compatible forms of those ranges. `--allow-private-peers` or `SURFACE_RELAY_ALLOW_PRIVATE_PEERS` lifts only the loopback, private, link-local, CGNAT, and self refusals.
+- Offline mailbox collect binds a held sender by the mailbox public key fingerprint. A peer held under an identity key or another local label can open mail sealed with the sender's local name. A drop that fails to open stays on the shelf until it expires, and `surface` prints `collect refused` with the error class. The version-2 blob format is unchanged, so v0.6.x and v0.7.0 senders stay compatible.
 
 ## [0.7.0] - 2027-01-02
 

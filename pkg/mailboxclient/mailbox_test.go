@@ -90,8 +90,12 @@ func TestSealRoundTrip(t *testing.T) {
 	if _, err := unseal(bob, Held{name: from, key: alice.Public()}, id, flipped); !errors.Is(err, ErrUnauth) {
 		t.Fatalf("flipped: %v", err)
 	}
-	if _, err := unseal(bob, Held{name: mustPeer(t, "ally"), key: alice.Public()}, id, ct); !errors.Is(err, ErrUnauth) {
-		t.Fatalf("name: %v", err)
+	openedAlias, err := unseal(bob, Held{name: mustPeer(t, "ally"), key: alice.Public()}, id, ct)
+	if err != nil {
+		t.Fatalf("hold name: %v", err)
+	}
+	if openedAlias.From.String() != "ally" || openedAlias.Text != "meet at the dock" {
+		t.Fatalf("hold name %+v", openedAlias)
 	}
 	if ct.raw[0] != versionByte {
 		t.Fatalf("version %d", ct.raw[0])
@@ -596,4 +600,193 @@ func outboxCount(t *testing.T, dir string) int {
 		}
 	}
 	return n
+}
+
+type memDrop struct {
+	slot Slot
+	body Ciphertext
+}
+
+type memRemote struct {
+	mu   sync.Mutex
+	rows map[string]memDrop
+}
+
+func newMemRemote() *memRemote {
+	return &memRemote{rows: map[string]memDrop{}}
+}
+
+func (m *memRemote) Put(_ context.Context, id DropID, payload []byte) error {
+	slot, body, err := DecodeStage(payload)
+	if err != nil {
+		return err
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.rows[id.String()] = memDrop{slot: slot, body: body}
+	return nil
+}
+
+func (m *memRemote) Pull(_ context.Context, slot Slot) ([]Stored, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	var out []Stored
+	for idText, row := range m.rows {
+		if row.slot != slot {
+			continue
+		}
+		id, err := ParseDropID(idText)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, Stored{ID: id, Body: row.body})
+	}
+	return out, nil
+}
+
+func (m *memRemote) Delete(_ context.Context, id DropID) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	delete(m.rows, id.String())
+	return nil
+}
+
+func (m *memRemote) count() int {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return len(m.rows)
+}
+
+func (m *memRemote) tamper(id DropID) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	row := m.rows[id.String()]
+	raw := row.body.Bytes()
+	raw[len(raw)-1] ^= 0xff
+	row.body = RawCiphertext(raw)
+	m.rows[id.String()] = row
+}
+
+func openCollectBox(t *testing.T, me string, remote Remote) *Box {
+	t.Helper()
+	box, err := Open(Config{
+		Dir: t.TempDir(), Me: me, TTL: time.Hour,
+		Busy:   func(string) bool { return false },
+		Remote: remote,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return box
+}
+
+func TestUnsealHoldNameNeedNotMatchSenderName(t *testing.T) {
+	alice, err := newIdentity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	bob, err := newIdentity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	from := mustPeer(t, "alice")
+	id := mustID(t)
+	ct, err := seal(alice, from, Held{name: mustPeer(t, "bob"), key: bob.Public()}, id, mustLine(t, "meet at the dock"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	opened, err := unseal(bob, Held{name: mustPeer(t, "peer-identity-key"), key: alice.Public()}, id, ct)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if opened.From.String() != "peer-identity-key" || opened.Text != "meet at the dock" {
+		t.Fatalf("%+v", opened)
+	}
+}
+
+func TestCollectHoldByIdentityNameDelivers(t *testing.T) {
+	remote := newMemRemote()
+	alice := openCollectBox(t, "alice", remote)
+	bob := openCollectBox(t, "bob", remote)
+	aliceHold := "alice-identity-pubkey"
+	bobHold := "bob-identity-pubkey"
+	if err := alice.Hold(bobHold, bob.Public().String()); err != nil {
+		t.Fatal(err)
+	}
+	if err := bob.Hold(aliceHold, alice.Public().String()); err != nil {
+		t.Fatal(err)
+	}
+	id, err := alice.Leave(context.Background(), bobHold, "meet at the dock")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []Delivered
+	if err := bob.Collect(context.Background(), func(d Delivered) error {
+		got = append(got, d)
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 || got[0].From.String() != aliceHold || got[0].Text != "meet at the dock" || got[0].ID != id {
+		t.Fatalf("collect %+v", got)
+	}
+	if remote.count() != 0 {
+		t.Fatalf("opened drop still on shelf %d", remote.count())
+	}
+}
+
+func TestCollectLocalNameStillWorks(t *testing.T) {
+	remote := newMemRemote()
+	alice := openCollectBox(t, "alice", remote)
+	bob := openCollectBox(t, "bob", remote)
+	if err := alice.Hold("bob", bob.Public().String()); err != nil {
+		t.Fatal(err)
+	}
+	if err := bob.Hold("alice", alice.Public().String()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := alice.Leave(context.Background(), "bob", "meet at the dock"); err != nil {
+		t.Fatal(err)
+	}
+	var got []Delivered
+	if err := bob.Collect(context.Background(), func(d Delivered) error {
+		got = append(got, d)
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 || got[0].From.String() != "alice" || got[0].Text != "meet at the dock" {
+		t.Fatalf("collect %+v", got)
+	}
+}
+
+func TestCollectUnopenableDropStays(t *testing.T) {
+	remote := newMemRemote()
+	alice := openCollectBox(t, "alice", remote)
+	bob := openCollectBox(t, "bob", remote)
+	if err := alice.Hold("bob", bob.Public().String()); err != nil {
+		t.Fatal(err)
+	}
+	if err := bob.Hold("alice", alice.Public().String()); err != nil {
+		t.Fatal(err)
+	}
+	id, err := alice.Leave(context.Background(), "bob", "meet at the dock")
+	if err != nil {
+		t.Fatal(err)
+	}
+	remote.tamper(id)
+	var shown int
+	err = bob.Collect(context.Background(), func(Delivered) error {
+		shown++
+		return nil
+	})
+	if !errors.Is(err, ErrUnauth) {
+		t.Fatalf("unopenable collect: %v", err)
+	}
+	if shown != 0 {
+		t.Fatalf("unopenable shown %d", shown)
+	}
+	if remote.count() != 1 {
+		t.Fatalf("unopenable drop deleted, shelf %d", remote.count())
+	}
 }

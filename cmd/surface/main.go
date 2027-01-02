@@ -789,11 +789,12 @@ func (a *app) collect() {
 		a.say("left:", d.From, d.Text)
 		return nil
 	})
-	if err == nil {
-		a.openOfflineEnvelopes(envelopes)
-	}
-	if err != nil && a.logger != nil {
-		a.logger.Warn("mailbox", "op", "collect", "class", mailboxclient.Class(err))
+	a.openOfflineEnvelopes(envelopes)
+	if err != nil {
+		a.println("collect refused", mailboxclient.Class(err))
+		if a.logger != nil {
+			a.logger.Warn("mailbox", "op", "collect", "class", mailboxclient.Class(err))
+		}
 	}
 }
 
