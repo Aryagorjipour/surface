@@ -69,6 +69,9 @@ func Open(ctx context.Context, url, token string, encKey []byte) (*Store, error)
 		if err := os.MkdirAll(filepath.Dir(filePath), 0o700); err != nil {
 			return nil, fmt.Errorf("create data dir: %w", err)
 		}
+		if err := ensureSQLiteFile(filePath); err != nil {
+			return nil, fmt.Errorf("create sqlite file: %w", err)
+		}
 	} else if token != "" {
 		dsn = fmt.Sprintf("%s?authToken=%s", url, token)
 	}
@@ -121,6 +124,14 @@ func sqliteFilePath(url string) string {
 		path = path[:i]
 	}
 	return path
+}
+
+func ensureSQLiteFile(path string) error {
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		return err
+	}
+	return f.Close()
 }
 
 func restrictSQLiteFiles(path string) error {
