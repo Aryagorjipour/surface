@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+## [0.7.1] - 2027-01-02
+
+**The Hybrid Wire, Patched**
+
+This patch fixes the findings of an internal round-1 security and performance review of v0.7.0. There is still no external audit.
+
 ### Security
 
 - `GET /pending` authenticates the session before it reads the `key` query. An unauthenticated request receives the same 401 whether or not `key` is present.
@@ -258,7 +264,8 @@ First public release.
 - After both peers accept, they talk directly.
 - A local run of the connector is published under `deployments/`, with a cache and a secret store beside it. The chat program itself is not part of that local stack.
 
-[Unreleased]: https://github.com/Aryagorjipour/surface/compare/v0.7.0...HEAD
+[Unreleased]: https://github.com/Aryagorjipour/surface/compare/v0.7.1...HEAD
+[0.7.1]: https://github.com/Aryagorjipour/surface/compare/v0.7.0...v0.7.1
 [0.7.0]: https://github.com/Aryagorjipour/surface/compare/v0.6.0...v0.7.0
 [0.6.0]: https://github.com/Aryagorjipour/surface/compare/v0.5.1...v0.6.0
 [0.5.1]: https://github.com/Aryagorjipour/surface/compare/v0.5.0...v0.5.1
