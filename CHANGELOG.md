@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+## [0.7.2] - 2027-01-02
+
+**The Hybrid Wire, Patched Twice**
+
+This patch fixes the findings of an internal round-2 security and performance review of v0.7.1. There is still no external audit.
+
 ### Security
 
 - Rate-limit maps for connector sources, connector keys, and inbound `/fed/v1/` sources never evict an id that is currently at or over its allowance. When a map of 4096 ids is full, the oldest id that is still under its allowance is evicted. If every entry is at or over its allowance, the new id is refused until a window ends.
@@ -273,7 +279,8 @@ First public release.
 - After both peers accept, they talk directly.
 - A local run of the connector is published under `deployments/`, with a cache and a secret store beside it. The chat program itself is not part of that local stack.
 
-[Unreleased]: https://github.com/Aryagorjipour/surface/compare/v0.7.1...HEAD
+[Unreleased]: https://github.com/Aryagorjipour/surface/compare/v0.7.2...HEAD
+[0.7.2]: https://github.com/Aryagorjipour/surface/compare/v0.7.1...v0.7.2
 [0.7.1]: https://github.com/Aryagorjipour/surface/compare/v0.7.0...v0.7.1
 [0.7.0]: https://github.com/Aryagorjipour/surface/compare/v0.6.0...v0.7.0
 [0.6.0]: https://github.com/Aryagorjipour/surface/compare/v0.5.1...v0.6.0
