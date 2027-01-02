@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Added
+
+- Design RFC for live hybrid `wire-v3` (`X25519 + ML-KEM-1024`) in `docs/s15-wire-v3-rfc.md`. This note records the RFC only. Live sessions still use classical `wire-v2`. MLS suite 1 stays classical. Post-quantum MLS remains a separate tracking item.
+
 ## [0.6.0] - 2027-01-02
 
 **The Honest Desk**
