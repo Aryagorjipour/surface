@@ -7,6 +7,7 @@
 - The desk shows each conversation's crypto mode from recorded state: live `wire-v2 · classical X25519 · live`, async `PQXDH · hybrid start · classical ratchet`, classic fallback `! X3DH · classical fallback`, `async · crypto unknown` when an older session has no stored mode, and `MLS-classical` for shared MLS channels.
 - Verification badges are `✓ verified`, `? unverified`, and `! key changed`. A pending pinned-key change stays visible after restart, blocks message sends to that peer in 1:1 chats and in any multi-member chat that includes the peer, and keeps the compose draft. `trust <ref>` accepts the new key as unverified; `verify <key>` is a separate step.
 - `Esc` returns focus to the left pane and keeps the compose draft. `Ctrl+U` clears compose.
+- Mailbox `leave` and queued live-chat resume sends also refuse a peer with a pending key change, so those paths cannot write chat bytes until `trust`.
 
 ### Changed
 

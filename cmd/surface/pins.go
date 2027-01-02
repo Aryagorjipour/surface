@@ -383,7 +383,11 @@ func (a *app) observePeerPin(ref, presented, requestID string) (string, error) {
 	if err := a.ensurePins(); err != nil {
 		return "", err
 	}
-	return a.checkPeerPinLocked(ref, presented, requestID)
+	warning, err := a.checkPeerPinLocked(ref, presented, requestID)
+	if errors.Is(err, errKeyChanged) {
+		a.dropQueuedSendsForPending()
+	}
+	return warning, err
 }
 
 func (a *app) checkPeerPinLocked(ref, presented, requestID string) (string, error) {

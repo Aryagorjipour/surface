@@ -26,6 +26,51 @@ func (a *app) sendBlockedForPeer(key string) bool {
 	return ok
 }
 
+func (a *app) pendingForLeave(ref string) (bool, pendingPin) {
+	if a == nil || ref == "" {
+		return false, pendingPin{}
+	}
+	if pending, ok := a.pendingForPeer(ref); ok {
+		return true, pending
+	}
+	key := a.resolvePeer(ref)
+	if pending, ok := a.pendingForPeer(key); ok {
+		return true, pending
+	}
+	return false, pendingPin{}
+}
+
+func (a *app) dropQueuedSendsForPending() {
+	if a == nil || a.registry == nil {
+		return
+	}
+	for _, pending := range a.pendingSnapshot() {
+		a.dropQueuedSendsFor(pending.oldKey)
+		if pending.ref != pending.oldKey {
+			a.dropQueuedSendsFor(pending.ref)
+		}
+	}
+}
+
+func (a *app) dropQueuedSendsFor(peer string) {
+	if a == nil || a.registry == nil || peer == "" {
+		return
+	}
+	if c := a.registry.ForPeer(peer); c != nil {
+		c.DropQueued()
+	}
+}
+
+func (a *app) dropQueuedSendsIfBlocked(id ConvID) {
+	if a == nil || a.registry == nil {
+		return
+	}
+	peer := a.registry.PeerOf(id)
+	if a.sendBlockedForPeer(peer) {
+		a.dropQueuedSendsFor(peer)
+	}
+}
+
 func (a *app) channelMembers(id string) ([]string, bool) {
 	if a == nil || id == "" || a.sessionID == nil {
 		return nil, false
@@ -111,7 +156,11 @@ func composeIsCommand(line string) bool {
 		return true
 	}
 	_, _, lobby := parseLobbyVerb(line)
-	return lobby
+	if lobby {
+		return true
+	}
+	_, _, mailbox := parseMailboxVerb(line)
+	return mailbox
 }
 
 func (s screen) composeSendBlocked(line string) bool {

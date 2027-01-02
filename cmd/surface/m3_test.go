@@ -2,10 +2,13 @@ package main
 
 import (
 	"context"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/Aryagorjipour/surface/pkg/mailboxclient"
 	"github.com/Aryagorjipour/surface/pkg/mls"
 	"github.com/Aryagorjipour/surface/pkg/session"
 	"github.com/Aryagorjipour/surface/pkg/transport"
@@ -445,5 +448,125 @@ func TestMismatchedSafetyNumberIsUnverified(t *testing.T) {
 	snap := a.captureDeskSnapshot()
 	if snap.verified[peer] {
 		t.Fatal("mismatched safety number rendered verified")
+	}
+}
+
+type recordingMailbox struct {
+	puts int
+}
+
+func (r *recordingMailbox) Put(context.Context, mailboxclient.DropID, []byte) error {
+	r.puts++
+	return nil
+}
+
+func (r *recordingMailbox) Pull(context.Context, mailboxclient.Slot) ([]mailboxclient.Stored, error) {
+	return nil, nil
+}
+
+func (r *recordingMailbox) Delete(context.Context, mailboxclient.DropID) error {
+	return nil
+}
+
+func TestBlockedLeaveWritesNoBytes(t *testing.T) {
+	peer := testPublic(t)
+	a := testPinApp(t)
+	a.ctx = context.Background()
+	remote := &recordingMailbox{}
+	dir := t.TempDir()
+	box, err := mailboxclient.Open(mailboxclient.Config{
+		Dir: dir, Me: "alice", TTL: time.Hour, Remote: remote,
+		Busy: func(string) bool { return false },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	held, err := mailboxclient.Open(mailboxclient.Config{
+		Dir: t.TempDir(), Me: "bob", TTL: time.Hour, Remote: remote,
+		Busy: func(string) bool { return false },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := box.Hold("bob", held.Public().String()); err != nil {
+		t.Fatal(err)
+	}
+	a.setMailboxBox(box)
+	if err := a.bindLabel("bob", peer); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.checkPeerPin("bob", testPublic(t)); err != errKeyChanged {
+		t.Fatal("stage")
+	}
+	if err := a.handleLine("leave bob secret-leave"); err != errKeyChanged {
+		t.Fatalf("leave %v", err)
+	}
+	if remote.puts != 0 {
+		t.Fatalf("mailbox puts %d", remote.puts)
+	}
+	entries, err := os.ReadDir(filepath.Join(dir, "outbox"))
+	if err != nil && !os.IsNotExist(err) {
+		t.Fatal(err)
+	}
+	if len(entries) != 0 {
+		t.Fatalf("outbox %d", len(entries))
+	}
+}
+
+func TestResumeDropsQueuedSendAfterKeyChange(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	peer := testPublic(t)
+	a := testPinApp(t)
+	a.ctx = ctx
+	a.cancel = cancel
+	a.maxChats = 4
+	a.initRegistry()
+	dialer, _ := admittedPair(t)
+	conn, other := transport.Pipe()
+	t.Cleanup(func() {
+		_ = conn.Close()
+		_ = other.Close()
+	})
+	if _, err := a.registry.Attach(AttachReq{ID: "req-peer", Peer: peer, Sess: dialer, Conn: conn}); err != nil {
+		t.Fatal(err)
+	}
+	_ = conn.Close()
+	waitConvEvent(t, a.registry.Events(), EvBroke, "req-peer")
+	if err := a.bindLabel("omar", peer); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.handleLine("queued-before-change"); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.checkPeerPin("omar", testPublic(t)); err != errKeyChanged {
+		t.Fatal("stage")
+	}
+	resumeLeft, resumeRight := transport.Pipe()
+	t.Cleanup(func() {
+		_ = resumeLeft.Close()
+		_ = resumeRight.Close()
+	})
+	a.dropQueuedSendsIfBlocked("req-peer")
+	if err := a.registry.DeliverResume("req-peer", resumeLeft, dialer); err != nil {
+		t.Fatal(err)
+	}
+	waitConvEvent(t, a.registry.Events(), EvResumed, "req-peer")
+	readCtx, stop := context.WithTimeout(context.Background(), 150*time.Millisecond)
+	defer stop()
+	if frame, err := resumeRight.Read(readCtx); err == nil {
+		t.Fatalf("queued bytes left after resume %q", frame)
+	}
+}
+
+func TestSurfaceDoesNotFanOutPairwiseGroups(t *testing.T) {
+	if _, _, lobby := parseLobbyVerb("group send crew hello"); lobby {
+		t.Fatal("group is a lobby verb")
+	}
+	a := testPinApp(t)
+	a.ctx = context.Background()
+	a.initRegistry()
+	if err := a.handleLine("group send crew hello"); err != nil {
+		t.Fatal(err)
 	}
 }

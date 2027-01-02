@@ -685,6 +685,10 @@ func (a *app) handleMailbox(verb string, rest []string) error {
 			a.println("leave refused", mailboxclient.Class(mailboxclient.ErrInvalid))
 			return nil
 		}
+		if blocked, pending := a.pendingForLeave(rest[0]); blocked {
+			_ = a.refuseBlockedSend(blockedDisplayNames(deskSnapshot{labels: a.labels}, []pendingPin{pending}))
+			return errKeyChanged
+		}
 		a.syncBoxSession()
 		_, err := box.Leave(a.ctx, rest[0], strings.Join(rest[1:], " "))
 		if err != nil {
@@ -1097,6 +1101,7 @@ func (a *app) onIncoming(c transport.Transport) {
 		return
 	}
 	id := a.gate.IDOf(sess)
+	a.dropQueuedSendsIfBlocked(ConvID(id))
 	_ = a.registry.DeliverResume(ConvID(id), c, sess)
 }
 

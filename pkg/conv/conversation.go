@@ -166,6 +166,22 @@ func (c *Conversation) DeliverResume(conn transport.Transport, sess *session.Ses
 	}
 }
 
+// DropQueued clears lines waiting for resume so they are not written later.
+func (c *Conversation) DropQueued() {
+	if c == nil {
+		return
+	}
+	done := make(chan struct{})
+	select {
+	case c.inbox <- cmdDropQueue{done: done}:
+		select {
+		case <-done:
+		case <-c.ctx.Done():
+		}
+	case <-c.ctx.Done():
+	}
+}
+
 // Lines returns the conversation transcript.
 func (c *Conversation) Lines() []string {
 	c.stateMu.Lock()
@@ -220,6 +236,11 @@ func (c *Conversation) run() {
 					cmd.done <- c.doSend(cmd.line)
 				} else {
 					_ = c.doSend(cmd.line)
+				}
+			case cmdDropQueue:
+				c.doDropQueue()
+				if cmd.done != nil {
+					close(cmd.done)
 				}
 			case cmdSendGroup:
 				if cmd.done != nil {
@@ -371,6 +392,17 @@ func (c *Conversation) doSendGroup(payload string) error {
 		return err
 	}
 	return live.conn.Write(c.ctx, frame)
+}
+
+func (c *Conversation) doDropQueue() {
+	c.stateMu.Lock()
+	defer c.stateMu.Unlock()
+	gap, ok := c.carrier.(carrierResumeGap)
+	if !ok {
+		return
+	}
+	gap.queue = nil
+	c.carrier = gap
 }
 
 func (c *Conversation) doSend(line string) error {
@@ -659,6 +691,12 @@ type cmdSend struct {
 }
 
 func (cmdSend) convCmd() {}
+
+type cmdDropQueue struct {
+	done chan struct{}
+}
+
+func (cmdDropQueue) convCmd() {}
 
 type cmdSendGroup struct {
 	payload string
