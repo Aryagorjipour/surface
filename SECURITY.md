@@ -58,7 +58,7 @@ A flaw report can cover these parts of Surface:
 
 A Surface flaw report does not cover the operator's Redis, host, secret files, or a relay process the operator runs.
 
-A TURN relay the operator runs can see packet sizes and timing, plus TURN REST usernames that include the identity public key. Relayed application payloads are sealed ICE frames. Request ids, local display names, and chat text do not appear in those payloads. Byte accounting stores counts only. The relay holds zero chat plaintext. [DATA.md](DATA.md) lists the bytes on that path.
+A TURN relay the operator runs can see packet sizes and timing, plus TURN REST usernames that include the identity public key. Relayed application payloads are sealed ICE frames. Request ids, local display names, and chat text do not appear in those payloads. Byte accounting stores counts only. The relay holds zero chat plaintext. By default the relay refuses `CreatePermission` and `ChannelBind` to loopback, unspecified, link-local, private, CGNAT, multicast, and broadcast peer addresses, including IPv4-mapped forms of those ranges. `--allow-private-peers` or `SURFACE_RELAY_ALLOW_PRIVATE_PEERS` opts in for lab or LAN deployments. [DATA.md](DATA.md) lists the bytes on that path.
 
 ## Join token and session tokens
 

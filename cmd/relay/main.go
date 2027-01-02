@@ -41,16 +41,17 @@ func run(args []string, lookup func(string) (string, bool), logger *slog.Logger)
 	}
 	acct := relay.NewByteAccountant()
 	srv, err := relay.Listen(relay.Config{
-		ListenAddr:   cfg.listen,
-		ListenTCP:    cfg.listenTCP,
-		PublicIP:     cfg.publicIP,
-		Realm:        cfg.realm,
-		SharedSecret: cfg.secret,
-		Entitlements: store,
-		Policy:       cfg.policy,
-		Accountant:   acct,
-		DefaultQuota: cfg.defaultQuota,
-		Logger:       logger,
+		ListenAddr:        cfg.listen,
+		ListenTCP:         cfg.listenTCP,
+		PublicIP:          cfg.publicIP,
+		Realm:             cfg.realm,
+		SharedSecret:      cfg.secret,
+		Entitlements:      store,
+		Policy:            cfg.policy,
+		Accountant:        acct,
+		DefaultQuota:      cfg.defaultQuota,
+		AllowPrivatePeers: cfg.allowPrivatePeers,
+		Logger:            logger,
 	})
 	if err != nil {
 		return err
@@ -64,15 +65,16 @@ func run(args []string, lookup func(string) (string, bool), logger *slog.Logger)
 }
 
 type relayConfig struct {
-	help             bool
-	listen           string
-	listenTCP        string
-	publicIP         net.IP
-	realm            string
-	secret           string
-	policy           relay.Policy
-	entitlementsFile string
-	defaultQuota     int64
+	help              bool
+	listen            string
+	listenTCP         string
+	publicIP          net.IP
+	realm             string
+	secret            string
+	policy            relay.Policy
+	entitlementsFile  string
+	defaultQuota      int64
+	allowPrivatePeers bool
 }
 
 func parseConfig(args []string, lookup func(string) (string, bool)) (relayConfig, error) {
@@ -90,6 +92,7 @@ func parseConfig(args []string, lookup func(string) (string, bool)) (relayConfig
 	policy := fs.String("policy", "", "paid or open")
 	entFile := fs.String("entitlements-file", "", "entitlements file")
 	quota := fs.String("default-quota-bytes", "", "default quota bytes")
+	allowPrivate := fs.Bool("allow-private-peers", false, "allow loopback and private peer addresses")
 	if err := fs.Parse(args); err != nil {
 		return relayConfig{}, err
 	}
@@ -131,7 +134,29 @@ func parseConfig(args []string, lookup func(string) (string, bool)) (relayConfig
 		}
 		cfg.defaultQuota = n
 	}
+	allow, err := parseAllowPrivatePeers(fs, *allowPrivate, lookup)
+	if err != nil {
+		return relayConfig{}, err
+	}
+	cfg.allowPrivatePeers = allow
 	return cfg, nil
+}
+
+func parseAllowPrivatePeers(fs *flag.FlagSet, flagVal bool, lookup func(string) (string, bool)) (bool, error) {
+	flagSet := false
+	fs.Visit(func(f *flag.Flag) {
+		if f.Name == "allow-private-peers" {
+			flagSet = true
+		}
+	})
+	if flagSet {
+		return flagVal, nil
+	}
+	raw, ok := lookup("SURFACE_RELAY_ALLOW_PRIVATE_PEERS")
+	if !ok || strings.TrimSpace(raw) == "" {
+		return false, nil
+	}
+	return shared.ParseBoolSetting("SURFACE_RELAY_ALLOW_PRIVATE_PEERS", raw)
 }
 
 func firstSet(flagVal string, lookup func(string) (string, bool), env, fallback string) string {
@@ -162,6 +187,8 @@ func relayHelp() string {
         JSON entitlements file (default unset)
   --default-quota-bytes n
         default byte quota (default plan quota)
+  --allow-private-peers
+        allow loopback, private, link-local, and CGNAT peers
   --help
         show help
 `
