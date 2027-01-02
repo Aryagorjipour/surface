@@ -4,22 +4,143 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
+	"log/slog"
 	"net"
 	"net/http"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/Aryagorjipour/surface/pkg/transport"
 	"github.com/coder/websocket"
 )
 
+const (
+	wsPingInterval = 30 * time.Second
+	wsPongBudget   = 10 * time.Second
+	wsWriteBudget  = 10 * time.Second
+	wsFrameBuffer  = 16
+)
+
+var (
+	testPingInterval atomic.Int64
+	testPongBudget   atomic.Int64
+	testWriteBudget  atomic.Int64
+)
+
+func pingInterval() time.Duration {
+	if n := testPingInterval.Load(); n > 0 {
+		return time.Duration(n)
+	}
+	return wsPingInterval
+}
+
+func pongBudget() time.Duration {
+	if n := testPongBudget.Load(); n > 0 {
+		return time.Duration(n)
+	}
+	return wsPongBudget
+}
+
+func writeBudget() time.Duration {
+	if n := testWriteBudget.Load(); n > 0 {
+		return time.Duration(n)
+	}
+	return wsWriteBudget
+}
+
+// SetTestWSTimings shortens WebSocket keepalive and write budgets in tests.
+// A zero duration leaves that budget unchanged. The returned function restores
+// the previous values.
+func SetTestWSTimings(ping, pong, write time.Duration) func() {
+	prevPing, prevPong, prevWrite := testPingInterval.Load(), testPongBudget.Load(), testWriteBudget.Load()
+	if ping > 0 {
+		testPingInterval.Store(int64(ping))
+	}
+	if pong > 0 {
+		testPongBudget.Store(int64(pong))
+	}
+	if write > 0 {
+		testWriteBudget.Store(int64(write))
+	}
+	return func() {
+		testPingInterval.Store(prevPing)
+		testPongBudget.Store(prevPong)
+		testWriteBudget.Store(prevWrite)
+	}
+}
+
 // WebSocket is a [transport.Transport] over one coder/websocket connection.
+// coder/websocket delivers pongs only while a Read is active. The adapter
+// keeps that Read in flight from wrap until Close, so handshake handoff,
+// resume, and an idle chat all process pings and pongs.
+//
+// A cancelled or timed-out Read closes the connection, matching the previous
+// adapter contract. A consumer that stops reading for longer than the pong
+// budget, while the peer keeps sending more than 16 frames, fills the pump
+// buffer and is closed by the keepalive. The chat read loop always reads.
 type WebSocket struct {
-	conn *websocket.Conn
+	conn    *websocket.Conn
+	stop    chan struct{}
+	frames  chan []byte
+	once    sync.Once
+	readMu  sync.Mutex
+	readErr error
+	ping    time.Duration
+	pong    time.Duration
+	write   time.Duration
 }
 
 // WrapWebSocket returns a Transport that reads and writes binary frames on conn.
 func WrapWebSocket(conn *websocket.Conn) *WebSocket {
-	return &WebSocket{conn: conn}
+	w := &WebSocket{
+		conn:   conn,
+		stop:   make(chan struct{}),
+		frames: make(chan []byte, wsFrameBuffer),
+		ping:   pingInterval(),
+		pong:   pongBudget(),
+		write:  writeBudget(),
+	}
+	if conn != nil {
+		go w.readPump()
+		go w.keepalive()
+	}
+	return w
+}
+
+func (w *WebSocket) readPump() {
+	defer close(w.frames)
+	for {
+		_, data, err := w.conn.Read(context.Background())
+		if err != nil {
+			w.setReadErr(err)
+			w.halt()
+			return
+		}
+		frame := append([]byte(nil), data...)
+		select {
+		case w.frames <- frame:
+		case <-w.stop:
+			return
+		}
+	}
+}
+
+func (w *WebSocket) setReadErr(err error) {
+	w.readMu.Lock()
+	if w.readErr == nil {
+		w.readErr = err
+	}
+	w.readMu.Unlock()
+}
+
+func (w *WebSocket) readError() error {
+	w.readMu.Lock()
+	defer w.readMu.Unlock()
+	if w.readErr != nil {
+		return w.readErr
+	}
+	return transport.ErrClosed
 }
 
 // Read returns the next binary frame.
@@ -30,8 +151,28 @@ func (w *WebSocket) Read(ctx context.Context) ([]byte, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	_, data, err := w.conn.Read(ctx)
-	return data, err
+	if err := ctx.Err(); err != nil {
+		_ = w.Close()
+		return nil, err
+	}
+	select {
+	case frame, ok := <-w.frames:
+		if !ok {
+			return nil, w.readError()
+		}
+		return frame, nil
+	default:
+	}
+	select {
+	case <-ctx.Done():
+		_ = w.Close()
+		return nil, ctx.Err()
+	case frame, ok := <-w.frames:
+		if !ok {
+			return nil, w.readError()
+		}
+		return frame, nil
+	}
 }
 
 // Write sends one binary frame.
@@ -42,15 +183,61 @@ func (w *WebSocket) Write(ctx context.Context, frame []byte) error {
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	budget := w.write
+	if budget <= 0 {
+		budget = writeBudget()
+	}
+	ctx, cancel := context.WithTimeout(ctx, budget)
+	defer cancel()
 	return w.conn.Write(ctx, websocket.MessageBinary, frame)
 }
 
-// Close closes the WebSocket.
+// Close closes the WebSocket and stops keepalive.
 func (w *WebSocket) Close() error {
 	if w == nil || w.conn == nil {
 		return nil
 	}
+	w.halt()
 	return w.conn.CloseNow()
+}
+
+func (w *WebSocket) halt() {
+	w.once.Do(func() {
+		close(w.stop)
+	})
+}
+
+func (w *WebSocket) keepalive() {
+	interval := w.ping
+	if interval <= 0 {
+		interval = pingInterval()
+	}
+	budget := w.pong
+	if budget <= 0 {
+		budget = pongBudget()
+	}
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-w.stop:
+			return
+		case <-ticker.C:
+			ctx, cancel := context.WithTimeout(context.Background(), budget)
+			err := w.conn.Ping(ctx)
+			cancel()
+			if err != nil {
+				select {
+				case <-w.stop:
+					return
+				default:
+				}
+				slog.Info("websocket ping failed", "err", err)
+				_ = w.Close()
+				return
+			}
+		}
+	}
 }
 
 // Direct dials a peer WebSocket listen address.

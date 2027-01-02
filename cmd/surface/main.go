@@ -15,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"log/slog"
@@ -1156,7 +1157,17 @@ func (a *app) doConnect(ref string) error {
 const (
 	wsReadHeaderTimeout = 5 * time.Second
 	wsIdleTimeout       = 60 * time.Second
+	wsHandshakeBudget   = 15 * time.Second
 )
+
+var testWSHandshakeBudget atomic.Int64
+
+func handshakeBudget() time.Duration {
+	if n := testWSHandshakeBudget.Load(); n > 0 {
+		return time.Duration(n)
+	}
+	return wsHandshakeBudget
+}
 
 type hijackDeadlines struct {
 	http.ResponseWriter
@@ -1224,8 +1235,22 @@ func (a *app) onIncoming(c transport.Transport) {
 		}
 		_ = c.Close()
 	}
-	sess, err := a.gate.Take(a.ctx, c, time.Now(), time.Time{}, ready)
-	if err != nil || admitted || sess == nil {
+	ctx := a.ctx
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	// Take waits only on the peer's handshake or resume frames. Accept already
+	// happened on the connector request, so this budget never covers a local prompt.
+	// hsCtx is used only for those handshake reads and writes. The session,
+	// ready, beginChat, Migrate, and resume all run on the conversation context.
+	hsCtx, cancel := context.WithTimeout(ctx, handshakeBudget())
+	defer cancel()
+	sess, err := a.gate.Take(hsCtx, c, time.Now(), time.Time{}, ready)
+	if err != nil {
+		_ = c.Close()
+		return
+	}
+	if admitted || sess == nil {
 		return
 	}
 	id := a.gate.IDOf(sess)

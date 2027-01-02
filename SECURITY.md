@@ -66,7 +66,7 @@ The optional connector join token is not per-user authentication. User actions r
 
 The connector speaks cleartext unless `--tls-cert` and `--tls-key` are both set. A non-loopback listen, including `0.0.0.0`, without those flags is refused unless `--insecure` or `SURFACE_INSECURE` is set. When both TLS flags are unset, register and lookup send peer keys, addresses, identities, the session token, and any join token in cleartext.
 
-The `surface` direct WebSocket listener closes a connection that does not finish request headers within 5 seconds. Idle HTTP connections close after 60 seconds. After a successful upgrade the chat connection is long-lived. Line-mode chat strips terminal escapes from inbound peer text before printing.
+The `surface` direct WebSocket listener closes a connection that does not finish request headers within 5 seconds. Idle HTTP connections close after 60 seconds. After a successful upgrade the chat connection is long-lived. An upgraded peer that does not complete the session handshake within 15 seconds is closed. That handshake budget applies only while waiting on the peer's frames. Every accepted and dialed WebSocket sends a ping every 30 seconds and closes the connection if the pong does not arrive within 10 seconds. Each WebSocket write has a 10 second budget. A live chat with no user messages stays open. Line-mode chat strips terminal escapes from inbound peer text before printing.
 
 ## Session cryptography (S09)
 
