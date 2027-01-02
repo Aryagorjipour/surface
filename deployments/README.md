@@ -237,11 +237,16 @@ The default listen is UDP `127.0.0.1:3478`. `--listen-tcp` is unset
 unless you set it. The default realm is `surface`. The default policy
 is `paid`. `--policy open` admits any valid identity. By default the
 relay refuses `CreatePermission` and `ChannelBind` to loopback,
-unspecified, link-local, RFC1918, IPv6 unique-local, CGNAT
-`100.64.0.0/10`, multicast, and broadcast peer addresses, including
-IPv4-mapped forms of those ranges. `--allow-private-peers` or
-`SURFACE_RELAY_ALLOW_PRIVATE_PEERS` (`1`, `true`, or `t`) opts in for
-lab or LAN deployments. `--help` prints the flags.
+unspecified, `0.0.0.0/8`, link-local, RFC1918, IPv6 unique-local,
+site-local `fec0::/10`, CGNAT `100.64.0.0/10`, multicast, reserved
+`240.0.0.0/4`, IETF `192.0.0.0/24`, benchmarking `198.18.0.0/15`,
+and the relay's own public and listen addresses. IPv4-mapped
+addresses and IPv6 forms that embed IPv4 (NAT64, 6to4, and
+IPv4-compatible) use the same IPv4 rules. `--allow-private-peers` or
+`SURFACE_RELAY_ALLOW_PRIVATE_PEERS` (`1`, `true`, or `t`) lifts only
+the loopback, private, link-local, CGNAT, and self refusals for lab
+or LAN deployments. Multicast, broadcast, unspecified, and reserved
+peers stay refused. `--help` prints the flags.
 
 ```sh
 export SURFACE_RELAY_PUBLIC_IP=203.0.113.10

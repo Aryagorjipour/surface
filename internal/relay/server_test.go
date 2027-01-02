@@ -625,6 +625,39 @@ func TestCreatePermissionRefusesLoopbackPeer(t *testing.T) {
 	}
 }
 
+func TestCreatePermissionRefusesRelayPublicIP(t *testing.T) {
+	store := NewMemoryEntitlementStore()
+	pub := testPub(t)
+	grantPaid(t, store, pub, 0)
+	srv := startTestRelay(t, Config{
+		Entitlements: store,
+		Policy:       PolicyPaidOnly,
+		PublicIP:     net.ParseIP("203.0.113.10"),
+	})
+	creds, err := IssueCredentials(srv.cfg.SharedSecret, pub, time.Minute, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	client, _, _ := turnClient(t, srv, creds.Username, creds.Password)
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	relayConn, err := client.AllocateWithContext(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = relayConn.Close() }()
+
+	self := &net.UDPAddr{IP: net.ParseIP("203.0.113.10"), Port: 3478}
+	if err := client.CreatePermission(self); err == nil {
+		t.Fatal("CreatePermission to relay PublicIP succeeded")
+	}
+	other := &net.UDPAddr{IP: net.ParseIP("198.51.100.20"), Port: 3478}
+	if err := client.CreatePermission(other); err != nil {
+		t.Fatalf("unrelated public-looking peer refused: %v", err)
+	}
+}
+
 func TestCreatePermissionAllowsLoopbackWhenOptedIn(t *testing.T) {
 	store := NewMemoryEntitlementStore()
 	pub := testPub(t)

@@ -38,8 +38,9 @@ type Config struct {
 	// The accountant still records byte counts only.
 	PacketTap func([]byte)
 	// AllowPrivatePeers permits CreatePermission and ChannelBind to
-	// loopback, private, link-local, and CGNAT peer addresses. The
-	// default refuses those peers.
+	// loopback, private, link-local, CGNAT, and the relay's own
+	// addresses. The default refuses those peers. Multicast, broadcast,
+	// unspecified, and reserved addresses stay refused.
 	AllowPrivatePeers bool
 }
 
@@ -243,7 +244,35 @@ func (s *Server) permissionHandler(_ net.Addr, peerIP net.IP) bool {
 	if s == nil || s.closed.Load() {
 		return false
 	}
-	return peerAllowed(peerIP, s.cfg.AllowPrivatePeers)
+	return peerAllowed(peerIP, s.cfg.AllowPrivatePeers, s.selfIPs()...)
+}
+
+func (s *Server) selfIPs() []net.IP {
+	if s == nil {
+		return nil
+	}
+	var out []net.IP
+	if s.cfg.PublicIP != nil {
+		out = append(out, s.cfg.PublicIP)
+	}
+	if ip := addrIP(s.Addr()); ip != nil {
+		out = append(out, ip)
+	}
+	if ip := addrIP(s.TCPAddr()); ip != nil {
+		out = append(out, ip)
+	}
+	return out
+}
+
+func addrIP(addr net.Addr) net.IP {
+	if addr == nil {
+		return nil
+	}
+	host, _, err := net.SplitHostPort(addr.String())
+	if err != nil {
+		return nil
+	}
+	return net.ParseIP(host)
 }
 
 func (s *Server) quotaHandler(username, _ string, _ net.Addr) bool {
