@@ -2,11 +2,11 @@
 
 Surface is terminal chat. Each person runs `surface`. A connector introduces the peers. The connector does not carry the chat.
 
-In v0.7.2, a peer is the unpadded base64url X25519 public key. Display labels stay on the client. The peers try a direct WebSocket, then ICE (`pion/ice/v4`) using authenticated connector signaling. ICE can use host candidates, STUN, or a TURN relay (`pion/turn/v5`, `cmd/relay`). Paid identities receive short-lived TURN credentials from `POST /relay/credentials`. An unentitled identity still connects with ICE direct or STUN. A self-hosted TURN URL can be set with `--relay` or `SURFACE_RELAY`.
+In v0.7.3, a peer is the unpadded base64url X25519 public key. Display labels stay on the client. The peers try a direct WebSocket, then ICE (`pion/ice/v4`) using authenticated connector signaling. ICE can use host candidates, STUN, or a TURN relay (`pion/turn/v5`, `cmd/relay`). Paid identities receive short-lived TURN credentials from `POST /relay/credentials`. An unentitled identity still connects with ICE direct or STUN. A self-hosted TURN URL can be set with `--relay` or `SURFACE_RELAY`.
 
 ## Status
 
-The release is [v0.7.2](https://github.com/Aryagorjipour/surface/releases/tag/v0.7.2), The Hybrid Wire, Patched Twice, published on 2027-01-02. v0.7.2 is licensed under GNU AGPL-3.0. A commercial license option is in [LICENSE-COMMERCIAL.md](LICENSE-COMMERCIAL.md). v0.4.0 and earlier tags remain MIT-licensed.
+The release is [v0.7.3](https://github.com/Aryagorjipour/surface/releases/tag/v0.7.3), The Hybrid Wire, Kept Alive, published on 2027-01-02. v0.7.3 is licensed under GNU AGPL-3.0. A commercial license option is in [LICENSE-COMMERCIAL.md](LICENSE-COMMERCIAL.md). v0.4.0 and earlier tags remain MIT-licensed.
 
 Two people can chat in a terminal after the connector introduces them. One `surface` can keep several direct chats open. The limit commands are in [CHANGELOG.md](CHANGELOG.md). ICE is the fallback when a direct socket is unreachable. The TURN relay is optional. The mailbox stays off unless `SURFACE_MAILBOX` is a positive duration on the connector and on `surface`.
 
@@ -24,9 +24,9 @@ The second `surface` argument is a local identity file name. The connector ident
 
 Each caller proves possession of its identity key on `POST /auth/challenge` and `POST /auth/verify`, then sends a short-lived session token in `X-Surface-Session`. Tokens last 5 minutes and rotate after half that life. When the rotation book is full, the current token stays accepted until it expires. The connector may also require an optional network-join token in `SURFACE_CONNECTOR_TOKEN`. When that token is unset, the connector runs as an open public network and still requires the session token. This repository does not publish a connector address. You get the URL, and the join token when one is set, from the operator.
 
-Run a matching v0.7.2 connector and v0.7.2 `surface` together. Offline hybrid start needs published ML-KEM-1024 prekeys.
+Run a matching v0.7.3 connector and v0.7.3 `surface` together. Offline hybrid start needs published ML-KEM-1024 prekeys.
 
-The connector speaks cleartext unless `--tls-cert` and `--tls-key` are both set. A non-loopback listen, including `0.0.0.0`, without those flags is refused unless `--insecure` or `SURFACE_INSECURE` is set. Loopback listens stay available for local dev. A direct socket uses `ws` unless you set `--direct-cert` and `--direct-key`. With both set, the socket uses `wss`. The same non-loopback rule applies to that listen address. The direct listener closes a connection that does not finish request headers within 5 seconds. After upgrade, a peer that does not complete the session handshake within 15 seconds is closed. WebSocket transports ping every 30 seconds with a 10 second pong budget, and each write has a 10 second budget. Traces stay off until `--trace-endpoint` or `OTEL_EXPORTER_OTLP_ENDPOINT` is set. The value must be an `http://` or `https://` URL with a host. A bare `host:port` is refused at startup. Do not put a cleartext connector on a public address. The network can read peer addresses, peer keys, and the connector token.
+The connector speaks cleartext unless `--tls-cert` and `--tls-key` are both set. A non-loopback listen, including `0.0.0.0`, without those flags is refused unless `--insecure` or `SURFACE_INSECURE` is set. Loopback listens stay available for local dev. A direct socket uses `ws` unless you set `--direct-cert` and `--direct-key`. With both set, the socket uses `wss`. The same non-loopback rule applies to that listen address. The direct listener closes a connection that does not finish request headers within 5 seconds. After upgrade, a peer that does not complete the session handshake within 15 seconds is closed. That handshake budget applies only while waiting on the peer's frames. Every accepted and dialed WebSocket pings every 30 seconds with a 10 second pong budget, and each write has a 10 second budget. A live chat with no user messages stays open. Traces stay off until `--trace-endpoint` or `OTEL_EXPORTER_OTLP_ENDPOINT` is set. The value must be an `http://` or `https://` URL with a host. A bare `host:port` is refused at startup. Do not put a cleartext connector on a public address. The network can read peer addresses, peer keys, and the connector token.
 
 The supported connector topology is a single node. Peers live in SQLite or libSQL. Pending connect requests, ICE signaling, published prekey bundles, and the rate limiter stay in that process. Redis is optional. When it is on, pending requests survive a connector restart, the connector keeps a peer cache, and published prekey bundles survive a restart. Leave the Redis address empty, or set `SURFACE_REDIS=off`, to run without Redis. Set a Redis address, including `redis:6379`, to enable it. `SURFACE_REDIS=on` requires that address. Chat sessions never traverse the connector. Long-lived connection continuity, reconnect, and resume belong to the client and `pkg/session` resume.
 
@@ -48,11 +48,11 @@ The dev stack, stage, and production steps are in [deployments/README.md](deploy
 
 ## Use a connector
 
-The operator gives you the connector URL, and the join token when one is set. Run a v0.7.2 release binary. The steps are in [deployments/README.md](deployments/README.md).
+The operator gives you the connector URL, and the join token when one is set. Run a v0.7.3 release binary. The steps are in [deployments/README.md](deployments/README.md).
 
 ```sh
 export SURFACE_CONNECTOR_TOKEN=<token>
-./surface_v0.7.2_linux_amd64 <connector-url> <my-key> <listen-addr>
+./surface_v0.7.3_linux_amd64 <connector-url> <my-key> <listen-addr>
 ```
 
 Omit `SURFACE_CONNECTOR_TOKEN` when the operator left the join token unset. `<my-key>` is the local identity file name. It is one path segment. It is not the connector peer key.
@@ -63,20 +63,20 @@ The listen address is the address the other peer dials. The default is `127.0.0.
 
 ## Publish a release
 
-The latest release is [v0.7.2](https://github.com/Aryagorjipour/surface/releases/tag/v0.7.2).
+The latest release is [v0.7.3](https://github.com/Aryagorjipour/surface/releases/tag/v0.7.3).
 
 Push a tag that matches `vMAJOR.MINOR.PATCH`.
 The tag has no leading zeros and no pre-release suffix.
 The release workflow then builds `connector` and `surface`, writes `SHA256SUMS`, attests SLSA provenance, and uploads the GitHub release.
 A second run for the same tag replaces the uploaded files.
 The workflow pushes `ghcr.io/aryagorjipour/surface-connector` with the git tag and with `latest`.
-For this release the image is `ghcr.io/aryagorjipour/surface-connector:v0.7.2`.
+For this release the image is `ghcr.io/aryagorjipour/surface-connector:v0.7.3`.
 This workflow does not sign the connector container image.
 This workflow does not publish a `relay` binary. Build `cmd/relay` from source when you run a TURN relay.
 
 The binaries cover `linux_amd64`, `linux_arm64`, `darwin_amd64`, `darwin_arm64`, and `windows_amd64`.
 Windows file names end in `.exe`.
-A file name looks like `surface_v0.7.2_linux_amd64`.
+A file name looks like `surface_v0.7.3_linux_amd64`.
 
 ## Verify a release
 
@@ -85,7 +85,7 @@ In the directory that contains both files, check the digest and the signed prove
 
 ```sh
 sha256sum -c SHA256SUMS
-gh attestation verify surface_v0.7.2_linux_amd64 --repo Aryagorjipour/surface
+gh attestation verify surface_v0.7.3_linux_amd64 --repo Aryagorjipour/surface
 ```
 
 `sha256sum -c` compares the file with `SHA256SUMS`.
@@ -97,12 +97,12 @@ Their check is separate from the attestation.
 
 ## License
 
-v0.7.2 is licensed under the GNU Affero General Public License v3.0. See [LICENSE](LICENSE) and [NOTICE](NOTICE). A commercial license option is available; see [LICENSE-COMMERCIAL.md](LICENSE-COMMERCIAL.md). v0.4.0 and earlier tags remain MIT-licensed.
+v0.7.3 is licensed under the GNU Affero General Public License v3.0. See [LICENSE](LICENSE) and [NOTICE](NOTICE). A commercial license option is available; see [LICENSE-COMMERCIAL.md](LICENSE-COMMERCIAL.md). v0.4.0 and earlier tags remain MIT-licensed.
 
 ## Other pages
 
 - [Run a connector](deployments/README.md)
-- [What v0.7.2 stores](DATA.md)
+- [What v0.7.3 stores](DATA.md)
 - [Changelog](CHANGELOG.md)
 - [Contributing](CONTRIBUTING.md)
 - [Code of conduct](CODE_OF_CONDUCT.md)
