@@ -29,11 +29,13 @@ import (
 )
 
 const (
-	sessionHeader    = "X-Surface-Session"
-	mailboxKeyHeader = "X-Surface-Mailbox-Key"
-	sessionSkew      = 5 * time.Second
-	maxBody          = 1 << 20
-	tracerName       = "github.com/Aryagorjipour/surface/pkg/connectorclient"
+	sessionHeader       = "X-Surface-Session"
+	mailboxKeyHeader    = "X-Surface-Mailbox-Key"
+	sessionRotateHeader = "Surface-Session-Token"
+	sessionRotateExp    = "Surface-Session-Expires"
+	sessionSkew         = 5 * time.Second
+	maxBody             = 1 << 20
+	tracerName          = "github.com/Aryagorjipour/surface/pkg/connectorclient"
 )
 
 // MailboxAuth supplies the mailbox key and challenge proof bound to a session.
@@ -76,6 +78,14 @@ type Client struct {
 	mailbox MailboxAuth
 	token   string
 	exp     time.Time
+	now     func() time.Time
+}
+
+func (c *Client) clock() time.Time {
+	if c == nil || c.now == nil {
+		return time.Now()
+	}
+	return c.now()
 }
 
 // New returns a Client for cfg.
@@ -134,7 +144,7 @@ func (c *Client) Session(ctx context.Context) (string, error) {
 	token := c.token
 	exp := c.exp
 	c.mu.Unlock()
-	if token != "" && time.Now().Before(exp.Add(-sessionSkew)) {
+	if token != "" && c.clock().Before(exp.Add(-sessionSkew)) {
 		return token, nil
 	}
 	return c.RefreshSession(ctx)
@@ -273,6 +283,9 @@ func (c *Client) doRetry(ctx context.Context, method, path string, body []byte, 
 	if err != nil {
 		return nil, err
 	}
+	if auth {
+		c.takeRotated(resp.Header)
+	}
 	if retry && auth && resp.StatusCode == http.StatusUnauthorized {
 		if _, err := c.RefreshSession(ctx); err != nil {
 			return nil, err
@@ -283,4 +296,23 @@ func (c *Client) doRetry(ctx context.Context, method, path string, body []byte, 
 		return raw, err
 	}
 	return raw, nil
+}
+
+func (c *Client) takeRotated(h http.Header) {
+	if c == nil || h == nil {
+		return
+	}
+	token := strings.TrimSpace(h.Get(sessionRotateHeader))
+	if token == "" {
+		return
+	}
+	expText := strings.TrimSpace(h.Get(sessionRotateExp))
+	exp, err := time.Parse(time.RFC3339, expText)
+	if err != nil {
+		return
+	}
+	c.mu.Lock()
+	c.token = token
+	c.exp = exp
+	c.mu.Unlock()
 }

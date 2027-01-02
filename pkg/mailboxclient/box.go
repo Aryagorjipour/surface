@@ -64,18 +64,19 @@ type Config struct {
 
 // Box is one local mailbox identity, book, outbox, and inbox.
 type Box struct {
-	mu      sync.Mutex
-	dir     string
-	me      PeerName
-	id      Identity
-	busy    func(string) bool
-	http    *http.Client
-	base    string
-	auth    string
-	session atomic.Value
-	refresh func() string
-	remote  Remote
-	held    []Held
+	mu         sync.Mutex
+	dir        string
+	me         PeerName
+	id         Identity
+	busy       func(string) bool
+	http       *http.Client
+	base       string
+	auth       string
+	session    atomic.Value
+	refresh    func() string
+	remote     Remote
+	held       []Held
+	lastUnauth []DropID
 }
 
 // Open loads or creates the identity file and the book.
@@ -321,18 +322,34 @@ func (b *Box) Collect(ctx context.Context, show func(Delivered) error) error {
 		return err
 	}
 	var first error
+	var unauth []DropID
 	for _, row := range rows {
 		if err := b.take(ctx, row, show); err != nil {
 			if errors.Is(err, ErrUnauth) {
+				unauth = append(unauth, row.ID)
 				if first == nil {
 					first = err
 				}
 				continue
 			}
+			b.lastUnauth = unauth
 			return err
 		}
 	}
+	b.lastUnauth = unauth
 	return first
+}
+
+// LastUnauth returns drop ids that failed to open on the last Collect.
+func (b *Box) LastUnauth() []DropID {
+	if b == nil {
+		return nil
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	out := make([]DropID, len(b.lastUnauth))
+	copy(out, b.lastUnauth)
+	return out
 }
 
 func (b *Box) heldByName(name PeerName) (Held, bool) {
@@ -556,6 +573,7 @@ func (b *Box) exchange(ctx context.Context, method, url string, body []byte) (in
 		return http.StatusUnauthorized, nil, nil
 	}
 	defer func() { _ = resp.Body.Close() }()
+	b.takeRotated(resp.Header)
 	slurp, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	if err != nil {
 		return resp.StatusCode, nil, err
@@ -589,11 +607,23 @@ func (b *Box) exchangeOnce(ctx context.Context, method, url string, body []byte)
 		return 0, nil, err
 	}
 	defer func() { _ = resp.Body.Close() }()
+	b.takeRotated(resp.Header)
 	slurp, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	if err != nil {
 		return resp.StatusCode, nil, err
 	}
 	return resp.StatusCode, slurp, nil
+}
+
+func (b *Box) takeRotated(h http.Header) {
+	if b == nil || h == nil {
+		return
+	}
+	token := strings.TrimSpace(h.Get("Surface-Session-Token"))
+	if token == "" {
+		return
+	}
+	b.SetSession(token)
 }
 
 func loadOrCreateIdentity(path string) (Identity, error) {

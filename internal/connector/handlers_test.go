@@ -151,7 +151,7 @@ func TestRejectMalformed(t *testing.T) {
 
 	rec = getReq(mux, "/peers/"+longKey, "")
 	requirePhrase(t, rec, http.StatusBadRequest, "key too long")
-	rec = getReq(mux, "/pending?key="+longKey, "")
+	rec = callMuxSession(mux, http.MethodGet, "/pending?key="+longKey, "", "", testBearer, mintTestSession(mux, testPeerKey("lookup-caller")))
 	requirePhrase(t, rec, http.StatusBadRequest, "key too long")
 
 	longID := strings.Repeat("i", 65)

@@ -30,6 +30,93 @@ var (
 	ipv4Compatible = mustCIDR("::/96")
 )
 
+// AlwaysDenied reports whether ip is refused even when private peers are
+// allowed: unspecified, 0.0.0.0/8, multicast, reserved 240.0.0.0/4 including
+// broadcast, IETF 192.0.0.0/24, benchmarking 198.18.0.0/15, and IPv6
+// site-local fec0::/10. IPv6 addresses that embed an IPv4 address are judged
+// by that IPv4 address.
+func AlwaysDenied(ip net.IP) bool {
+	if ip == nil {
+		return true
+	}
+	if v4 := ip.To4(); v4 != nil {
+		return alwaysDenied4(v4)
+	}
+	ip16 := ip.To16()
+	if ip16 == nil {
+		return true
+	}
+	if v4 := embedded4(ip16); v4 != nil {
+		return alwaysDenied4(v4)
+	}
+	return ip.IsUnspecified() || ip.IsMulticast() || siteLocal(ip16)
+}
+
+// Private reports whether ip is loopback, private, link-local, or CGNAT.
+// IPv6 addresses that embed an IPv4 address are judged by that IPv4 address.
+func Private(ip net.IP) bool {
+	if ip == nil {
+		return false
+	}
+	if ip.IsLoopback() || ip.IsLinkLocalUnicast() || ip.IsPrivate() {
+		return true
+	}
+	if v4 := ip.To4(); v4 != nil {
+		return cgnat(v4)
+	}
+	ip16 := ip.To16()
+	if ip16 == nil {
+		return false
+	}
+	if v4 := embedded4(ip16); v4 != nil {
+		return private4(v4)
+	}
+	return false
+}
+
+// EmbeddedIPv4 returns the IPv4 address carried by an IPv4, IPv4-mapped,
+// NAT64, 6to4, or IPv4-compatible address. Other addresses return nil.
+func EmbeddedIPv4(ip net.IP) net.IP {
+	if ip == nil {
+		return nil
+	}
+	if v4 := ip.To4(); v4 != nil {
+		return v4
+	}
+	ip16 := ip.To16()
+	if ip16 == nil {
+		return nil
+	}
+	return embedded4(ip16)
+}
+
+func alwaysDenied4(ip net.IP) bool {
+	if ip == nil || ip.Equal(net.IPv4bcast) {
+		return true
+	}
+	return ip[0] == 0 ||
+		ip[0] >= 240 ||
+		(ip[0] == 192 && ip[1] == 0 && ip[2] == 0) ||
+		(ip[0] == 198 && (ip[1] == 18 || ip[1] == 19)) ||
+		ip.IsMulticast() ||
+		ip.IsUnspecified()
+}
+
+func private4(ip net.IP) bool {
+	if ip == nil {
+		return false
+	}
+	return ip.IsLoopback() || ip.IsLinkLocalUnicast() || ip.IsPrivate() || cgnat(ip)
+}
+
+func cgnat(ip net.IP) bool {
+	return ip != nil && ip[0] == 100 && ip[1] >= 64 && ip[1] <= 127
+}
+
+func siteLocal(ip16 net.IP) bool {
+	return ip16 != nil && ip16[0] == 0xfe && ip16[1]&0xc0 == 0xc0
+}
+
 // Allowed reports whether ip is a public unicast address that federation
 // may dial. Loopback, private, link-local, metadata, and other special-use
 // ranges are refused. IPv6 addresses that embed an IPv4 address are judged

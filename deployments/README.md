@@ -311,6 +311,8 @@ auto-generated `federation.key` in the data directory. The file mode is
 pinned as `origin=pubkey`. `SURFACE_FEDERATION_BLOCK` lists blocked
 origins. The connector enforces those lists on inbound `/fed/v1/`
 requests and on outbound lookup, prekey, connect, and ICE calls.
+Inbound `/fed/v1/` requests are also capped per source host, or per
+IPv6 `/64`, before the body is read or the signature is checked.
 A refused origin returns 403 and is not contacted. Connector-to-connector
 calls use signed `/fed/v1/` headers and do not follow redirects.
 Outbound dials refuse loopback, private, link-local, and metadata

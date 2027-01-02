@@ -19,15 +19,21 @@ import (
 )
 
 const (
-	challengeTTL    = 60 * time.Second
-	sessionTTL      = 10 * time.Minute
-	maxChallenges   = 4096
-	sessionMACLabel = "surface-session-v1"
-	sessionTokenSep = "."
+	challengeTTL     = 60 * time.Second
+	sessionTTL       = 5 * time.Minute
+	sessionGrace     = 30 * time.Second
+	maxChallenges    = 4096
+	maxRotatedTokens = 4096
+	sessionMACLabel  = "surface-session-v1"
+	sessionTokenSep  = "."
 	// SessionHeader carries the short-lived per-identity session token.
 	SessionHeader = "X-Surface-Session"
 	// MailboxKeyHeader carries the mailbox public key that owns a slot or drop.
 	MailboxKeyHeader = "X-Surface-Mailbox-Key"
+	// SessionRotateHeader returns a fresh session token after half-life.
+	SessionRotateHeader = "Surface-Session-Token"
+	// SessionRotateExpHeader returns the rotated token expiry as RFC3339.
+	SessionRotateExpHeader = "Surface-Session-Expires"
 )
 
 type challenge struct {
@@ -158,49 +164,50 @@ func sessionMAC(secret []byte, payload string) []byte {
 	return m.Sum(nil)
 }
 
-func sessionIdentity(secret []byte, token string, now time.Time) (string, bool) {
-	pub, _, ok := parseSession(secret, token, now)
-	return pub, ok
+func parseSession(secret []byte, token string, now time.Time) (string, string, bool) {
+	pub, mailbox, _, ok := parseSessionExp(secret, token, now)
+	return pub, mailbox, ok
 }
 
-func parseSession(secret []byte, token string, now time.Time) (string, string, bool) {
+func parseSessionExp(secret []byte, token string, now time.Time) (string, string, time.Time, bool) {
 	if len(secret) == 0 || token == "" {
-		return "", "", false
+		return "", "", time.Time{}, false
 	}
 	payloadB64, macB64, ok := strings.Cut(token, sessionTokenSep)
 	if !ok || payloadB64 == "" || macB64 == "" || strings.Contains(macB64, sessionTokenSep) {
-		return "", "", false
+		return "", "", time.Time{}, false
 	}
 	payload, err := base64.RawURLEncoding.DecodeString(payloadB64)
 	if err != nil {
-		return "", "", false
+		return "", "", time.Time{}, false
 	}
 	gotMAC, err := base64.RawURLEncoding.DecodeString(macB64)
 	if err != nil || len(gotMAC) != sha256.Size {
-		return "", "", false
+		return "", "", time.Time{}, false
 	}
 	wantMAC := sessionMAC(secret, string(payload))
 	if !hmac.Equal(wantMAC, gotMAC) {
-		return "", "", false
+		return "", "", time.Time{}, false
 	}
 	pub, rest, ok := strings.Cut(string(payload), sessionTokenSep)
 	if !ok || pub == "" || !session.ValidPublic(pub) {
-		return "", "", false
+		return "", "", time.Time{}, false
 	}
 	expText, mailboxKey, _ := strings.Cut(rest, sessionTokenSep)
 	expUnix, err := strconv.ParseInt(expText, 10, 64)
 	if err != nil {
-		return "", "", false
+		return "", "", time.Time{}, false
 	}
-	if !now.Before(time.Unix(expUnix, 0)) {
-		return "", "", false
+	exp := time.Unix(expUnix, 0)
+	if !now.Before(exp) {
+		return "", "", time.Time{}, false
 	}
 	if mailboxKey != "" {
 		if _, err := mailboxclient.ParseRecipientKey(mailboxKey); err != nil {
-			return "", "", false
+			return "", "", time.Time{}, false
 		}
 	}
-	return pub, mailboxKey, true
+	return pub, mailboxKey, exp, true
 }
 
 type challengeRequest struct {
@@ -236,6 +243,9 @@ func (h *Handlers) ensureAuth() {
 	h.authOnce.Do(func() {
 		if h.challenges == nil {
 			h.challenges = newChallengeBook()
+		}
+		if h.rotated == nil {
+			h.rotated = newRotatedBook()
 		}
 		if len(h.sessionSecret) == 0 {
 			secret, err := newSessionSecret()
@@ -338,23 +348,133 @@ func (h *Handlers) requestSession(r *http.Request) string {
 	return strings.TrimSpace(r.Header.Get(SessionHeader))
 }
 
-func (h *Handlers) sessionFromRequest(r *http.Request) (string, bool) {
-	h.ensureAuth()
-	return sessionIdentity(h.sessionSecret, h.requestSession(r), h.clock())
+func (h *Handlers) sessionFromRequest(w http.ResponseWriter, r *http.Request) (string, bool) {
+	id, _, ok := h.acceptSession(w, h.requestSession(r))
+	return id, ok
 }
 
-func (h *Handlers) sessionMailbox(r *http.Request) (string, string, bool) {
-	h.ensureAuth()
-	return parseSession(h.sessionSecret, h.requestSession(r), h.clock())
+func (h *Handlers) sessionMailbox(w http.ResponseWriter, r *http.Request) (string, string, bool) {
+	return h.acceptSession(w, h.requestSession(r))
 }
 
 func (h *Handlers) requireSession(w http.ResponseWriter, r *http.Request, op string) (string, bool) {
-	id, ok := h.sessionFromRequest(r)
+	id, ok := h.sessionFromRequest(w, r)
 	if !ok {
 		h.reject(w, http.StatusUnauthorized, op, "unauthorized")
 		return "", false
 	}
 	return id, true
+}
+
+func (h *Handlers) acceptSession(w http.ResponseWriter, token string) (string, string, bool) {
+	h.ensureAuth()
+	now := h.clock()
+	pub, mailbox, exp, ok := parseSessionExp(h.sessionSecret, token, now)
+	if !ok {
+		return "", "", false
+	}
+	id := sessionTokenID(token)
+	if rec, found := h.rotated.lookup(id, now); found {
+		if !now.Before(rec.graceUntil) {
+			return "", "", false
+		}
+		h.writeRotated(w, rec.next, rec.nextExp)
+		return pub, mailbox, true
+	}
+	if !now.Before(exp.Add(-sessionTTL / 2)) {
+		nextExp := now.Add(sessionTTL)
+		next := issueSessionTokenMailbox(h.sessionSecret, pub, mailbox, nextExp)
+		h.rotated.remember(id, rotatedRec{
+			graceUntil: now.Add(sessionGrace),
+			expires:    exp,
+			next:       next,
+			nextExp:    nextExp,
+		}, now)
+		h.writeRotated(w, next, nextExp)
+	}
+	return pub, mailbox, true
+}
+
+func (h *Handlers) writeRotated(w http.ResponseWriter, token string, exp time.Time) {
+	if w == nil || token == "" {
+		return
+	}
+	w.Header().Set(SessionRotateHeader, token)
+	w.Header().Set(SessionRotateExpHeader, exp.UTC().Format(time.RFC3339))
+}
+
+func sessionTokenID(token string) string {
+	sum := sha256.Sum256([]byte(token))
+	return base64.RawURLEncoding.EncodeToString(sum[:])
+}
+
+type rotatedRec struct {
+	graceUntil time.Time
+	expires    time.Time
+	next       string
+	nextExp    time.Time
+}
+
+type rotatedBook struct {
+	mu        sync.Mutex
+	byID      map[string]rotatedRec
+	lastSweep time.Time
+}
+
+func newRotatedBook() *rotatedBook {
+	return &rotatedBook{byID: make(map[string]rotatedRec)}
+}
+
+func (b *rotatedBook) lookup(id string, now time.Time) (rotatedRec, bool) {
+	if b == nil || id == "" {
+		return rotatedRec{}, false
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.sweepLocked(now)
+	rec, ok := b.byID[id]
+	return rec, ok
+}
+
+func (b *rotatedBook) remember(id string, rec rotatedRec, now time.Time) {
+	if b == nil || id == "" {
+		return
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.sweepLocked(now)
+	if _, exists := b.byID[id]; !exists && len(b.byID) >= maxRotatedTokens {
+		b.evictOldestLocked()
+	}
+	b.byID[id] = rec
+}
+
+func (b *rotatedBook) sweepLocked(now time.Time) {
+	if !b.lastSweep.IsZero() && !now.Before(b.lastSweep) && now.Sub(b.lastSweep) < time.Second {
+		return
+	}
+	b.lastSweep = now
+	for id, rec := range b.byID {
+		if !now.Before(rec.expires) {
+			delete(b.byID, id)
+		}
+	}
+}
+
+func (b *rotatedBook) evictOldestLocked() {
+	var oldestID string
+	var oldest time.Time
+	found := false
+	for id, rec := range b.byID {
+		if !found || rec.graceUntil.Before(oldest) || (rec.graceUntil.Equal(oldest) && id < oldestID) {
+			oldest = rec.graceUntil
+			oldestID = id
+			found = true
+		}
+	}
+	if found {
+		delete(b.byID, oldestID)
+	}
 }
 
 func (h *Handlers) requireIdentity(w http.ResponseWriter, r *http.Request, op, want string) (string, bool) {

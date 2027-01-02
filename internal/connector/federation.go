@@ -71,9 +71,12 @@ type fedService struct {
 type FedLimits struct {
 	originAllow int
 	identAllow  int
+	sourceAllow int
 	now         func() time.Time
 	origins     map[string][]time.Time
 	idents      map[string][]time.Time
+	sources     map[string][]time.Time
+	lastSweep   time.Time
 	mu          sync.Mutex
 }
 
@@ -88,10 +91,65 @@ func NewFedLimits(originAllow, identAllow int) *FedLimits {
 	return &FedLimits{
 		originAllow: originAllow,
 		identAllow:  identAllow,
+		sourceAllow: fedDefaultAllow,
 		now:         time.Now,
 		origins:     make(map[string][]time.Time),
 		idents:      make(map[string][]time.Time),
+		sources:     make(map[string][]time.Time),
 	}
+}
+
+// SetSourceAllow sets the per-source federation cap. Zero keeps the default.
+func (l *FedLimits) SetSourceAllow(n int) {
+	if l == nil {
+		return
+	}
+	if n <= 0 {
+		n = fedDefaultAllow
+	}
+	l.mu.Lock()
+	l.sourceAllow = n
+	l.mu.Unlock()
+}
+
+// AllowSource reports whether this source host may proceed.
+// A refused call does not occupy a slot. The map holds at most
+// maxLimitEntries ids, drops idle ids after the window, and evicts
+// the oldest id when the map is full.
+func (l *FedLimits) AllowSource(host string) bool {
+	if l == nil {
+		return true
+	}
+	host = sourceBucket(host)
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	now := l.clock()
+	l.maybeSweepSourcesLocked(now)
+	kept := sweep(l.sources[host], now)
+	allow := l.sourceAllow
+	if allow <= 0 {
+		allow = fedDefaultAllow
+	}
+	if len(kept) >= allow {
+		storeStamps(l.sources, host, kept)
+		return false
+	}
+	if l.sources == nil {
+		l.sources = make(map[string][]time.Time)
+	}
+	if _, ok := l.sources[host]; !ok && len(l.sources) >= maxLimitEntries {
+		evictOldest(l.sources, nil)
+	}
+	l.sources[host] = append(kept, now)
+	return true
+}
+
+func (l *FedLimits) maybeSweepSourcesLocked(now time.Time) {
+	if !l.lastSweep.IsZero() && !now.Before(l.lastSweep) && now.Sub(l.lastSweep) < sweepEvery {
+		return
+	}
+	l.lastSweep = now
+	sweepIdle(l.sources, now)
 }
 
 func (l *FedLimits) clock() time.Time {

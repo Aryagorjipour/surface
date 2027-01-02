@@ -72,60 +72,62 @@ type app struct {
 	directSecure  bool
 	directRoots   *x509.CertPool
 
-	mu               sync.Mutex
-	presence         string
-	fromKey          map[string]savedCaller
-	handIDs          map[string]handshakeBind
-	gate             *Gate
-	registry         *Registry
-	node             *conv.Node
-	attemptBudget    time.Duration
-	dialTimeout      time.Duration
-	acceptPoll       time.Duration
-	maxChats         int
-	maxNamed         bool
-	limitsRoot       string
-	savedPresent     bool
-	savedLimit       int
-	savedVersion     int
-	auditRows        []auditEntry
-	auditShow        int
-	limitWarn        string
-	limitLevel       toastLevel
-	limitToast       string
-	limitToasts      []string
-	punchAddr        string
-	relayAddr        string
-	stunURL          string
-	relayUser        string
-	relayPass        string
-	relayOnly        bool
-	out              io.Writer
-	deskCh           chan tea.Msg
-	box              *mailboxclient.Box
-	client           *connectorclient.Client
-	clientBase       string
-	labels           map[string]string
-	sessionToken     string
-	pinsRoot         string
-	channelsRoot     string
-	pinsLoaded       bool
-	pinnedKeys       map[string]struct{}
-	pinRedirects     map[string]string
-	pendingPins      map[string]pendingPin
-	verifiedPins     map[string]verifiedPin
-	knownV3          map[string]struct{}
-	livePQOnly       bool
-	liveNotes        []string
-	seenInvites      map[string]bool
-	heldInvites      map[string]savedCaller
-	warnedInvite     map[string]bool
-	refuseUnknown    bool
-	allowedNetworks  map[string]struct{}
-	identityMismatch bool
-	connectorOK      bool
-	channelMu        sync.Mutex
-	channelLocks     map[string]*sync.Mutex
+	mu                sync.Mutex
+	presence          string
+	fromKey           map[string]savedCaller
+	handIDs           map[string]handshakeBind
+	gate              *Gate
+	registry          *Registry
+	node              *conv.Node
+	attemptBudget     time.Duration
+	dialTimeout       time.Duration
+	acceptPoll        time.Duration
+	maxChats          int
+	maxNamed          bool
+	limitsRoot        string
+	savedPresent      bool
+	savedLimit        int
+	savedVersion      int
+	auditRows         []auditEntry
+	auditShow         int
+	limitWarn         string
+	limitLevel        toastLevel
+	limitToast        string
+	limitToasts       []string
+	punchAddr         string
+	relayAddr         string
+	stunURL           string
+	relayUser         string
+	relayPass         string
+	relayOnly         bool
+	out               io.Writer
+	deskCh            chan tea.Msg
+	box               *mailboxclient.Box
+	client            *connectorclient.Client
+	clientBase        string
+	labels            map[string]string
+	sessionToken      string
+	collectRefused    map[string]struct{}
+	collectRefusedIDs []string
+	pinsRoot          string
+	channelsRoot      string
+	pinsLoaded        bool
+	pinnedKeys        map[string]struct{}
+	pinRedirects      map[string]string
+	pendingPins       map[string]pendingPin
+	verifiedPins      map[string]verifiedPin
+	knownV3           map[string]struct{}
+	livePQOnly        bool
+	liveNotes         []string
+	seenInvites       map[string]bool
+	heldInvites       map[string]savedCaller
+	warnedInvite      map[string]bool
+	refuseUnknown     bool
+	allowedNetworks   map[string]struct{}
+	identityMismatch  bool
+	connectorOK       bool
+	channelMu         sync.Mutex
+	channelLocks      map[string]*sync.Mutex
 }
 
 func main() {
@@ -791,11 +793,44 @@ func (a *app) collect() {
 	})
 	a.openOfflineEnvelopes(envelopes)
 	if err != nil {
-		a.println("collect refused", mailboxclient.Class(err))
+		class := mailboxclient.Class(err)
+		if class == "unauth" {
+			for _, id := range box.LastUnauth() {
+				if a.noteCollectRefused(id.String()) {
+					a.println("collect refused", class)
+				}
+			}
+		} else {
+			a.println("collect refused", class)
+		}
 		if a.logger != nil {
-			a.logger.Warn("mailbox", "op", "collect", "class", mailboxclient.Class(err))
+			a.logger.Warn("mailbox", "op", "collect", "class", class)
 		}
 	}
+}
+
+const maxCollectRefused = 4096
+
+func (a *app) noteCollectRefused(id string) bool {
+	if a == nil || id == "" {
+		return true
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.collectRefused == nil {
+		a.collectRefused = make(map[string]struct{})
+	}
+	if _, seen := a.collectRefused[id]; seen {
+		return false
+	}
+	if len(a.collectRefusedIDs) >= maxCollectRefused {
+		oldest := a.collectRefusedIDs[0]
+		a.collectRefusedIDs = a.collectRefusedIDs[1:]
+		delete(a.collectRefused, oldest)
+	}
+	a.collectRefused[id] = struct{}{}
+	a.collectRefusedIDs = append(a.collectRefusedIDs, id)
+	return true
 }
 
 func (a *app) heartbeatLoop() {

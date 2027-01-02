@@ -4,12 +4,26 @@
 
 ### Security
 
+- `GET /pending` authenticates the session before it reads the `key` query. An unauthenticated request receives the same 401 whether or not `key` is present.
+- Mailbox `GET /mailbox/{slot}` checks the session before it parses the slot. An invalid session with an invalid slot returns the auth error.
+- Inbound `/fed/v1/` requests apply a per-source cap before the body is read or the signature is verified. IPv4 sources use the host. IPv6 sources share one bucket per `/64`. The source map holds at most 4096 ids, drops idle ids after 60 seconds, and evicts the oldest id when the map is full.
+- Session tokens last 5 minutes. When an authenticated request arrives with a token past half its life, the connector mints a fresh token and returns it in `Surface-Session-Token` and `Surface-Session-Expires`. The previous token stays valid for 30 seconds, then is refused. Rotated token ids are kept in a map of at most 4096 entries and dropped after the original expiry.
 - The TURN relay refuses `CreatePermission` and `ChannelBind` to loopback, unspecified, `0.0.0.0/8`, link-local, RFC1918, IPv6 unique-local, site-local `fec0::/10`, CGNAT `100.64.0.0/10`, multicast, reserved `240.0.0.0/4`, IETF `192.0.0.0/24`, benchmarking `198.18.0.0/15`, the relay's own public and listen addresses, and IPv4 embedded in mapped, NAT64, 6to4, or IPv4-compatible forms of those ranges. `--allow-private-peers` or `SURFACE_RELAY_ALLOW_PRIVATE_PEERS` lifts only the loopback, private, link-local, CGNAT, and self refusals.
 - Offline mailbox collect binds a held sender by the mailbox public key fingerprint. A peer held under an identity key or another local label can open mail sealed with the sender's local name. A drop that fails to open stays on the shelf until it expires, and `surface` prints `collect refused` with the error class. The version-2 blob format is unchanged, so v0.6.x and v0.7.0 senders stay compatible.
 - Live sessions delete acknowledged frames from the resend map and keep opened-frame hashes only for the last `ReplayWindow` (1024) sequences. A replay at or below `highest-ReplayWindow` is refused. Resume still applies the peer's highest displayed sequence as an ack, so `Pending` retransmits only frames the peer has not displayed.
 - The connector rate limiter drops idle source-host and identity-key entries after the 60 second window. The idle walk runs at most once per second. Each map holds at most 4096 ids. When a map is full, the id whose most recent stamp is oldest is evicted and the new id is admitted. IPv6 sources share one bucket per `/64`. IPv4-mapped addresses use the IPv4 bucket.
 - Federation outbound lookup, prekey, connect, and ICE calls now enforce `SURFACE_FEDERATION_ALLOW` and `SURFACE_FEDERATION_BLOCK` before any request. A refused origin returns 403 and is not contacted. Origins must be `http` or `https` with no userinfo, and the connector compares a canonical scheme and host:port to the lists. Remote lookup and prekey responses must bind the returned key and identity to the requested pubkey, otherwise the connector returns 502. Federation HTTP clients do not follow redirects. A 3xx response is a 502 failure.
 - Federation dials refuse loopback, private, link-local, metadata, and other special-use addresses, including IPv6 forms that embed those IPv4 addresses. The check runs on the resolved IP at connect time. Lab or LAN federation needs `--federation-allow-private` or `SURFACE_FEDERATION_ALLOW_PRIVATE=1`. Federation HTTP clients ignore `HTTP_PROXY`, `HTTPS_PROXY`, and other proxy environment variables.
+
+### Fixed
+
+- A path-like `my-key` argument now reports `my-key` instead of `SURFACE_IDENTITY_SEED`.
+- `surface` prints `collect refused unauth` once per unopenable drop id. The drop still stays on the shelf until it expires. The printed-id set holds at most 4096 ids.
+
+### Changed
+
+- Session token lifetime is 5 minutes. `pkg/connectorclient` swaps to a rotated token from the response headers and, on HTTP 401, runs the existing challenge flow once and retries the request once.
+- The relay peer deny list lives in `internal/netguard`. Relay semantics are unchanged: unspecified, `0.0.0.0/8`, multicast, `240.0.0.0/4`, `192.0.0.0/24`, `198.18.0.0/15`, and `fec0::/10` stay refused even with `--allow-private-peers`.
 
 ## [0.7.0] - 2027-01-02
 

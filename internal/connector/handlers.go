@@ -91,6 +91,9 @@ type Handlers struct {
 	prekeyRedis    *RedisCache
 	channels       *channelsService
 	federation     *fedService
+	rotated        *rotatedBook
+	fedSources     *FedLimits
+	fedSourceOnce  sync.Once
 }
 
 // NewHandlers returns handlers backed by presence and an optional request log.
@@ -408,8 +411,7 @@ func (h *Handlers) handleUpsertPeer(w http.ResponseWriter, r *http.Request) {
 	if token == "" {
 		token = h.requestSession(r)
 	}
-	h.ensureAuth()
-	id, sessionMailbox, ok := parseSession(h.sessionSecret, token, h.clock())
+	id, sessionMailbox, ok := h.acceptSession(w, token)
 	if !ok {
 		h.reject(w, http.StatusUnauthorized, "register", "unauthorized")
 		return
@@ -693,6 +695,10 @@ func (h *Handlers) pendingCount() int {
 }
 
 func (h *Handlers) handlePending(w http.ResponseWriter, r *http.Request) {
+	id, ok := h.requireSession(w, r, "pending")
+	if !ok {
+		return
+	}
 	key := r.URL.Query().Get("key")
 	if key == "" {
 		h.reject(w, http.StatusBadRequest, "pending", "key query param required")
@@ -702,7 +708,8 @@ func (h *Handlers) handlePending(w http.ResponseWriter, r *http.Request) {
 		h.reject(w, fault.Status, "pending", fault.Phrase)
 		return
 	}
-	if _, ok := h.requireIdentity(w, r, "pending", key); !ok {
+	if id != key {
+		h.reject(w, http.StatusForbidden, "pending", "forbidden")
 		return
 	}
 	if !h.lim().AllowKey(key) {
@@ -750,7 +757,7 @@ func (h *Handlers) commitDecision(w http.ResponseWriter, r *http.Request, action
 		h.reject(w, fault.Status, action, fault.Phrase)
 		return
 	}
-	identity, sessionOK := h.sessionFromRequest(r)
+	identity, sessionOK := h.sessionFromRequest(w, r)
 	if !sessionOK {
 		h.reject(w, http.StatusUnauthorized, action, "unauthorized")
 		return
@@ -821,7 +828,7 @@ func (h *Handlers) handleRequestStatus(w http.ResponseWriter, r *http.Request) {
 		h.reject(w, fault.Status, "status", fault.Phrase)
 		return
 	}
-	identity, sessionOK := h.sessionFromRequest(r)
+	identity, sessionOK := h.sessionFromRequest(w, r)
 	if !sessionOK {
 		h.reject(w, http.StatusUnauthorized, "status", "unauthorized")
 		return
