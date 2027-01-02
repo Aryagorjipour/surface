@@ -168,6 +168,27 @@ func TestWSUnreadPeerSurvivesKeepalive(t *testing.T) {
 	}
 }
 
+func TestWSReadTimeoutClosesAbandonedTransport(t *testing.T) {
+	before := runtime.NumGoroutine()
+	server, client := wsAdapterPair(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	if _, err := server.Read(ctx); err == nil {
+		t.Fatal("timed-out read succeeded")
+	}
+	if err := client.Close(); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(time.Second)
+	for time.Now().Before(deadline) {
+		if runtime.NumGoroutine() <= before+2 {
+			return
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	t.Fatalf("goroutines after read timeout: before %d after %d", before, runtime.NumGoroutine())
+}
+
 func TestWSCloseStopsKeepaliveGoroutine(t *testing.T) {
 	shortenWSTimings(t, 30*time.Millisecond, 20*time.Millisecond, 0)
 	before := runtime.NumGoroutine()

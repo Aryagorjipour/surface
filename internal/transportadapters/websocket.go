@@ -74,6 +74,11 @@ func SetTestWSTimings(ping, pong, write time.Duration) func() {
 // coder/websocket delivers pongs only while a Read is active. The adapter
 // keeps that Read in flight from wrap until Close, so handshake handoff,
 // resume, and an idle chat all process pings and pongs.
+//
+// A cancelled or timed-out Read closes the connection, matching the previous
+// adapter contract. A consumer that stops reading for longer than the pong
+// budget, while the peer keeps sending more than 16 frames, fills the pump
+// buffer and is closed by the keepalive. The chat read loop always reads.
 type WebSocket struct {
 	conn    *websocket.Conn
 	stop    chan struct{}
@@ -146,6 +151,10 @@ func (w *WebSocket) Read(ctx context.Context) ([]byte, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	if err := ctx.Err(); err != nil {
+		_ = w.Close()
+		return nil, err
+	}
 	select {
 	case frame, ok := <-w.frames:
 		if !ok {
@@ -156,6 +165,7 @@ func (w *WebSocket) Read(ctx context.Context) ([]byte, error) {
 	}
 	select {
 	case <-ctx.Done():
+		_ = w.Close()
 		return nil, ctx.Err()
 	case frame, ok := <-w.frames:
 		if !ok {
