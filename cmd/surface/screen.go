@@ -982,47 +982,16 @@ func reduceCompose(s screen, k tea.KeyMsg) (screen, intent, tea.Cmd) {
 			s.hint = "unknown command"
 			return s, intent{}, nil
 		}
-		if s.composeSendBlocked(line) && !parsed.command {
-			next, cmd := s.pushToast(toastError, sendBlockedToast(blockedNamesFromScreen(s), s.ascii))
-			return next, intent{}, cmd
-		}
-		if id := s.showingChannel(); id != "" && !parsed.command && !parsed.literal {
-			ch, _ := s.channelByID(id)
-			if !s.channelWritable(ch) {
-				s.hint = s.readOnlyPlaceholder()
-				return s, intent{}, nil
-			}
-			if s.composeSendBlocked(line) {
-				next, cmd := s.pushToast(toastError, sendBlockedToast(blockedNamesFromScreen(s), s.ascii))
-				return next, intent{}, cmd
-			}
+		if parsed.command {
 			s.compose = ""
 			s.cursor = 0
-			return s, intent{line: "channel send " + id + " " + parsed.text}, nil
-		}
-		if s.active.kind == viewAsync && !parsed.command && !parsed.literal {
-			if !s.snap.mailboxOn && s.app != nil {
-				s.hint = "start error: mailbox is off"
-				return s, intent{}, nil
+			if s.phase != phaseChat && strings.HasPrefix(parsed.text, "connect ") {
+				s.phase = phaseConnecting
+				s.hint = "connecting"
 			}
-			s.compose = ""
-			s.cursor = 0
-			return s, intent{line: "start " + s.active.id + " " + parsed.text}, nil
+			return s, intent{line: parsed.text}, nil
 		}
-		s.compose = ""
-		s.cursor = 0
-		out := parsed.text
-		if parsed.literal {
-			out = parsed.text
-		}
-		if s.showingLive() && !parsed.command {
-			return s, intent{line: out}, nil
-		}
-		if s.phase != phaseChat && strings.HasPrefix(out, "connect ") {
-			s.phase = phaseConnecting
-			s.hint = "connecting"
-		}
-		return s, intent{line: out}, nil
+		return s.submitActiveMessage(line, parsed.text)
 	case "backspace":
 		s = s.deleteBack()
 	case "left":
@@ -1046,6 +1015,47 @@ func reduceCompose(s screen, k tea.KeyMsg) (screen, intent, tea.Cmd) {
 			}
 		}
 	}
+	return s, intent{}, nil
+}
+
+func (s screen) submitActiveMessage(line, text string) (screen, intent, tea.Cmd) {
+	if id := s.showingChannel(); id != "" {
+		ch, _ := s.channelByID(id)
+		if !s.channelWritable(ch) {
+			s.hint = s.readOnlyPlaceholder()
+			return s, intent{}, nil
+		}
+		if s.composeSendBlocked(line) {
+			next, cmd := s.pushToast(toastError, sendBlockedToast(blockedNamesFromScreen(s), s.ascii))
+			return next, intent{}, cmd
+		}
+		s.compose = ""
+		s.cursor = 0
+		return s, intent{line: "channel send " + id + " " + text}, nil
+	}
+	if s.active.kind == viewAsync {
+		if s.composeSendBlocked(line) {
+			next, cmd := s.pushToast(toastError, sendBlockedToast(blockedNamesFromScreen(s), s.ascii))
+			return next, intent{}, cmd
+		}
+		if !s.snap.mailboxOn && s.app != nil {
+			s.hint = "start error: mailbox is off"
+			return s, intent{}, nil
+		}
+		s.compose = ""
+		s.cursor = 0
+		return s, intent{line: "start " + s.active.id + " " + text}, nil
+	}
+	if s.showingLive() || (s.phase == phaseChat && s.active.kind != viewChannel && s.active.kind != viewAsync) {
+		if s.composeSendBlocked(line) {
+			next, cmd := s.pushToast(toastError, sendBlockedToast(blockedNamesFromScreen(s), s.ascii))
+			return next, intent{}, cmd
+		}
+		s.compose = ""
+		s.cursor = 0
+		return s, intent{line: text}, nil
+	}
+	s.hint = "unknown command"
 	return s, intent{}, nil
 }
 

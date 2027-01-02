@@ -249,6 +249,93 @@ func TestChannelVerbsDispatch(t *testing.T) {
 	}
 }
 
+func submitCompose(s screen, text string) (screen, intent, tea.Cmd) {
+	s.focus = focusCompose
+	s.compose = text
+	s.cursor = graphemeCount(text)
+	return reduce(s, key("enter"))
+}
+
+func TestLiteralAndPlainLinesStayOnActiveView(t *testing.T) {
+	self := testPublic(t)
+	other := testPublic(t)
+	live := deskSnapshot{
+		ownKey:      self,
+		focused:     true,
+		focusedPeer: other,
+		liveIDs:     map[string]ConvID{other: "req-other"},
+		mailboxOn:   true,
+	}
+
+	sub := newScreen(nil)
+	sub.snap = live
+	sub.snap.channels = []channelSnap{{
+		id: "news", label: "news", mode: "broadcast", membersOK: true, roleOK: true,
+		members: []string{self, other}, publishers: []string{other},
+	}}
+	sub.active = viewRef{kind: viewChannel, id: "news"}
+	sub.openChannel = "news"
+	blocked, in, _ := submitCompose(sub, "::x")
+	if in.line != "" {
+		t.Fatalf("subscriber literal dispatched %q", in.line)
+	}
+	if blocked.compose != "::x" {
+		t.Fatalf("subscriber draft %q", blocked.compose)
+	}
+
+	group := newScreen(nil)
+	group.snap = live
+	group.snap.channels = []channelSnap{{
+		id: "team", label: "team", mode: "group", membersOK: true, roleOK: true,
+		members: []string{self, other},
+	}}
+	group.active = viewRef{kind: viewChannel, id: "team"}
+	group.openChannel = "team"
+	_, in, _ = submitCompose(group, "::x")
+	if in.line != "channel send team :x" {
+		t.Fatalf("channel literal %q", in.line)
+	}
+	_, in, _ = submitCompose(group, "hello")
+	if in.line != "channel send team hello" {
+		t.Fatalf("channel plain %q", in.line)
+	}
+
+	async := newScreen(nil)
+	async.snap = live
+	async.active = viewRef{kind: viewAsync, id: self}
+	_, in, _ = submitCompose(async, "::x")
+	if in.line != "start "+self+" :x" {
+		t.Fatalf("async literal %q", in.line)
+	}
+	_, in, _ = submitCompose(async, "hello")
+	if in.line != "start "+self+" hello" {
+		t.Fatalf("async plain %q", in.line)
+	}
+
+	chat := newScreen(nil)
+	chat.snap = live
+	chat.active = viewRef{kind: viewLive, id: other}
+	chat.phase = phaseChat
+	_, in, _ = submitCompose(chat, "::x")
+	if in.line != ":x" {
+		t.Fatalf("live literal %q", in.line)
+	}
+
+	lobby := newScreen(nil)
+	lobby.snap = live
+	refused, in, _ := submitCompose(lobby, "::x")
+	if in.line != "" {
+		t.Fatalf("lobby literal dispatched %q", in.line)
+	}
+	if refused.compose != "::x" || refused.hint != "unknown command" {
+		t.Fatalf("lobby refuse %+v %q", refused, refused.hint)
+	}
+	_, in, _ = submitCompose(lobby, "hello")
+	if in.line != "" {
+		t.Fatalf("lobby plain dispatched %q", in.line)
+	}
+}
+
 func TestDeskCommandPrefixes(t *testing.T) {
 	if got := parseDeskLine("::hello"); !got.literal || got.text != ":hello" {
 		t.Fatalf("literal %+v", got)
