@@ -45,7 +45,7 @@ func (h *Handlers) MountMailbox(ctx context.Context, mux *http.ServeMux, ttl, ev
 }
 
 func (h *Handlers) requireMailboxOwner(w http.ResponseWriter, r *http.Request, op string, slot mailboxclient.Slot) bool {
-	_, mailboxKey, ok := h.sessionMailbox(r)
+	_, mailboxKey, ok := h.sessionMailbox(w, r)
 	if !ok {
 		h.reject(w, http.StatusUnauthorized, op, "unauthorized")
 		return false
@@ -71,7 +71,7 @@ func (h *Handlers) requireMailboxOwner(w http.ResponseWriter, r *http.Request, o
 
 func (h *Handlers) stageDrop(shelf *mailbox.Shelf) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		_, mailboxKey, ok := h.sessionMailbox(r)
+		_, mailboxKey, ok := h.sessionMailbox(w, r)
 		if !ok {
 			h.reject(w, http.StatusUnauthorized, "stage", "unauthorized")
 			return
@@ -119,6 +119,10 @@ func (h *Handlers) stageDrop(shelf *mailbox.Shelf) http.HandlerFunc {
 
 func (h *Handlers) pullSlot(shelf *mailbox.Shelf) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
+		if _, _, ok := h.sessionMailbox(w, r); !ok {
+			h.reject(w, http.StatusUnauthorized, "pull", "unauthorized")
+			return
+		}
 		slot, err := mailboxclient.ParseSlot(r.PathValue("slot"))
 		if err != nil {
 			h.reject(w, mailboxHTTPStatus(err), "pull", mailboxclient.Class(err))

@@ -63,3 +63,35 @@ func TestAllowed(t *testing.T) {
 		t.Fatal("nil ip allowed")
 	}
 }
+
+func TestAlwaysDeniedAndPrivate(t *testing.T) {
+	denied := []string{"0.0.0.0", "0.1.2.3", "224.0.0.1", "240.0.0.1", "255.255.255.255", "192.0.0.1", "198.18.0.1", "fec0::1", "::", "::1", "ff02::1"}
+	for _, raw := range denied {
+		ip := net.ParseIP(raw)
+		if !AlwaysDenied(ip) {
+			t.Errorf("AlwaysDenied(%s)=false", raw)
+		}
+	}
+	priv := []string{"127.0.0.1", "10.0.0.1", "192.168.1.1", "169.254.1.1", "100.64.0.1", "fc00::1", "fe80::1"}
+	for _, raw := range priv {
+		ip := net.ParseIP(raw)
+		if AlwaysDenied(ip) {
+			t.Errorf("AlwaysDenied(%s)=true", raw)
+		}
+		if !Private(ip) {
+			t.Errorf("Private(%s)=false", raw)
+		}
+	}
+	if !Private(net.ParseIP("::1")) {
+		t.Fatal("Private(::1)=false")
+	}
+	if AlwaysDenied(nil) != true || Private(nil) {
+		t.Fatal("nil ip")
+	}
+	if !Private(net.ParseIP("64:ff9b::10.0.0.1")) {
+		t.Fatal("embedded private")
+	}
+	if !AlwaysDenied(net.ParseIP("64:ff9b::192.0.0.1")) {
+		t.Fatal("embedded always denied")
+	}
+}

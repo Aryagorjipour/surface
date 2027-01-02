@@ -65,6 +65,10 @@ func (h *Handlers) registerFed(mux *http.ServeMux) {
 func (h *Handlers) routeFed(mux *http.ServeMux, pattern, op string, fn http.HandlerFunc) {
 	mux.HandleFunc(pattern, func(w http.ResponseWriter, r *http.Request) {
 		h.withSpan(pattern, w, r, func(w http.ResponseWriter, r *http.Request) {
+			if !h.allowFedSource(r) {
+				h.reject(w, http.StatusTooManyRequests, op, "too many requests")
+				return
+			}
 			body, ok := h.readFedBody(w, r, op)
 			if !ok {
 				return
@@ -113,6 +117,25 @@ func fedOrigin(r *http.Request) string {
 	}
 	origin, _ := r.Context().Value(fedOriginKey{}).(string)
 	return origin
+}
+
+func (h *Handlers) allowFedSource(r *http.Request) bool {
+	host := SourceHost("")
+	if r != nil {
+		host = SourceHost(r.RemoteAddr)
+	}
+	if fed := h.fed(); fed != nil && fed.limits != nil {
+		return fed.limits.AllowSource(host)
+	}
+	if h == nil {
+		return true
+	}
+	h.fedSourceOnce.Do(func() {
+		if h.fedSources == nil {
+			h.fedSources = NewFedLimits(fedDefaultAllow, fedDefaultAllow)
+		}
+	})
+	return h.fedSources.AllowSource(host)
 }
 
 func (h *Handlers) readFedBody(w http.ResponseWriter, r *http.Request, op string) ([]byte, bool) {

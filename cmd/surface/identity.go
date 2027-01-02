@@ -42,7 +42,7 @@ func loadSessionIdentity(lookup func(string) (string, bool), myKey string) (*ecd
 		return priv, id, nil
 	}
 	if myKey == "" || myKey != filepath.Base(myKey) {
-		return nil, nil, errors.New("SURFACE_IDENTITY_SEED")
+		return nil, nil, errors.New("my-key")
 	}
 	dir := "surface-identity"
 	if err := os.MkdirAll(dir, 0o700); err != nil {
