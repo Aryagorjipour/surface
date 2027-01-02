@@ -80,7 +80,7 @@ An S09 `store.json` without PQ fields loads, generates a signed ML-KEM-1024 prek
 
 `byID` keeps those same request fields for the request lifetime. `byToKey` keeps the ids for each target. A restart drops this memory. With Redis off, the memory is the only copy of a pending request.
 
-The rate limiter also keeps request times in the process. Redis is not required for these limits. The public-network defaults are 60 requests per source host and 60 requests per identity key in a 60 second window. Those allowances cover `POST /auth/challenge`, `POST /auth/verify`, `POST /peers`, `GET /peers/{key}`, ICE signaling routes, punch HTTP routes, and UDP punch ticket observations. The dev compose file sets `SURFACE_SOURCE_ALLOWANCE` to 240.
+The rate limiter also keeps request times in the process. Redis is not required for these limits. The public-network defaults are 60 requests per source host and 60 requests per identity key in a 60 second window. Those allowances cover `POST /auth/challenge`, `POST /auth/verify`, `POST /peers`, `GET /peers/{key}`, ICE signaling routes, punch HTTP routes, and UDP punch ticket observations. The source-host map and the identity-key map each drop an idle id after that window and hold at most 4096 ids. A new id that would exceed the cap is refused. The dev compose file sets `SURFACE_SOURCE_ALLOWANCE` to 240.
 
 Proof-of-possession challenges stay in process memory. Each challenge holds an id, a nonce, the client public key, and an ephemeral X25519 private key. A challenge is single-use and expires after 60 seconds. The map holds at most 4096 live challenges. A restart drops every challenge.
 

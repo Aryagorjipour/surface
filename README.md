@@ -40,6 +40,8 @@ Hybrid post-quantum protection (`ML-KEM-1024`) covers the live 1:1 `wire-v3` han
 
 The full per-path matrix is in [SECURITY.md](SECURITY.md). Bundle-size and handshake-latency numbers for the async hybrid path are in [docs/reviews/s10-pq-measurements.md](docs/reviews/s10-pq-measurements.md): a prekey bundle with one one-time prekey grows from `200 B` to `1,836 B`, and the median handshake delta is `+0.13 ms`. Live handshake sizes are in [docs/reviews/s15-wire-v3-bench.md](docs/reviews/s15-wire-v3-bench.md). MLS suite 1 stays classical. Post-quantum MLS remains a separate tracking item in [docs/reviews/s15-pq-mls-tracking.md](docs/reviews/s15-pq-mls-tracking.md).
 
+A live session keeps opened-frame hashes for the last 1024 sequences and refuses an older replay. The connector rate limiter drops idle source and key entries after 60 seconds and holds at most 4096 ids in each map. A new id past that cap receives `429 Too Many Requests`.
+
 ## Run
 
 The dev stack, stage, and production steps are in [deployments/README.md](deployments/README.md). `just help` prints the same guide.

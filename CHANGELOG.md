@@ -5,6 +5,8 @@
 ### Security
 
 - Offline mailbox collect binds a held sender by the mailbox public key fingerprint. A peer held under an identity key or another local label can open mail sealed with the sender's local name. A drop that fails to open stays on the shelf until it expires, and `surface` prints `collect refused` with the error class. The version-2 blob format is unchanged, so v0.6.x and v0.7.0 senders stay compatible.
+- Live sessions delete acknowledged frames from the resend map and keep opened-frame hashes only for the last `ReplayWindow` (1024) sequences. A replay at or below `highest-ReplayWindow` is refused. Resume still applies the peer's highest displayed sequence as an ack, so `Pending` retransmits only frames the peer has not displayed.
+- The connector rate limiter drops idle source-host and identity-key entries after the 60 second window. Each map holds at most 4096 ids. A new id that would exceed that cap is refused with `429 Too Many Requests`.
 
 ## [0.7.0] - 2027-01-02
 

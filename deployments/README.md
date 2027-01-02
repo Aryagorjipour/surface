@@ -122,7 +122,10 @@ An omitted join token leaves the connector in open public mode.
 
 The public-network rate-limit defaults are 60 requests per source host
 and 60 requests per identity key in a 60 second window. Those limits
-cover auth, registration, lookup, and punch.
+cover auth, registration, lookup, and punch. Idle source and key
+entries leave the limiter maps after that window. Each map holds at
+most 4096 ids. A new id that would exceed that cap receives
+`429 Too Many Requests`.
 
 ```sh
 export SURFACE_TURSO_URL=libsql://example
