@@ -6,6 +6,7 @@
 
 - `pkg/connectorclient` and `pkg/mailboxclient` adopt a rotated session token only when `Surface-Session-Expires` is strictly after the expiry already stored. A delayed response from before a rotation cannot replace a newer token with an older one. `mailboxclient.SetSession` stores the token and its expiry together, and `surface` passes the expiry the connector client already holds.
 - When channels are enabled, the connector creates SQLite tables `ds_key_packages`, `ds_channels`, `ds_handshake`, and `ds_messages` at start. The same migration still runs on the first Delivery Service request and stays idempotent. With channels disabled, those tables are not created.
+- The `surface` direct WebSocket listener closes an upgraded peer that does not complete the session handshake within 15 seconds. Accepted and dialed WebSocket transports send a ping every 30 seconds and close the connection if the pong does not arrive within 10 seconds. Each WebSocket write has a 10 second budget. A live chat with no user messages stays open.
 
 ### Documentation
 

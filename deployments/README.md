@@ -372,7 +372,10 @@ Direct sockets stay cleartext unless you pass `--direct-cert` and
 refused unless you pass `--insecure` or set `SURFACE_INSECURE`. The
 just recipes do not pass those flags. The default listen address is
 loopback. The direct listener closes a connection that does not finish
-request headers within 5 seconds.
+request headers within 5 seconds. After upgrade, a peer that does not
+complete the session handshake within 15 seconds is closed. WebSocket
+transports ping every 30 seconds with a 10 second pong budget, and each
+write has a 10 second budget.
 
 ## When these pages change
 

@@ -509,15 +509,16 @@ func wsPair(t *testing.T) (transport.Transport, transport.Transport) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = client.Close(websocket.StatusNormalClosure, "") })
 	var server *websocket.Conn
 	select {
 	case server = <-got:
 	case <-ctx.Done():
 		t.Fatal("server accept")
 	}
-	t.Cleanup(func() { _ = server.Close(websocket.StatusNormalClosure, "") })
-	return transportadapters.WrapWebSocket(client), transportadapters.WrapWebSocket(server)
+	left, right := transportadapters.WrapWebSocket(client), transportadapters.WrapWebSocket(server)
+	t.Cleanup(func() { _ = left.Close() })
+	t.Cleanup(func() { _ = right.Close() })
+	return left, right
 }
 
 func testHandshake(t *testing.T) (session.HandshakeKey, string) {
