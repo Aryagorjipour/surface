@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+## [0.6.0] - 2027-01-02
+
+**The Honest Desk**
+
+This release covers S13 (per-path post-quantum vs classical limits in `SECURITY.md` and `README.md`), M2 (persisted pending pins and offline session crypto modes, plus pure View snapshots), M3 (crypto and verification badges and a fail-closed key-change send gate), and M4 (unified Lobby/Peers/Channels pane, first-run onboarding, and `?`/`F1` help with `F2` details). Hybrid `ML-KEM-1024` still covers default offline start and the hybrid mailbox wrap. Live `wire-v2` chats, pairwise groups, and MLS suite 1 stay classical. The Double Ratchet after hybrid start and identity/prekey signatures also stay classical.
+
 ### Added
 
 - The desk shows each conversation's crypto mode from recorded state: live `wire-v2 · classical X25519 · live`, async `PQXDH · hybrid start · classical ratchet`, classic fallback `! X3DH · classical fallback`, `async · crypto unknown` when an older session has no stored mode, and `MLS-classical` for shared MLS channels.
@@ -206,7 +212,8 @@ First public release.
 - After both peers accept, they talk directly.
 - A local run of the connector is published under `deployments/`, with a cache and a secret store beside it. The chat program itself is not part of that local stack.
 
-[Unreleased]: https://github.com/Aryagorjipour/surface/compare/v0.5.1...HEAD
+[Unreleased]: https://github.com/Aryagorjipour/surface/compare/v0.6.0...HEAD
+[0.6.0]: https://github.com/Aryagorjipour/surface/compare/v0.5.1...v0.6.0
 [0.5.1]: https://github.com/Aryagorjipour/surface/compare/v0.5.0...v0.5.1
 [0.5.0]: https://github.com/Aryagorjipour/surface/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/Aryagorjipour/surface/compare/v0.3.0...v0.4.0

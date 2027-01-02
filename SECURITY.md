@@ -19,7 +19,7 @@ This path is not for conduct reports. Conduct reports are described in
 
 ## Supported release
 
-v0.5.1 is the supported release. v0.5.1 is licensed under GNU AGPL-3.0. v0.4.0 and earlier are older tags. Run a matching v0.5.1 connector and v0.5.1 `surface` together.
+v0.6.0 is the supported release. v0.6.0 is licensed under GNU AGPL-3.0. v0.4.0 and earlier are older tags. Run a matching v0.6.0 connector and v0.6.0 `surface` together.
 
 No external third-party cryptographic audit has been performed. Internal reviews are [docs/reviews/s09-crypto-review.md](docs/reviews/s09-crypto-review.md), [docs/reviews/s10-pq-review.md](docs/reviews/s10-pq-review.md), [docs/reviews/s10-pq-measurements.md](docs/reviews/s10-pq-measurements.md), and [docs/reviews/s07-mls-review.md](docs/reviews/s07-mls-review.md). The MLS implementation is unaudited until an external audit is funded.
 

@@ -76,11 +76,16 @@ selected row, `a` accepts the selected request, and `r` rejects it.
 `l` focuses the compose line, which still takes the same commands.
 In chat, Enter sends the line and `/quit` leaves a live chat. `Esc`
 returns to the list and keeps the compose draft. `Ctrl+U` clears the
-compose line. `q` quits from Lobby. `?` or `F1` opens help. `F2` opens
-details. First-run Lobby shows the full public key. A pipe keeps the
-line commands. The desk header shows the conversation crypto mode and
-whether the safety number is verified. A pending key change blocks
-sends until `trust`. A broadcast subscriber can enter only `:` or `/`
+compose line. `q` quits from Lobby. `?` from a navigation pane and `F1`
+from any focus open help. In compose, `?` inserts a question mark. `F2`
+opens details. First-run Lobby shows the full public key and starter
+actions `1`, `2`, and `3`, which prefill a command without sending it.
+A pipe keeps the line commands. The desk header shows the conversation
+crypto mode and whether the safety number is verified. Live chats show
+classical `wire-v2`. Async start shows hybrid `PQXDH` with a classical
+ratchet. Shared MLS channels show `MLS-classical`. A pending key change
+blocks sends until `trust`. `NO_COLOR` drops color. `SURFACE_ASCII=1`
+uses ASCII UI glyphs. A broadcast subscriber can enter only `:` or `/`
 commands.
 
 ## Stage and production
@@ -305,7 +310,7 @@ way. [DATA.md](../DATA.md) lists the stored fields.
 
 Use this when an operator gave you a connector URL, and a join token when one is set.
 
-Download the v0.5.1 `surface` binary for your machine. Check it with
+Download the v0.6.0 `surface` binary for your machine. Check it with
 [Verify a release](../README.md#verify-a-release).
 
 Do not use `just surface` for that connector. `just surface` is a dev
@@ -314,7 +319,7 @@ and defaults the token to `dev`.
 
 ```sh
 export SURFACE_CONNECTOR_TOKEN=<token from the operator>
-./surface_v0.5.1_linux_amd64 <connector-url> <my-key> <listen-addr>
+./surface_v0.6.0_linux_amd64 <connector-url> <my-key> <listen-addr>
 ```
 
 Use the file name you downloaded. Windows names end in `.exe`.
