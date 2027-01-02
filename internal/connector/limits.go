@@ -50,9 +50,12 @@ func DefaultConfig() Config {
 // Limits counts requests for one Connector process.
 // Each of the source and key maps holds at most maxLimitEntries ids.
 // Idle ids are dropped after the 60 second window. The idle walk runs at
-// most once per second. When a map is full, the id whose most recent stamp
-// is oldest is evicted and the new id is admitted. IPv6 sources share one
-// bucket per /64. IPv4-mapped addresses use the IPv4 bucket.
+// most once per second. When a map is full, the oldest id that is not
+// currently at or over its allowance is evicted and the new id is
+// admitted. An id that is at or over its allowance stays until its window
+// ends. If every entry is at or over its allowance, the new id is refused.
+// IPv6 sources share one bucket per /64. IPv4-mapped addresses use the
+// IPv4 bucket.
 type Limits struct {
 	cfg       Config
 	mu        sync.Mutex
@@ -137,8 +140,8 @@ func (l *Limits) AllowSource(host string) bool {
 		storeStamps(l.sources, host, kept)
 		return false
 	}
-	if _, ok := l.sources[host]; !ok && len(l.sources) >= maxLimitEntries {
-		evictOldest(l.sources, nil)
+	if !admitLimitID(l.sources, host, now, l.cfg.SourceAllowance) {
+		return false
 	}
 	l.sources[host] = append(kept, now)
 	return true
@@ -174,8 +177,8 @@ func (l *Limits) AllowKey(keys ...string) bool {
 		keep[key] = struct{}{}
 	}
 	for len(l.keys)+fresh > maxLimitEntries {
-		if !evictOldest(l.keys, keep) {
-			break
+		if !evictOldestUnderAllowance(l.keys, now, l.cfg.KeyAllowance, keep) {
+			return false
 		}
 	}
 	for i, key := range distinct {
@@ -238,12 +241,33 @@ func sweepIdle(m map[string][]time.Time, now time.Time) {
 	}
 }
 
-func evictOldest(m map[string][]time.Time, keep map[string]struct{}) bool {
+// admitLimitID reports whether id may occupy a slot in m.
+// An id already in the map is admitted. When the map is full, the oldest
+// id that is not currently at or over allowance is evicted. If every
+// entry is at or over allowance, admitLimitID returns false.
+func admitLimitID(m map[string][]time.Time, id string, now time.Time, allowance int) bool {
+	if _, ok := m[id]; ok {
+		return true
+	}
+	if len(m) < maxLimitEntries {
+		return true
+	}
+	return evictOldestUnderAllowance(m, now, allowance, nil)
+}
+
+func stampsAtOrOver(stamps []time.Time, now time.Time, allowance int) bool {
+	return allowance > 0 && len(sweep(stamps, now)) >= allowance
+}
+
+func evictOldestUnderAllowance(m map[string][]time.Time, now time.Time, allowance int, keep map[string]struct{}) bool {
 	var oldestID string
 	var oldest time.Time
 	found := false
 	for id, stamps := range m {
 		if _, skip := keep[id]; skip {
+			continue
+		}
+		if stampsAtOrOver(stamps, now, allowance) {
 			continue
 		}
 		recent := latestStamp(stamps)

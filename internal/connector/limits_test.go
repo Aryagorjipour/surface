@@ -426,3 +426,223 @@ func TestIPv6SourcesShareSlash64Bucket(t *testing.T) {
 		t.Fatal("ipv4-mapped source ignored the shared allowance")
 	}
 }
+
+func testSlash64(i int) string {
+	return SourceHost("[2001:db8:" + strconv.FormatInt(int64(i), 16) + "::1]:1")
+}
+
+func TestSourceMapDoesNotEvictThrottledID(t *testing.T) {
+	cfg := DefaultConfig()
+	cfg.SourceAllowance = 5
+	lim := NewLimits(cfg)
+	now := time.Date(2026, 10, 15, 12, 0, 0, 0, time.UTC)
+	lim.SetNow(func() time.Time { return now })
+
+	victim := SourceHost("[::1]:1")
+	for i := 0; i < cfg.SourceAllowance; i++ {
+		if !lim.AllowSource(victim) {
+			t.Fatalf("victim request %d refused", i)
+		}
+	}
+	if lim.AllowSource(victim) {
+		t.Fatal("victim was not throttled")
+	}
+
+	now = now.Add(time.Millisecond)
+	for i := 0; i < maxLimitEntries; i++ {
+		if !lim.AllowSource(testSlash64(i + 1)) {
+			t.Fatalf("other /64 %d refused", i)
+		}
+		now = now.Add(time.Millisecond)
+	}
+	if lim.AllowSource(victim) {
+		t.Fatal("throttled victim was admitted after cap-many other ids")
+	}
+	lim.mu.Lock()
+	_, kept := lim.sources[victim]
+	n := len(lim.sources)
+	lim.mu.Unlock()
+	if !kept {
+		t.Fatal("throttled victim was evicted")
+	}
+	if n != maxLimitEntries {
+		t.Fatalf("source map size %d", n)
+	}
+}
+
+func TestSourceMapFullEvictableAdmitsNewID(t *testing.T) {
+	cfg := DefaultConfig()
+	cfg.SourceAllowance = 5
+	lim := NewLimits(cfg)
+	now := time.Date(2026, 10, 15, 12, 0, 0, 0, time.UTC)
+	lim.SetNow(func() time.Time { return now })
+
+	for i := 0; i < maxLimitEntries; i++ {
+		if !lim.AllowSource(testSlash64(i + 1)) {
+			t.Fatalf("source %d refused before the cap", i)
+		}
+		now = now.Add(time.Millisecond)
+	}
+	if !lim.AllowSource(testSlash64(maxLimitEntries + 1)) {
+		t.Fatal("new source refused when the map had evictable entries")
+	}
+	lim.mu.Lock()
+	n := len(lim.sources)
+	_, keptOldest := lim.sources[testSlash64(1)]
+	_, keptNew := lim.sources[testSlash64(maxLimitEntries+1)]
+	lim.mu.Unlock()
+	if n != maxLimitEntries {
+		t.Fatalf("source map grew to %d", n)
+	}
+	if keptOldest {
+		t.Fatal("oldest evictable source survived the cap")
+	}
+	if !keptNew {
+		t.Fatal("new source was not stored")
+	}
+}
+
+func TestSourceMapFullThrottledRefusesUntilWindow(t *testing.T) {
+	cfg := DefaultConfig()
+	cfg.SourceAllowance = 1
+	lim := NewLimits(cfg)
+	now := time.Date(2026, 10, 15, 12, 0, 0, 0, time.UTC)
+	lim.SetNow(func() time.Time { return now })
+
+	for i := 0; i < maxLimitEntries; i++ {
+		if !lim.AllowSource(testSlash64(i + 1)) {
+			t.Fatalf("source %d refused before the cap", i)
+		}
+	}
+	if lim.AllowSource(testSlash64(maxLimitEntries + 1)) {
+		t.Fatal("new source admitted while every entry was throttled")
+	}
+	lim.mu.Lock()
+	n := len(lim.sources)
+	_, stored := lim.sources[testSlash64(maxLimitEntries+1)]
+	lim.mu.Unlock()
+	if n != maxLimitEntries {
+		t.Fatalf("refused source changed map size to %d", n)
+	}
+	if stored {
+		t.Fatal("refused source occupied a slot")
+	}
+
+	now = now.Add(window)
+	if lim.AllowSource(testSlash64(maxLimitEntries + 1)) {
+		t.Fatal("new source admitted while stamps were still inside the window")
+	}
+	now = now.Add(time.Nanosecond)
+	if !lim.AllowSource(testSlash64(maxLimitEntries + 1)) {
+		t.Fatal("new source refused after the window ended")
+	}
+}
+
+func TestKeyMapDoesNotEvictThrottledID(t *testing.T) {
+	cfg := DefaultConfig()
+	cfg.KeyAllowance = 5
+	lim := NewLimits(cfg)
+	now := time.Date(2026, 10, 15, 12, 0, 0, 0, time.UTC)
+	lim.SetNow(func() time.Time { return now })
+
+	victim := testPeerKey("evict-victim")
+	for i := 0; i < cfg.KeyAllowance; i++ {
+		if !lim.AllowKey(victim) {
+			t.Fatalf("victim request %d refused", i)
+		}
+	}
+	if lim.AllowKey(victim) {
+		t.Fatal("victim was not throttled")
+	}
+
+	now = now.Add(time.Millisecond)
+	for i := 0; i < maxLimitEntries; i++ {
+		if !lim.AllowKey(testPeerKey("evict-other-" + strconv.Itoa(i))) {
+			t.Fatalf("other key %d refused", i)
+		}
+		now = now.Add(time.Millisecond)
+	}
+	if lim.AllowKey(victim) {
+		t.Fatal("throttled victim was admitted after cap-many other ids")
+	}
+	lim.mu.Lock()
+	_, kept := lim.keys[victim]
+	n := len(lim.keys)
+	lim.mu.Unlock()
+	if !kept {
+		t.Fatal("throttled victim was evicted")
+	}
+	if n != maxLimitEntries {
+		t.Fatalf("key map size %d", n)
+	}
+}
+
+func TestKeyMapFullEvictableAdmitsNewID(t *testing.T) {
+	cfg := DefaultConfig()
+	cfg.KeyAllowance = 5
+	lim := NewLimits(cfg)
+	now := time.Date(2026, 10, 15, 12, 0, 0, 0, time.UTC)
+	lim.SetNow(func() time.Time { return now })
+
+	for i := 0; i < maxLimitEntries; i++ {
+		if !lim.AllowKey(testPeerKey("evict-fill-" + strconv.Itoa(i))) {
+			t.Fatalf("key %d refused before the cap", i)
+		}
+		now = now.Add(time.Millisecond)
+	}
+	fresh := testPeerKey("evict-fill-new")
+	if !lim.AllowKey(fresh) {
+		t.Fatal("new key refused when the map had evictable entries")
+	}
+	lim.mu.Lock()
+	n := len(lim.keys)
+	_, keptOldest := lim.keys[testPeerKey("evict-fill-0")]
+	_, keptNew := lim.keys[fresh]
+	lim.mu.Unlock()
+	if n != maxLimitEntries {
+		t.Fatalf("key map grew to %d", n)
+	}
+	if keptOldest {
+		t.Fatal("oldest evictable key survived the cap")
+	}
+	if !keptNew {
+		t.Fatal("new key was not stored")
+	}
+}
+
+func TestKeyMapFullThrottledRefusesUntilWindow(t *testing.T) {
+	cfg := DefaultConfig()
+	cfg.KeyAllowance = 1
+	lim := NewLimits(cfg)
+	now := time.Date(2026, 10, 15, 12, 0, 0, 0, time.UTC)
+	lim.SetNow(func() time.Time { return now })
+
+	for i := 0; i < maxLimitEntries; i++ {
+		if !lim.AllowKey(testPeerKey("evict-full-" + strconv.Itoa(i))) {
+			t.Fatalf("key %d refused before the cap", i)
+		}
+	}
+	fresh := testPeerKey("evict-full-new")
+	if lim.AllowKey(fresh) {
+		t.Fatal("new key admitted while every entry was throttled")
+	}
+	lim.mu.Lock()
+	n := len(lim.keys)
+	_, stored := lim.keys[fresh]
+	lim.mu.Unlock()
+	if n != maxLimitEntries {
+		t.Fatalf("refused key changed map size to %d", n)
+	}
+	if stored {
+		t.Fatal("refused key occupied a slot")
+	}
+
+	now = now.Add(window)
+	if lim.AllowKey(fresh) {
+		t.Fatal("new key admitted while stamps were still inside the window")
+	}
+	now = now.Add(time.Nanosecond)
+	if !lim.AllowKey(fresh) {
+		t.Fatal("new key refused after the window ended")
+	}
+}
