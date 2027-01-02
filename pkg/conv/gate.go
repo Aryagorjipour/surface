@@ -23,6 +23,7 @@ type Gate struct {
 	until       func(requestID string) time.Time
 	bootstrapOK func(requestID string) bool
 	tracer      trace.Tracer
+	policy      LivePolicy
 }
 
 type invite struct {
@@ -109,20 +110,19 @@ func (g *Gate) SetBootstrapOK(fn func(requestID string) bool) {
 	g.mu.Unlock()
 }
 
-// DialAdmitted writes an offer on conn and finishes the dialer handshake.
+// DialAdmitted writes a wire-v3 offer on conn and finishes the dialer handshake.
+// A close or timeout before any reply returns [session.ErrNeedV2Fallback].
+// A received reply that fails is a hard refuse and is not retried as wire-v2.
 func (g *Gate) DialAdmitted(ctx context.Context, conn transport.Transport, requestID, callerKey, targetKey, callerID, targetID string, key session.HandshakeKey) (*session.Session, error) {
-	msg, st, err := session.Offer(requestID, callerKey, targetKey, callerID, targetID, key)
-	if err != nil {
-		return nil, err
+	return g.dialOnce(ctx, conn, requestID, callerKey, targetKey, callerID, targetID, key, true)
+}
+
+// DialAdmittedV2 writes a classical wire-v2 offer on conn.
+func (g *Gate) DialAdmittedV2(ctx context.Context, conn transport.Transport, requestID, callerKey, targetKey, callerID, targetID string, key session.HandshakeKey) (*session.Session, error) {
+	if refuse := g.livePolicy().refuseClassical(targetID); refuse != nil {
+		return nil, refuse
 	}
-	if err := conn.Write(ctx, msg); err != nil {
-		return nil, err
-	}
-	reply, err := conn.Read(ctx)
-	if err != nil {
-		return nil, err
-	}
-	return session.FinishOffer(reply, st)
+	return g.dialOnce(ctx, conn, requestID, callerKey, targetKey, callerID, targetID, key, false)
 }
 
 // AcceptAdmitted reads an offer on conn and finishes the listener handshake.
@@ -188,10 +188,21 @@ func (g *Gate) finishAdmit(ctx context.Context, conn transport.Transport, msg []
 		_ = conn.Close()
 		return fmt.Errorf("refused")
 	}
+	if offerWire(msg) == session.WireVersion {
+		if err := g.livePolicy().refuseClassical(callerID); err != nil {
+			_ = conn.Close()
+			return err
+		}
+	}
 	reply, sess, err := session.AcceptOffer(msg, requestID, callerKey, targetKey, callerID, targetID, key, g.AlreadyAdmitted(requestID))
 	if err != nil {
 		_ = conn.Close()
 		return err
+	}
+	if session.Hybrid(sess) {
+		g.livePolicy().record(callerID)
+	} else {
+		g.livePolicy().say(session.ClassicalFallbackNotice)
 	}
 	if err := conn.Write(ctx, reply); err != nil {
 		return err
@@ -346,7 +357,7 @@ func PushResume(ctx context.Context, conn transport.Transport, sess *session.Ses
 }
 
 func splitResumeLocal(msg []byte) (string, uint64, uint64, []byte, error) {
-	if len(msg) < 2+2 || msg[1] != session.WireVersion {
+	if len(msg) < 2+2 || (msg[1] != session.WireVersion && msg[1] != session.WireVersionV3) {
 		return "", 0, 0, nil, fmt.Errorf("refused")
 	}
 	idLen := int(msg[2])<<8 | int(msg[3])

@@ -33,6 +33,7 @@ type surfaceConfig struct {
 	insecure        bool
 	refuseUnknown   bool
 	allowedNetworks map[string]struct{}
+	livePQOnly      bool
 	rest            []string
 }
 
@@ -67,6 +68,8 @@ func surfaceHelp() string {
         refuse federated requests from unknown networks (default off)
   --allowed-networks list
         comma-separated federation origins that may send requests
+  --live-pq-only
+        refuse classical wire-v2 live sessions (default off)
   --config path
         config file (default unset)
   --help
@@ -89,6 +92,7 @@ var surfaceFileKeys = map[string]struct{}{
 	"SURFACE_DIRECT_CA":               {},
 	"SURFACE_REFUSE_UNKNOWN_NETWORKS": {},
 	"SURFACE_ALLOWED_NETWORKS":        {},
+	"SURFACE_LIVE_PQ_ONLY":            {},
 }
 
 var surfaceSecretNames = map[string]struct{}{
@@ -140,6 +144,7 @@ func parseSurface(args []string, lookup func(string) (string, bool)) (surfaceCon
 	insecureFlag := fs.Bool("insecure", false, "allow cleartext on a non-loopback listen")
 	refuseFlag := fs.Bool("refuse-unknown-networks", false, "refuse unknown federation networks")
 	allowedFlag := fs.String("allowed-networks", "", "allowed federation origins")
+	livePQFlag := fs.Bool("live-pq-only", false, "refuse classical wire-v2 live sessions")
 	configPath := fs.String("config", "", "config file")
 	if err := fs.Parse(args); err != nil {
 		return surfaceConfig{}, err
@@ -244,6 +249,10 @@ func parseSurface(args []string, lookup func(string) (string, bool)) (surfaceCon
 	if err != nil {
 		return surfaceConfig{}, err
 	}
+	livePQOnly, err := resolveLivePQOnly(set["live-pq-only"], *livePQFlag, lookup, file)
+	if err != nil {
+		return surfaceConfig{}, err
+	}
 	return surfaceConfig{
 		heartbeat:       hb,
 		resume:          window,
@@ -261,8 +270,22 @@ func parseSurface(args []string, lookup func(string) (string, bool)) (surfaceCon
 		insecure:        insecure,
 		refuseUnknown:   refuseUnknown,
 		allowedNetworks: allowed,
+		livePQOnly:      livePQOnly,
 		rest:            fs.Args(),
 	}, nil
+}
+
+func resolveLivePQOnly(flagSet, flagVal bool, lookup func(string) (string, bool), file map[string]string) (bool, error) {
+	if flagSet {
+		return flagVal, nil
+	}
+	if raw, ok := lookup("SURFACE_LIVE_PQ_ONLY"); ok {
+		return shared.ParseBoolSetting("SURFACE_LIVE_PQ_ONLY", raw)
+	}
+	if raw, ok := file["SURFACE_LIVE_PQ_ONLY"]; ok {
+		return shared.ParseBoolSetting("SURFACE_LIVE_PQ_ONLY", raw)
+	}
+	return false, nil
 }
 
 func resolveRefuseUnknown(flagSet, flagVal bool, lookup func(string) (string, bool), file map[string]string) (bool, error) {

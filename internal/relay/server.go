@@ -126,6 +126,7 @@ func Listen(cfg Config) (*Server, error) {
 		QuotaHandler:      s.quotaHandler,
 		PacketConnConfigs: packetCfgs,
 		ListenerConfigs:   listenerCfgs,
+		InboundMTU:        8192,
 		LoggerFactory:     logging.NewDefaultLoggerFactory(),
 		EventHandler: turn.EventHandler{
 			OnAllocationCreated: s.onAllocCreated,

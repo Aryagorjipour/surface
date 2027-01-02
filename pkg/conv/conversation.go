@@ -79,6 +79,26 @@ func (c *Conversation) ID() ConvID { return c.id }
 // Peer returns the other identity public key.
 func (c *Conversation) Peer() string { return c.peer }
 
+// Hybrid reports whether this live conversation completed wire-v3.
+func (c *Conversation) Hybrid() bool {
+	if c == nil {
+		return false
+	}
+	c.stateMu.Lock()
+	defer c.stateMu.Unlock()
+	return session.Hybrid(c.sess)
+}
+
+// LiveWire returns the live codec version, or 0 when no session is attached.
+func (c *Conversation) LiveWire() byte {
+	if c == nil {
+		return 0
+	}
+	c.stateMu.Lock()
+	defer c.stateMu.Unlock()
+	return session.SessionWire(c.sess)
+}
+
 // SendText seals line and writes it on the live carrier, or queues it during resume.
 func (c *Conversation) SendText(line string) error {
 	done := make(chan error, 1)
