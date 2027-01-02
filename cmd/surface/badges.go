@@ -15,6 +15,7 @@ type cryptoKind uint8
 const (
 	cryptoNone cryptoKind = iota
 	cryptoLive
+	cryptoLiveHybrid
 	cryptoPQXDH
 	cryptoClassic
 	cryptoUnknown
@@ -159,6 +160,9 @@ func cryptoForPeer(snap deskSnapshot, key string) cryptoKind {
 		return cryptoNone
 	}
 	if snap.liveIDs[key] != "" {
+		if snap.liveWires[key] == session.WireVersionV3 {
+			return cryptoLiveHybrid
+		}
 		return cryptoLive
 	}
 	if snap.offlinePeers[key] {
@@ -234,6 +238,8 @@ func cryptoCode(kind cryptoKind) string {
 	switch kind {
 	case cryptoLive:
 		return "v2"
+	case cryptoLiveHybrid:
+		return "v3"
 	case cryptoPQXDH:
 		return "PQ"
 	case cryptoClassic:
@@ -257,6 +263,15 @@ func cryptoHeader(kind cryptoKind, narrow, ascii, resume bool) string {
 			return "wire-v2" + dot + "classical" + dot + state
 		}
 		return "wire-v2" + dot + "classical X25519" + dot + state
+	case cryptoLiveHybrid:
+		state := "live"
+		if resume {
+			state = "reconnecting"
+		}
+		if narrow {
+			return "wire-v3" + dot + "hybrid" + dot + state
+		}
+		return "wire-v3" + dot + "hybrid X25519+ML-KEM-1024" + dot + state
 	case cryptoPQXDH:
 		if narrow {
 			return "PQXDH" + dot + "hybrid start"

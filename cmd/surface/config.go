@@ -70,6 +70,7 @@ func surfaceHelp() string {
         comma-separated federation origins that may send requests
   --live-pq-only
         refuse classical wire-v2 live sessions (default off)
+        also SURFACE_LIVE_PQ_ONLY=1, true, or t
   --config path
         config file (default unset)
   --help
@@ -144,7 +145,7 @@ func parseSurface(args []string, lookup func(string) (string, bool)) (surfaceCon
 	insecureFlag := fs.Bool("insecure", false, "allow cleartext on a non-loopback listen")
 	refuseFlag := fs.Bool("refuse-unknown-networks", false, "refuse unknown federation networks")
 	allowedFlag := fs.String("allowed-networks", "", "allowed federation origins")
-	livePQFlag := fs.Bool("live-pq-only", false, "refuse classical wire-v2 live sessions")
+	livePQFlag := fs.Bool("live-pq-only", false, "refuse classical wire-v2 live sessions; also SURFACE_LIVE_PQ_ONLY")
 	configPath := fs.String("config", "", "config file")
 	if err := fs.Parse(args); err != nil {
 		return surfaceConfig{}, err

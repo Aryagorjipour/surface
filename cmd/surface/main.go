@@ -116,6 +116,7 @@ type app struct {
 	verifiedPins     map[string]verifiedPin
 	knownV3          map[string]struct{}
 	livePQOnly       bool
+	liveNotes        []string
 	seenInvites      map[string]bool
 	heldInvites      map[string]savedCaller
 	warnedInvite     map[string]bool
@@ -1169,6 +1170,38 @@ func (a *app) say(args ...any) {
 	_, _ = fmt.Fprintln(a.out, args...)
 }
 
+func liveHandshakeNotice(text string) bool {
+	text = strings.TrimSpace(text)
+	if text == "" {
+		return false
+	}
+	return text == session.ClassicalFallbackNotice ||
+		text == session.V3HandshakeWarning ||
+		strings.Contains(text, session.StrictPQOnlyReason) ||
+		strings.Contains(text, session.KnownV3Reason)
+}
+
+func (a *app) sayLive(text string) {
+	text = strings.TrimSpace(text)
+	if text == "" {
+		return
+	}
+	if !liveHandshakeNotice(text) {
+		a.say(text)
+		return
+	}
+	if a != nil {
+		a.mu.Lock()
+		a.liveNotes = append(a.liveNotes, text)
+		a.mu.Unlock()
+	}
+	if a != nil && a.deskCh != nil {
+		a.note(snapshotMsg(a.captureDeskSnapshot()))
+		return
+	}
+	a.say(text)
+}
+
 func (a *app) saveHandshakeIDs(id, callerID, targetID string) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -1272,7 +1305,7 @@ func (a *app) initRegistry() {
 		CallerFor:      a.callerFor,
 		Readable:       a.requestReadable,
 		LookupAddr:     a.lookupAddr,
-		Say:            func(text string) { a.say(text) },
+		Say:            func(text string) { a.sayLive(text) },
 		BeginChat:      a.beginChat,
 		OnAttemptEnd: func() {
 			a.refreshLimitWarning()

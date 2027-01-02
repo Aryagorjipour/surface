@@ -78,7 +78,8 @@ func helpLines(ascii bool) []string {
 		"",
 		"Badges",
 		"PQ  PQXDH: hybrid X25519 + ML-KEM-1024 start; classical Double Ratchet",
-		"v2  wire-v2: classical X25519",
+		"v3  wire-v3: hybrid X25519 + ML-KEM-1024 live",
+		"v2  wire-v2: classical X25519 live fallback",
 		"ML  MLS-classical: RFC 9420 Suite 1, classical",
 		"X3  X3DH: classical fallback, explicitly allowed",
 		"--  no session or crypto mode unknown",
@@ -87,7 +88,8 @@ func helpLines(ascii bool) []string {
 		"!   key changed; new key refused",
 		"#   group channel",
 		bcast + "   one-way broadcast channel",
-		"+   pairwise group over wire-v2 (up to 32 members)",
+		"+   pairwise group over live 1:1 sessions (up to 32 members)",
+		"--live-pq-only / SURFACE_LIVE_PQ_ONLY refuse classical wire-v2",
 		"",
 		"Local labels are display-only. The X25519 public key is the identity.",
 		"Internal reviews only; no external cryptographic audit yet.",
@@ -113,7 +115,7 @@ func helpTwoColumn() []string {
 		"channel keypackage  channel list             channel info <id>",
 		"",
 		"Badges",
-		"PQ = PQXDH start   v2 = wire-v2 classical   ML = MLS classical",
+		"PQ = PQXDH start   v3 = wire-v3 hybrid   v2 = wire-v2 classical   ML = MLS classical",
 	}
 }
 

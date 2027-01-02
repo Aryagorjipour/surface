@@ -48,6 +48,15 @@ func TestCryptoModeFromSnapshot(t *testing.T) {
 	if got := cryptoHeader(cryptoLive, false, false, false); got != "wire-v2 · classical X25519 · live" {
 		t.Fatalf("live header %q", got)
 	}
+	if got := cryptoHeader(cryptoLiveHybrid, false, false, false); got != "wire-v3 · hybrid X25519+ML-KEM-1024 · live" {
+		t.Fatalf("hybrid header %q", got)
+	}
+	hybrid := testPublic(t)
+	snap.liveIDs[hybrid] = "req-hybrid"
+	snap.liveWires = map[string]byte{hybrid: session.WireVersionV3}
+	if cryptoForPeer(snap, hybrid) != cryptoLiveHybrid {
+		t.Fatal("hybrid live")
+	}
 	if got := cryptoHeader(cryptoMLS, false, false, false); got != "MLS-classical" {
 		t.Fatalf("mls header %q", got)
 	}
