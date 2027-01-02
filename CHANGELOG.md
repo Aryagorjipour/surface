@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Added
+
+- The desk shows each conversation's crypto mode from recorded state: live `wire-v2 · classical X25519 · live`, async `PQXDH · hybrid start · classical ratchet`, classic fallback `! X3DH · classical fallback`, `async · crypto unknown` when an older session has no stored mode, and `MLS-classical` for shared MLS channels.
+- Verification badges are `✓ verified`, `? unverified`, and `! key changed`. A pending pinned-key change stays visible after restart, blocks message sends to that peer in 1:1 chats and in any multi-member chat that includes the peer, and keeps the compose draft. `trust <ref>` accepts the new key as unverified; `verify <key>` is a separate step.
+- `Esc` returns focus to the left pane and keeps the compose draft. `Ctrl+U` clears compose.
+
 ### Changed
 
 - `SECURITY.md` lists a per-path cryptographic assumptions matrix, and `README.md` has a `## Limits` section. Hybrid `ML-KEM-1024` currently covers default offline start and the hybrid mailbox wrap. Live `wire-v2` chats, pairwise groups, MLS suite 1 channels, the Double Ratchet after hybrid start, and identity/prekey signatures remain classical. This note follows the protection-boundary question raised by `@epure_liviu` (https://x.com/epure_liviu/status/2136909537294606664).

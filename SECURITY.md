@@ -62,7 +62,7 @@ A TURN relay the operator runs can see packet sizes and timing, plus TURN REST u
 
 ## Join token and session tokens
 
-The optional connector join token is not per-user authentication. User actions require a per-identity session token from `POST /auth/challenge` and `POST /auth/verify`. The client sends that token in `X-Surface-Session`. Peers are the unpadded base64url X25519 public key. `surface` pins a peer key on first use. A changed key stays refused until `trust`. A key change also clears any stored safety-number verification and prints a key-change warning. [DATA.md](DATA.md) lists the fields those calls return.
+The optional connector join token is not per-user authentication. User actions require a per-identity session token from `POST /auth/challenge` and `POST /auth/verify`. The client sends that token in `X-Surface-Session`. Peers are the unpadded base64url X25519 public key. `surface` pins a peer key on first use. A changed key stays refused until `trust`. A key change also clears any stored safety-number verification and prints a key-change warning. The desk keeps that warning pinned, marks the peer `!`, and blocks message sends to the peer until `trust`. After `trust`, the new key is unverified until `verify`. [DATA.md](DATA.md) lists the fields those calls return.
 
 The connector speaks cleartext unless `--tls-cert` and `--tls-key` are both set. A non-loopback listen, including `0.0.0.0`, without those flags is refused unless `--insecure` or `SURFACE_INSECURE` is set. When both TLS flags are unset, register and lookup send peer keys, addresses, identities, the session token, and any join token in cleartext.
 

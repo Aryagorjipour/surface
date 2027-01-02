@@ -88,25 +88,28 @@ const (
 )
 
 type screen struct {
-	app        *app
-	phase      phase
-	focus      focus
-	rows       []row
-	sel        int
-	lines      []string
-	follow     bool
-	top        int
-	compose    string
-	cursor     int
-	width      int
-	height     int
-	myKey      string
-	hint       string
-	toasts     []toast
-	toastSeq   uint64
-	limitText  string
-	limitLevel toastLevel
-	snap       deskSnapshot
+	app         *app
+	phase       phase
+	focus       focus
+	rows        []row
+	sel         int
+	lines       []string
+	follow      bool
+	top         int
+	compose     string
+	cursor      int
+	width       int
+	height      int
+	myKey       string
+	hint        string
+	toasts      []toast
+	toastSeq    uint64
+	limitText   string
+	limitLevel  toastLevel
+	snap        deskSnapshot
+	ascii       bool
+	noColor     bool
+	openChannel string
 }
 
 func newScreen(a *app) screen {
@@ -115,11 +118,13 @@ func newScreen(a *app) screen {
 		key = a.myKey
 	}
 	s := screen{
-		app:    a,
-		follow: true,
-		width:  80,
-		height: 24,
-		myKey:  key,
+		app:     a,
+		follow:  true,
+		width:   80,
+		height:  24,
+		myKey:   key,
+		ascii:   detectASCII(),
+		noColor: detectNoColor(),
 		lines: []string{
 			"commands: lookup <key> | connect <key> | accept <id> | reject <id> | fingerprint [key] | safety <key> | verify <key> | unverify <key> | start <key> <text> | label <name> <key> | trust <name> | channel ... | quit",
 			"(in chat: type messages; /chats /focus /quit; lobby verbs still work)",
@@ -163,11 +168,22 @@ func (s screen) View() string {
 	width, height, leftW, rightW, body := s.geom()
 	left := s.peerLines(leftW, body)
 	right := s.chatLines(rightW, body)
+	headerN := s.rightHeaderLines()
 	rows := make([]string, 0, height)
+	sepGlyph := "│"
+	if s.ascii {
+		sepGlyph = "|"
+	}
 	for i := 0; i < body; i++ {
-		l := stylePaneCell(left[i], leftW, i == 0, s.focus == focusPeers)
-		r := styleChatCell(right[i], rightW, i == 0, s.focus == focusScroll)
-		sep := styleSep.Render("│")
+		l := s.stylePeerCell(left[i], leftW, i == 0)
+		r := fit(right[i].text, rightW)
+		if !s.noColor {
+			r = styleChatCell(right[i], rightW, i < headerN, s.focus == focusScroll)
+		}
+		sep := sepGlyph
+		if !s.noColor {
+			sep = styleSep.Render(sepGlyph)
+		}
 		rows = append(rows, l+sep+r)
 	}
 	warn := s.limitText
@@ -175,12 +191,23 @@ func (s screen) View() string {
 	if s.limitLevel == toastError {
 		warnStyle = lipgloss.NewStyle().Foreground(colorErr)
 	}
-	status := styleStatus.Width(width).Render(fit(s.statusText(), width))
+	statusLine := fit(s.statusText(), width)
+	composeLine := fit(s.composeText(), width)
+	status := statusLine
+	compose := composeLine
+	if !s.noColor {
+		status = styleStatus.Width(width).Render(statusLine)
+		compose = styleCompose(s.focus == focusCompose).Width(width).Render(composeLine)
+	}
 	if warn != "" {
-		status += warnStyle.Render(" " + warn)
+		if s.noColor {
+			status += " " + warn
+		} else {
+			status += warnStyle.Render(" " + warn)
+		}
 	}
 	rows = append(rows, status)
-	rows = append(rows, styleCompose(s.focus == focusCompose).Width(width).Render(fit(s.composeText(), width)))
+	rows = append(rows, compose)
 	rows = s.overlayToasts(rows, width)
 	return strings.Join(rows, "\n")
 }
@@ -317,9 +344,21 @@ func reduceKey(s screen, k tea.KeyMsg) (screen, intent, tea.Cmd) {
 	case "ctrl+c":
 		return s, intent{quit: true}, nil
 	case "esc":
+		if s.focus == focusCompose || s.focus == focusScroll {
+			s.focus = focusPeers
+			s.hint = ""
+			return s, intent{}, nil
+		}
 		if len(s.toasts) > 0 {
 			return s.dismissTopToast(), intent{}, nil
 		}
+		return s, intent{}, nil
+	case "ctrl+u":
+		if s.focus == focusCompose {
+			s.compose = ""
+			s.cursor = 0
+		}
+		return s, intent{}, nil
 	case "tab":
 		s.focus = (s.focus + 1) % 3
 		s.hint = ""
@@ -334,8 +373,8 @@ func reduceKey(s screen, k tea.KeyMsg) (screen, intent, tea.Cmd) {
 		next, in := reduceScroll(s, k)
 		return next, in, nil
 	case focusCompose:
-		next, in := reduceCompose(s, k)
-		return next, in, nil
+		next, in, cmd := reduceCompose(s, k)
+		return next, in, cmd
 	default:
 		next, in := reducePeers(s, k)
 		return next, in, nil
@@ -363,7 +402,7 @@ func reduceMouse(s screen, m tea.MouseMsg) (screen, intent, tea.Cmd) {
 			if m.Button == tea.MouseButtonWheelUp && s.sel > 0 {
 				s.sel--
 			}
-			if m.Button == tea.MouseButtonWheelDown && s.sel+1 < len(s.rows) {
+			if m.Button == tea.MouseButtonWheelDown && s.sel+1 < s.listLen() {
 				s.sel++
 			}
 		}
@@ -386,7 +425,7 @@ func reduceMouse(s screen, m tea.MouseMsg) (screen, intent, tea.Cmd) {
 		s.focus = focusPeers
 		s.hint = ""
 		row := m.Y - 1
-		if row >= 0 && row < len(s.rows) {
+		if row >= 0 && row < s.listLen() {
 			s.sel = row
 		}
 	default:
@@ -401,7 +440,10 @@ func (s screen) toastHit(x, y, width int) (uint64, bool) {
 		return 0, false
 	}
 	t := s.toasts[y]
-	label := toastStyle(t.level).MaxWidth(toastMaxW).Render(toastLabel(t))
+	label := toastLabel(t)
+	if !s.noColor {
+		label = toastStyle(t.level).MaxWidth(toastMaxW).Render(label)
+	}
 	tw := lipgloss.Width(label)
 	if tw > width {
 		tw = width
@@ -419,7 +461,7 @@ func (s screen) toastHit(x, y, width int) (uint64, bool) {
 func reducePeers(s screen, k tea.KeyMsg) (screen, intent) {
 	switch k.String() {
 	case "j", "down":
-		if s.sel+1 < len(s.rows) {
+		if s.sel+1 < s.listLen() {
 			s.sel++
 		}
 	case "k", "up":
@@ -427,10 +469,16 @@ func reducePeers(s screen, k tea.KeyMsg) (screen, intent) {
 			s.sel--
 		}
 	case "enter":
+		if ch, ok := s.selectedChannel(); ok {
+			s.openChannel = ch.id
+			s.focus = focusScroll
+			return s, intent{line: "channel read " + ch.id}
+		}
 		row, ok := s.selected()
 		if !ok || row.key == "" {
 			break
 		}
+		s.openChannel = ""
 		if id := s.liveIDFor(row.key); id != "" {
 			return s, intent{line: "/focus " + string(id)}
 		}
@@ -498,24 +546,29 @@ func reduceScroll(s screen, k tea.KeyMsg) (screen, intent) {
 	return s, intent{}
 }
 
-func reduceCompose(s screen, k tea.KeyMsg) (screen, intent) {
+func reduceCompose(s screen, k tea.KeyMsg) (screen, intent, tea.Cmd) {
 	switch k.String() {
 	case "enter":
 		line := strings.TrimSpace(s.compose)
+		if line == "" {
+			s.compose = ""
+			s.cursor = 0
+			return s, intent{}, nil
+		}
+		if s.composeSendBlocked(line) {
+			next, cmd := s.pushToast(toastError, sendBlockedToast(blockedNamesFromScreen(s), s.ascii))
+			return next, intent{}, cmd
+		}
 		s.compose = ""
 		s.cursor = 0
-		if line == "" {
-			return s, intent{}
+		if s.openChannel != "" && !composeIsCommand(line) {
+			return s, intent{line: "channel send " + s.openChannel + " " + line}, nil
 		}
 		if s.phase != phaseChat && strings.HasPrefix(line, "connect ") {
 			s.phase = phaseConnecting
 			s.hint = "connecting"
 		}
-		return s, intent{line: line}
-	case "esc":
-		s.compose = ""
-		s.cursor = 0
-		s.focus = focusPeers
+		return s, intent{line: line}, nil
 	case "backspace":
 		s = s.deleteBack()
 	case "left":
@@ -539,7 +592,7 @@ func reduceCompose(s screen, k tea.KeyMsg) (screen, intent) {
 			}
 		}
 	}
-	return s, intent{}
+	return s, intent{}, nil
 }
 
 func (s screen) selected() (row, bool) {
@@ -547,6 +600,14 @@ func (s screen) selected() (row, bool) {
 		return row{}, false
 	}
 	return s.rows[s.sel], true
+}
+
+func (s screen) selectedChannel() (channelSnap, bool) {
+	idx := s.sel - len(s.rows)
+	if idx < 0 || idx >= len(s.snap.channels) {
+		return channelSnap{}, false
+	}
+	return s.snap.channels[idx], true
 }
 
 func (s screen) touch(key, state, address, invite string) screen {
@@ -643,8 +704,34 @@ func (s screen) bodyHeight() int {
 	return body
 }
 
+func (s screen) rightHeaderLines() int {
+	if s.conversationOpen() {
+		return 2
+	}
+	return 1
+}
+
+func (s screen) conversationOpen() bool {
+	return s.openChannel != "" || s.snap.focused
+}
+
+func (s screen) pinnedWarnLines(width int) []string {
+	narrow := width < 44 || s.height < 24
+	if pending := s.activePending(); len(pending) > 0 {
+		return keyChangeWarningLines(pending, s.snap, width, narrow, s.ascii)
+	}
+	if s.snap.identityMismatch {
+		return identityMismatchLines(narrow, width)
+	}
+	if s.conversationOpen() && s.openChannel == "" && cryptoForPeer(s.snap, s.snap.focusedPeer) == cryptoClassic {
+		return []string{fallbackWarnLine(narrow, s.ascii, width)}
+	}
+	return nil
+}
+
 func (s screen) chatViewHeight() int {
-	visible := s.bodyHeight() - 1
+	_, _, _, rightW, _ := s.geom()
+	visible := s.bodyHeight() - s.rightHeaderLines() - len(s.pinnedWarnLines(rightW))
 	if visible < 1 {
 		return 1
 	}
@@ -652,6 +739,9 @@ func (s screen) chatViewHeight() int {
 }
 
 func (s screen) chatSourceLines() []string {
+	if s.openChannel != "" {
+		return s.lines
+	}
 	if s.snap.focused {
 		return s.snap.focusedLines
 	}
@@ -695,52 +785,103 @@ func (s screen) deleteBack() screen {
 func (s screen) peerLines(width, n int) []string {
 	out := make([]string, n)
 	out[0] = fit("peers", width)
+	cursor := "▸ "
+	if s.ascii {
+		cursor = "> "
+	}
 	for i := 1; i < n; i++ {
 		idx := i - 1
-		if idx >= len(s.rows) {
+		if idx >= s.listLen() {
 			out[i] = ""
 			continue
 		}
-		row := s.rows[idx]
 		mark := "  "
 		if idx == s.sel && s.focus == focusPeers {
-			mark = "▸ "
+			mark = cursor
 		}
-		state := row.state
-		if row.invite != "" {
-			state = "request"
+		if idx < len(s.rows) {
+			row := s.rows[idx]
+			name := sanitizeDisplay(s.displayPeer(row.key))
+			if s.ascii {
+				name = strings.ReplaceAll(name, "…", "...")
+			}
+			code := cryptoCode(cryptoForPeer(s.snap, row.key))
+			glyph := verifyGlyph(verifyForPeer(s.snap, row.key), s.ascii)
+			out[i] = formatBadgeRow(mark, name, code, glyph, width, s.ascii)
+			continue
 		}
-		if id := s.liveIDFor(row.key); id != "" {
-			state = "live"
+		ch := s.snap.channels[idx-len(s.rows)]
+		name := ch.label
+		if name == "" {
+			name = ch.id
 		}
-		out[i] = formatPeerRow(mark, s.displayPeer(row.key), state, width)
+		kind, _, _ := verifyForMembers(s.snap, ch.members, ch.membersOK)
+		out[i] = formatBadgeRow(mark, sanitizeDisplay(name), cryptoCode(cryptoMLS), verifyGlyph(kind, s.ascii), width, s.ascii)
 	}
 	return out
 }
 
 func (s screen) chatLines(width, n int) []chatCell {
 	out := make([]chatCell, n)
-	title := "chat"
-	if s.snap.focused {
-		title = s.displayPeer(s.snap.focusedPeer)
-	} else if s.myKey != "" {
-		title = s.myKey
+	header := s.rightHeaderLines()
+	warns := s.pinnedWarnLines(width)
+	if s.openChannel != "" {
+		ch, _ := s.channelByID(s.openChannel)
+		name := ch.label
+		if name == "" {
+			name = ch.id
+		}
+		kind, verified, total := verifyForMembers(s.snap, ch.members, ch.membersOK)
+		verify := verifyHeader(kind, verified, total, true, s.ascii)
+		narrow := width < 44
+		out[0] = chatCell{text: conversationTitle(name, "", false, narrow, s.ascii, width, verify)}
+		if header > 1 && n > 1 {
+			crypto := cryptoHeader(cryptoMLS, narrow, s.ascii, false)
+			out[1] = chatCell{text: padDisplay(" "+crypto, width)}
+		}
+	} else if s.conversationOpen() {
+		peer := s.snap.focusedPeer
+		name := sanitizeDisplay(s.displayPeer(peer))
+		if s.ascii {
+			name = strings.ReplaceAll(name, "…", "...")
+		}
+		labeled := snapshotLabel(s.snap.labels, peer, s.myKey) != ""
+		kind := verifyForPeer(s.snap, peer)
+		verify := verifyHeader(kind, 0, 0, false, s.ascii)
+		narrow := width < 44
+		out[0] = chatCell{text: conversationTitle(name, peer, labeled, narrow, s.ascii, width, verify)}
+		if header > 1 && n > 1 {
+			crypto := cryptoHeader(cryptoForPeer(s.snap, peer), narrow, s.ascii, s.snap.liveResume[peer])
+			out[1] = chatCell{text: padDisplay(" "+crypto, width)}
+		}
+	} else {
+		title := "chat"
+		if s.myKey != "" {
+			title = s.myKey
+		}
+		out[0] = chatCell{text: title}
 	}
-	out[0] = chatCell{text: title}
+	for i, line := range warns {
+		idx := header + i
+		if idx < n {
+			out[idx] = chatCell{text: line, role: "warn"}
+		}
+	}
 	cells := s.wrappedChat(width)
 	start := s.top
-	visible := n - 1
+	visible := n - header - len(warns)
 	if visible < 1 {
 		visible = 1
 	}
-	if s.snap.focused && s.follow {
+	if (s.snap.focused || s.openChannel != "") && s.follow {
 		start = len(cells) - visible
 		if start < 0 {
 			start = 0
 		}
 	}
-	for i := 1; i < n; i++ {
-		idx := start + i - 1
+	base := header + len(warns)
+	for i := base; i < n; i++ {
+		idx := start + i - base
 		if idx >= 0 && idx < len(cells) {
 			out[i] = cells[idx]
 		}
@@ -769,20 +910,31 @@ func (s screen) statusText() string {
 	default:
 		base = "lobby  j/k move  enter connect  a/r invite  wheel/click  l type  q quit"
 	}
-	if extra == "" {
-		return base
+	status := base
+	if extra != "" {
+		status += "  " + extra
 	}
-	return base + "  " + extra
+	if n := pendingCount(s.snap.pending); n > 0 && len(s.activePending()) == 0 {
+		status += "  " + keyChangeStatus(n)
+	} else if len(s.activePending()) > 0 {
+		status += "  ! key changed"
+	}
+	return status
 }
 
 func (s screen) composeText() string {
 	prompt := "› "
+	cursor := "█"
+	if s.ascii {
+		prompt = "> "
+		cursor = "_"
+	}
 	runes := []rune(s.compose)
 	if s.cursor > len(runes) {
 		s.cursor = len(runes)
 	}
 	if s.focus == focusCompose {
-		return prompt + string(runes[:s.cursor]) + "█" + string(runes[s.cursor:])
+		return prompt + string(runes[:s.cursor]) + cursor + string(runes[s.cursor:])
 	}
 	return prompt + string(runes)
 }
@@ -796,7 +948,14 @@ func (s screen) overlayToasts(rows []string, width int) []string {
 		limit = len(rows)
 	}
 	for i := 0; i < limit; i++ {
-		label := toastStyle(s.toasts[i].level).MaxWidth(toastMaxW).Render(toastLabel(s.toasts[i]))
+		label := toastLabel(s.toasts[i])
+		maxW := toastMaxW
+		if strings.Contains(s.toasts[i].text, "key changed") {
+			maxW = width
+		}
+		if !s.noColor {
+			label = toastStyle(s.toasts[i].level).MaxWidth(maxW).Render(label)
+		}
 		rows[i] = overlayRight(rows[i], label, width)
 	}
 	return rows
@@ -882,8 +1041,25 @@ var (
 				Bold(true)
 )
 
-func stylePaneCell(text string, width int, title, focused bool) string {
-	return styleChatCell(chatCell{text: text, role: chatRole(text)}, width, title, focused)
+func (s screen) stylePeerCell(text string, width int, title bool) string {
+	fitted := fit(text, width)
+	if s.noColor {
+		return fitted
+	}
+	if title {
+		st := styleTitle
+		if s.focus == focusPeers {
+			st = styleTitleFocus
+		}
+		return st.Width(width).Render(fitted)
+	}
+	if strings.Contains(text, " !") || strings.Contains(text, "[!]") {
+		return lipgloss.NewStyle().Foreground(colorErr).Bold(true).Width(width).Render(fitted)
+	}
+	if strings.HasPrefix(text, "▸ ") || strings.HasPrefix(text, "> ") {
+		return lipgloss.NewStyle().Foreground(colorAccent).Width(width).Render(fitted)
+	}
+	return lipgloss.NewStyle().Width(width).Render(fitted)
 }
 
 func styleChatCell(cell chatCell, width int, title, focused bool) string {
@@ -896,6 +1072,8 @@ func styleChatCell(cell chatCell, width int, title, focused bool) string {
 		return st.Width(width).Render(fitted)
 	}
 	switch {
+	case cell.role == "warn":
+		return lipgloss.NewStyle().Foreground(colorErr).Bold(true).Width(width).Render(fitted)
 	case strings.HasPrefix(cell.text, "▸ "):
 		return lipgloss.NewStyle().Foreground(colorAccent).Width(width).Render(fitted)
 	case cell.role == "you":

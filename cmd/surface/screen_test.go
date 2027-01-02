@@ -549,7 +549,7 @@ func TestPeerPaneShowsLabelAndShortKey(t *testing.T) {
 	s, _, _ = applyNote(s, note{kind: noteLookup, key: key, state: "available", address: "127.0.0.1:9"})
 	_, _, leftW, _, body := s.geom()
 	rows := s.peerLines(leftW, body)
-	if !strings.Contains(rows[1], "bob") || !strings.Contains(rows[1], "available") {
+	if !strings.Contains(rows[1], "bob") || (!strings.Contains(rows[1], "?") && !strings.Contains(rows[1], "[?]")) {
 		t.Fatalf("labeled row %q", rows[1])
 	}
 	if strings.Contains(rows[1], key) {
@@ -563,8 +563,8 @@ func TestPeerPaneShowsLabelAndShortKey(t *testing.T) {
 	_, _, leftW, _, body = s.geom()
 	rows = s.peerLines(leftW, body)
 	short := shortKey(unlabeled)
-	if !strings.Contains(rows[1], "available") {
-		t.Fatalf("short row %q missing state", rows[1])
+	if !strings.Contains(rows[1], "?") && !strings.Contains(rows[1], "[?]") {
+		t.Fatalf("short row %q missing verification", rows[1])
 	}
 	if !strings.Contains(rows[1], short[:4]) {
 		t.Fatalf("short row %q want prefix of %s", rows[1], short)
@@ -575,7 +575,7 @@ func TestPeerPaneShowsLabelAndShortKey(t *testing.T) {
 	s.width, s.height = 80, 24
 	_, _, leftW, _, body = s.geom()
 	rows = s.peerLines(leftW, body)
-	if !strings.Contains(rows[1], "available") || strings.Contains(rows[1], unlabeled) {
+	if (!strings.Contains(rows[1], "?") && !strings.Contains(rows[1], "[?]")) || strings.Contains(rows[1], unlabeled) {
 		t.Fatalf("wide short row %q", rows[1])
 	}
 }
@@ -660,7 +660,7 @@ func TestChatHeaderUsesPeerLabel(t *testing.T) {
 	s.width, s.height = 80, 24
 	_, _, _, rightW, body := s.geom()
 	cells := s.chatLines(rightW, body)
-	if cells[0].text != "bob" {
+	if !strings.Contains(cells[0].text, "bob") {
 		t.Fatalf("header %q", cells[0].text)
 	}
 	status := a.displayStatusLine("  req-bob " + key + " live")
