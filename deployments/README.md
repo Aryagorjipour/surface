@@ -342,7 +342,7 @@ way. [DATA.md](../DATA.md) lists the stored fields.
 
 Use this when an operator gave you a connector URL, and a join token when one is set.
 
-Download the v0.7.2 `surface` binary for your machine. Check it with
+Download the v0.7.3 `surface` binary for your machine. Check it with
 [Verify a release](../README.md#verify-a-release).
 
 Do not use `just surface` for that connector. `just surface` is a dev
@@ -351,7 +351,7 @@ and defaults the token to `dev`.
 
 ```sh
 export SURFACE_CONNECTOR_TOKEN=<token from the operator>
-./surface_v0.7.2_linux_amd64 <connector-url> <my-key> <listen-addr>
+./surface_v0.7.3_linux_amd64 <connector-url> <my-key> <listen-addr>
 ```
 
 Use the file name you downloaded. Windows names end in `.exe`.
@@ -373,9 +373,11 @@ refused unless you pass `--insecure` or set `SURFACE_INSECURE`. The
 just recipes do not pass those flags. The default listen address is
 loopback. The direct listener closes a connection that does not finish
 request headers within 5 seconds. After upgrade, a peer that does not
-complete the session handshake within 15 seconds is closed. WebSocket
-transports ping every 30 seconds with a 10 second pong budget, and each
-write has a 10 second budget.
+complete the session handshake within 15 seconds is closed. That
+handshake budget applies only while waiting on the peer's frames.
+Every accepted and dialed WebSocket pings every 30 seconds with a
+10 second pong budget, and each write has a 10 second budget. A live
+chat with no user messages stays open.
 
 ## When these pages change
 

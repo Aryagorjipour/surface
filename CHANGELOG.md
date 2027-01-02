@@ -2,13 +2,19 @@
 
 ## [Unreleased]
 
+## [0.7.3] - 2027-01-02
+
+**The Hybrid Wire, Kept Alive**
+
+This patch fixes the findings of an internal round-3 security and performance review of v0.7.2, which found no Critical or High issues. There is still no external audit.
+
 ### Security
 
 - `pkg/connectorclient` and `pkg/mailboxclient` adopt a rotated session token only when `Surface-Session-Expires` is strictly after the expiry already stored. A delayed response from before a rotation cannot replace a newer token with an older one. `mailboxclient.SetSession` stores the token and its expiry together, and `surface` passes the expiry the connector client already holds.
 - When channels are enabled, the connector creates SQLite tables `ds_key_packages`, `ds_channels`, `ds_handshake`, and `ds_messages` at start. The same migration still runs on the first Delivery Service request and stays idempotent. With channels disabled, those tables are not created.
 - The `surface` direct WebSocket listener closes an upgraded peer that does not complete the session handshake within 15 seconds. Accepted and dialed WebSocket transports send a ping every 30 seconds and close the connection if the pong does not arrive within 10 seconds. Each WebSocket write has a 10 second budget. A live chat with no user messages stays open.
 
-### Documentation
+### Changed
 
 - `SECURITY.md` and `DATA.md` state that when a 4096-slot rate-limit map is full, an evicted under-allowance id may return with a fresh counter, and a throttled id never does. Making room requires 4096 other distinct ids, each of which already has its own full allowance, so the total extra requests are bounded by the number of admissions.
 
@@ -289,7 +295,8 @@ First public release.
 - After both peers accept, they talk directly.
 - A local run of the connector is published under `deployments/`, with a cache and a secret store beside it. The chat program itself is not part of that local stack.
 
-[Unreleased]: https://github.com/Aryagorjipour/surface/compare/v0.7.2...HEAD
+[Unreleased]: https://github.com/Aryagorjipour/surface/compare/v0.7.3...HEAD
+[0.7.3]: https://github.com/Aryagorjipour/surface/compare/v0.7.2...v0.7.3
 [0.7.2]: https://github.com/Aryagorjipour/surface/compare/v0.7.1...v0.7.2
 [0.7.1]: https://github.com/Aryagorjipour/surface/compare/v0.7.0...v0.7.1
 [0.7.0]: https://github.com/Aryagorjipour/surface/compare/v0.6.0...v0.7.0

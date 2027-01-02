@@ -1,6 +1,6 @@
-# What v0.7.2 stores
+# What v0.7.3 stores
 
-This page lists stored data for v0.7.2. Run steps are in [deployments/README.md](deployments/README.md). v0.7.2 is licensed under GNU AGPL-3.0. v0.4.0 remains MIT-licensed at its tag.
+This page lists stored data for v0.7.3. Run steps are in [deployments/README.md](deployments/README.md). v0.7.3 is licensed under GNU AGPL-3.0. v0.4.0 remains MIT-licensed at its tag.
 
 ## Connector topology
 
@@ -140,7 +140,7 @@ The first time a peer key or local label is seen, `surface` records that public 
 
 ## Shared-channel Delivery Service
 
-The Delivery Service stays off unless the connector is started with `--channels` or `SURFACE_CHANNELS=1`. When it is on, the connector creates SQLite tables `ds_key_packages`, `ds_channels`, `ds_handshake`, and `ds_messages`.
+The Delivery Service stays off unless the connector is started with `--channels` or `SURFACE_CHANNELS=1`. When it is on, the connector creates SQLite tables `ds_key_packages`, `ds_channels`, `ds_handshake`, and `ds_messages` at start. The same migration still runs on the first Delivery Service request. With channels disabled, those tables are not created.
 
 `ds_key_packages` stores one MLS KeyPackage blob per identity public key. `ds_channels` stores the channel id, mode, epoch, owner public key, publisher list, and member list. Those membership fields are public routing metadata. `ds_handshake` stores Welcome, proposal, and Commit blobs. `ds_messages` stores application blobs.
 
