@@ -62,10 +62,12 @@ func enableFed(t *testing.T, n *fedPathNet, allow string) {
 		switch name {
 		case "SURFACE_FEDERATION_KEY":
 			return base64.StdEncoding.EncodeToString(n.key.Seed()), true
+		case "SURFACE_FEDERATION_ALLOW_PRIVATE":
+			return "1", true
 		default:
 			return "", false
 		}
-	}, "file:"+n.db, true, n.base, allow, "")
+	}, "file:"+n.db, true, n.base, allow, "", false)
 	if err != nil {
 		t.Fatal(err)
 	}

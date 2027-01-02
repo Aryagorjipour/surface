@@ -123,7 +123,7 @@ func run(args []string, lookup func(string) (string, bool), logger *slog.Logger,
 		}
 	}
 	h.SetChannels(chCfg)
-	fedCfg, err := connector.LoadFederation(lookup, secrets.TursoURL, op.Federation, op.FederationOrigin, op.FederationAllow, op.FederationBlock)
+	fedCfg, err := connector.LoadFederation(lookup, secrets.TursoURL, op.Federation, op.FederationOrigin, op.FederationAllow, op.FederationBlock, op.FederationAllowPrivate)
 	if err != nil {
 		return err
 	}

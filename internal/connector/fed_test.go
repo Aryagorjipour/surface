@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
@@ -50,13 +51,14 @@ func startFedNode(t *testing.T, allow, block string, limits *FedLimits) *fedNode
 		t.Fatal(err)
 	}
 	h.SetFederation(FederationConfig{
-		Enabled: true,
-		Origin:  srv.URL,
-		Key:     priv,
-		Allow:   allowList,
-		Block:   blockList,
-		Limits:  limits,
-		HTTP:    srv.Client(),
+		Enabled:      true,
+		Origin:       srv.URL,
+		Key:          priv,
+		Allow:        allowList,
+		Block:        blockList,
+		Limits:       limits,
+		HTTP:         srv.Client(),
+		AllowPrivate: true,
 	})
 	return &fedNode{h: h, mux: mux, srv: srv, key: priv, pub: fedPublicText(priv), orig: srv.URL}
 }
@@ -131,11 +133,12 @@ func TestFederationRejectsUnauthenticatedAndDisallowed(t *testing.T) {
 	a := startFedNode(t, "", "", nil)
 	b := startFedNode(t, a.orig, "", nil)
 	a.h.SetFederation(FederationConfig{
-		Enabled: true,
-		Origin:  a.orig,
-		Key:     a.key,
-		Allow:   []fedAllow{{origin: b.orig}},
-		HTTP:    a.srv.Client(),
+		Enabled:      true,
+		Origin:       a.orig,
+		Key:          a.key,
+		Allow:        []fedAllow{{origin: b.orig}},
+		HTTP:         a.srv.Client(),
+		AllowPrivate: true,
 	})
 
 	req, err := http.NewRequest(http.MethodGet, b.srv.URL+"/fed/v1/peers/"+testPeerKey("fed-auth"), nil)
@@ -181,11 +184,12 @@ func TestFederationLookupAndConnect(t *testing.T) {
 	a := startFedNode(t, "", "", nil)
 	b := startFedNode(t, a.orig, "", nil)
 	a.h.SetFederation(FederationConfig{
-		Enabled: true,
-		Origin:  a.orig,
-		Key:     a.key,
-		Allow:   []fedAllow{{origin: b.orig}},
-		HTTP:    a.srv.Client(),
+		Enabled:      true,
+		Origin:       a.orig,
+		Key:          a.key,
+		Allow:        []fedAllow{{origin: b.orig}},
+		HTTP:         a.srv.Client(),
+		AllowPrivate: true,
 	})
 
 	if rec := postPeer(t, b.mux, "fed-bob", "127.0.0.1:9102", "available"); rec.Code != http.StatusOK {
@@ -336,11 +340,12 @@ func restrictFedAllow(t *testing.T, n *fedNode, allow ...string) {
 		items = append(items, fedAllow{origin: origin})
 	}
 	n.h.SetFederation(FederationConfig{
-		Enabled: true,
-		Origin:  n.orig,
-		Key:     n.key,
-		Allow:   items,
-		HTTP:    n.srv.Client(),
+		Enabled:      true,
+		Origin:       n.orig,
+		Key:          n.key,
+		Allow:        items,
+		HTTP:         n.srv.Client(),
+		AllowPrivate: true,
 	})
 }
 
@@ -491,5 +496,98 @@ func TestFederationDoesNotFollowRedirects(t *testing.T) {
 	}
 	if hits.Load() != 0 {
 		t.Fatalf("redirect target received %d requests", hits.Load())
+	}
+}
+
+func TestFederationOpenModeRefusesPrivateOrigins(t *testing.T) {
+	a := startFedNode(t, "", "", nil)
+	a.h.SetFederation(FederationConfig{
+		Enabled: true,
+		Origin:  a.orig,
+		Key:     a.key,
+		HTTP:    a.srv.Client(),
+	})
+
+	var hits atomic.Int32
+	local := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(fedPeerResponse{
+			Key:      testPeerKey("fed-private"),
+			Identity: testPeerKey("fed-private"),
+			Address:  "127.0.0.1:9102",
+			State:    "available",
+		})
+	}))
+	t.Cleanup(local.Close)
+
+	if rec := postPeer(t, a.mux, "fed-private-alice", "127.0.0.1:9101", "available"); rec.Code != http.StatusOK {
+		t.Fatalf("alice register %d %s", rec.Code, rec.Body.String())
+	}
+	token := mintTestSession(a.mux, testPeerKey("fed-private-alice"))
+
+	loopback := remoteUserGET(t, a, "/remote/lookup?peer="+testPeerKey("fed-private")+"@"+local.URL, token)
+	if loopback.Code != http.StatusForbidden && loopback.Code != http.StatusBadGateway {
+		t.Fatalf("loopback status %d %s", loopback.Code, loopback.Body.String())
+	}
+	_, port, err := net.SplitHostPort(strings.TrimPrefix(local.URL, "http://"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	localhost := remoteUserGET(t, a, "/remote/lookup?peer="+testPeerKey("fed-private")+"@http://localhost:"+port, token)
+	if localhost.Code != http.StatusForbidden && localhost.Code != http.StatusBadGateway {
+		t.Fatalf("localhost status %d %s", localhost.Code, localhost.Body.String())
+	}
+	metadata := remoteUserGET(t, a, "/remote/lookup?peer="+testPeerKey("fed-private")+"@http://169.254.169.254", token)
+	if metadata.Code != http.StatusForbidden && metadata.Code != http.StatusBadGateway {
+		t.Fatalf("metadata status %d %s", metadata.Code, metadata.Body.String())
+	}
+	if hits.Load() != 0 {
+		t.Fatalf("private origin received %d requests", hits.Load())
+	}
+
+	a.h.SetFederation(FederationConfig{
+		Enabled:      true,
+		Origin:       a.orig,
+		Key:          a.key,
+		HTTP:         a.srv.Client(),
+		AllowPrivate: true,
+	})
+	allowed := remoteUserGET(t, a, "/remote/lookup?peer="+testPeerKey("fed-private")+"@"+local.URL, token)
+	if allowed.Code != http.StatusOK {
+		t.Fatalf("opt-in lookup %d %s", allowed.Code, allowed.Body.String())
+	}
+	if hits.Load() == 0 {
+		t.Fatal("opt-in lookup made no request")
+	}
+}
+
+func TestFederationRedirectBodyIsNotAPeer(t *testing.T) {
+	a := startFedNode(t, "", "", nil)
+	want := testPeerKey("fed-3xx")
+	redirector := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Location", "http://127.0.0.1:9/fed/v1/peers/"+want)
+		w.WriteHeader(http.StatusFound)
+		_ = json.NewEncoder(w).Encode(fedPeerResponse{
+			Key:      want,
+			Identity: want,
+			Address:  "203.0.113.9:4444",
+			State:    "available",
+		})
+	}))
+	t.Cleanup(redirector.Close)
+	restrictFedAllow(t, a, a.orig, redirector.URL)
+
+	if rec := postPeer(t, a.mux, "fed-3xx-alice", "127.0.0.1:9101", "available"); rec.Code != http.StatusOK {
+		t.Fatalf("alice register %d %s", rec.Code, rec.Body.String())
+	}
+	token := mintTestSession(a.mux, testPeerKey("fed-3xx-alice"))
+	lookup := remoteUserGET(t, a, "/remote/lookup?peer="+want+"@"+redirector.URL, token)
+	if lookup.Code != http.StatusBadGateway {
+		t.Fatalf("3xx status %d %s", lookup.Code, lookup.Body.String())
+	}
+	if strings.Contains(lookup.Body.String(), "203.0.113.9:4444") {
+		t.Fatalf("3xx body parsed as peer %s", lookup.Body.String())
 	}
 }

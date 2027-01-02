@@ -82,6 +82,5 @@ func NormalizeOrigin(raw string) (string, error) {
 		u.Host = host
 	}
 	u.Path = ""
-	u.User = nil
 	return u.String(), nil
 }

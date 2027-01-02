@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -15,8 +16,10 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
+	"github.com/Aryagorjipour/surface/internal/netguard"
 	"github.com/Aryagorjipour/surface/pkg/connectorclient"
 )
 
@@ -39,13 +42,14 @@ const (
 // FederationConfig is the operator federation setting.
 // Federation stays off unless Enabled is true.
 type FederationConfig struct {
-	Enabled bool
-	Origin  string
-	Key     ed25519.PrivateKey
-	Allow   []fedAllow
-	Block   []string
-	HTTP    *http.Client
-	Limits  *FedLimits
+	Enabled      bool
+	Origin       string
+	Key          ed25519.PrivateKey
+	Allow        []fedAllow
+	Block        []string
+	HTTP         *http.Client
+	Limits       *FedLimits
+	AllowPrivate bool
 }
 
 type fedAllow struct {
@@ -141,7 +145,7 @@ func (h *Handlers) SetFederation(cfg FederationConfig) {
 		h.federation = nil
 		return
 	}
-	httpClient := fedHTTPClient(cfg.HTTP)
+	httpClient := fedHTTPClient(cfg.HTTP, cfg.AllowPrivate)
 	limits := cfg.Limits
 	if limits == nil {
 		limits = NewFedLimits(fedDefaultAllow, fedDefaultAllow)
@@ -276,7 +280,9 @@ func validFedPub(text string) bool {
 	return err == nil && len(raw) == ed25519.PublicKeySize && base64.RawURLEncoding.EncodeToString(raw) == text
 }
 
-func fedHTTPClient(base *http.Client) *http.Client {
+var errFedPrivate = errors.New("federation address refused")
+
+func fedHTTPClient(base *http.Client, allowPrivate bool) *http.Client {
 	if base == nil {
 		base = &http.Client{Timeout: fedHTTPTimeout}
 	}
@@ -287,7 +293,42 @@ func fedHTTPClient(base *http.Client) *http.Client {
 	if clone.Timeout == 0 {
 		clone.Timeout = fedHTTPTimeout
 	}
+	clone.Transport = fedTransport(clone.Transport, allowPrivate)
 	return &clone
+}
+
+func fedTransport(base http.RoundTripper, allowPrivate bool) http.RoundTripper {
+	var transport *http.Transport
+	switch t := base.(type) {
+	case nil:
+		transport = http.DefaultTransport.(*http.Transport).Clone()
+	case *http.Transport:
+		transport = t.Clone()
+	default:
+		transport = http.DefaultTransport.(*http.Transport).Clone()
+	}
+	transport.DialContext = (&net.Dialer{
+		Timeout: fedHTTPTimeout,
+		Control: fedDialControl(allowPrivate),
+	}).DialContext
+	return transport
+}
+
+func fedDialControl(allowPrivate bool) func(string, string, syscall.RawConn) error {
+	return func(_, address string, _ syscall.RawConn) error {
+		host, _, err := net.SplitHostPort(address)
+		if err != nil {
+			return errFedPrivate
+		}
+		ip := net.ParseIP(host)
+		if ip == nil {
+			return errFedPrivate
+		}
+		if !allowPrivate && !netguard.Allowed(ip) {
+			return errFedPrivate
+		}
+		return nil
+	}
 }
 
 func fedCanonicalOrigin(origin string) string {
@@ -429,7 +470,7 @@ func loadOrCreateFedKey(lookup func(string) (string, bool), tursoURL string) (ed
 
 // LoadFederation builds a FederationConfig from flags and the environment.
 // Federation stays off unless enabled is true or SURFACE_FEDERATION is set.
-func LoadFederation(lookup func(string) (string, bool), tursoURL string, enabled bool, origin, allow, block string) (FederationConfig, error) {
+func LoadFederation(lookup func(string) (string, bool), tursoURL string, enabled bool, origin, allow, block string, allowPrivate bool) (FederationConfig, error) {
 	if lookup == nil {
 		lookup = func(string) (string, bool) { return "", false }
 	}
@@ -465,16 +506,24 @@ func LoadFederation(lookup func(string) (string, bool), tursoURL string, enabled
 	if err != nil {
 		return FederationConfig{}, err
 	}
+	if !allowPrivate {
+		raw, _ := lookup("SURFACE_FEDERATION_ALLOW_PRIVATE")
+		allowPrivate, err = parseFederationFlag(raw)
+		if err != nil {
+			return FederationConfig{}, fmt.Errorf("SURFACE_FEDERATION_ALLOW_PRIVATE is not a boolean")
+		}
+	}
 	key, err := loadOrCreateFedKey(lookup, tursoURL)
 	if err != nil {
 		return FederationConfig{}, err
 	}
 	return FederationConfig{
-		Enabled: true,
-		Origin:  normalized,
-		Key:     key,
-		Allow:   allowList,
-		Block:   blockList,
+		Enabled:      true,
+		Origin:       normalized,
+		Key:          key,
+		Allow:        allowList,
+		Block:        blockList,
+		AllowPrivate: allowPrivate,
 	}, nil
 }
 

@@ -556,6 +556,9 @@ func (h *Handlers) fedDo(ctx context.Context, method, origin, path string, body 
 	if resp.StatusCode == http.StatusOK || resp.StatusCode == http.StatusCreated {
 		return raw, resp.StatusCode, "", nil
 	}
+	if resp.StatusCode >= 300 && resp.StatusCode < 400 {
+		return nil, http.StatusBadGateway, "federation failed", errors.New("federation failed")
+	}
 	if phrase == "" {
 		phrase = "federation failed"
 	}
