@@ -763,7 +763,11 @@ func (a *app) syncBoxSession() {
 	if err != nil {
 		return
 	}
-	box.SetSession(token)
+	var exp time.Time
+	if c, cerr := a.connector(); cerr == nil {
+		exp = c.SessionExpiry()
+	}
+	box.SetSession(token, exp)
 }
 
 func (a *app) collect() {

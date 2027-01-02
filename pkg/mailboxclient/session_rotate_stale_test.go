@@ -1,7 +1,9 @@
 package mailboxclient
 
 import (
+	"context"
 	"net/http"
+	"net/http/httptest"
 	"testing"
 	"time"
 )
@@ -48,5 +50,66 @@ func TestTakeRotatedAdoptsSingleNewerRotation(t *testing.T) {
 	box.takeRotated(rotateHeaders("rotated-token", nextExp))
 	if got := box.sessionToken(); got != "rotated-token" {
 		t.Fatalf("single rotation: token %q", got)
+	}
+}
+
+func TestSetSessionExpiryKeepsNewerTokenWhenOlderArrivesLate(t *testing.T) {
+	box, err := Open(Config{
+		Dir: t.TempDir(), Me: "alice", TTL: time.Hour,
+		Busy: func(string) bool { return false },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldExp := time.Unix(1_700_000_200, 0).UTC()
+	midExp := time.Unix(1_700_000_300, 0).UTC()
+	newExp := time.Unix(1_700_000_400, 0).UTC()
+
+	box.SetSession("T1", oldExp)
+	box.SetSession("T2", newExp)
+	box.takeRotated(rotateHeaders("older-token", midExp))
+	if got := box.sessionToken(); got != "T2" {
+		t.Fatalf("older rotation replaced SetSession token: %q", got)
+	}
+}
+
+func TestHTTPLeaveAdoptsRotationWithoutDeadlock(t *testing.T) {
+	nextExp := time.Unix(1_700_000_400, 0).UTC()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Surface-Session-Token", "rotated-token")
+		w.Header().Set("Surface-Session-Expires", nextExp.Format(time.RFC3339))
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+	bob, err := newIdentity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	box, err := Open(Config{
+		Dir: t.TempDir(), Me: "alice", TTL: time.Hour, Endpoint: srv.URL,
+		Busy: func(string) bool { return false },
+		HTTP: srv.Client(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := box.Hold("bob", bob.Public().String()); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() {
+		_, err := box.Leave(context.Background(), "bob", "one")
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("Leave blocked while adopting a rotated session")
+	}
+	if got := box.sessionToken(); got != "rotated-token" {
+		t.Fatalf("rotation token %q", got)
 	}
 }

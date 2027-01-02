@@ -51,8 +51,8 @@ func TestOfflineX3DHMailboxRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	aliceBox.SetSession(aliceTok)
-	bobBox.SetSession(bobTok)
+	aliceBox.SetSession(aliceTok, aliceClient.SessionExpiry())
+	bobBox.SetSession(bobTok, bobClient.SessionExpiry())
 	aliceBox.SetRemote(aliceClient.MailboxRemote(aliceBox.Public().String()))
 	bobBox.SetRemote(bobClient.MailboxRemote(bobBox.Public().String()))
 

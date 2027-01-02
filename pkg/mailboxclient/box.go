@@ -73,6 +73,7 @@ type Box struct {
 	base       string
 	auth       string
 	session    atomic.Value
+	sessionMu  sync.Mutex
 	sessionExp time.Time
 	refresh    func() string
 	remote     Remote
@@ -145,11 +146,17 @@ func (b *Box) SetRemote(remote Remote) {
 }
 
 // SetSession replaces the per-identity session token sent on mailbox calls.
-func (b *Box) SetSession(token string) {
+// A zero exp means the expiry is unknown and leaves the stored expiry unchanged.
+func (b *Box) SetSession(token string, exp time.Time) {
 	if b == nil {
 		return
 	}
+	b.sessionMu.Lock()
 	b.session.Store(token)
+	if !exp.IsZero() {
+		b.sessionExp = exp
+	}
+	b.sessionMu.Unlock()
 }
 
 func (b *Box) sessionToken() string {
@@ -568,7 +575,7 @@ func (b *Box) exchange(ctx context.Context, method, url string, body []byte) (in
 	if resp.StatusCode == http.StatusUnauthorized && b.refresh != nil {
 		_ = resp.Body.Close()
 		if token := b.refresh(); token != "" {
-			b.SetSession(token)
+			b.SetSession(token, time.Time{})
 			return b.exchangeOnce(ctx, method, url, body)
 		}
 		return http.StatusUnauthorized, nil, nil
@@ -629,8 +636,8 @@ func (b *Box) takeRotated(h http.Header) {
 	if err != nil {
 		return
 	}
-	b.mu.Lock()
-	defer b.mu.Unlock()
+	b.sessionMu.Lock()
+	defer b.sessionMu.Unlock()
 	if !exp.After(b.sessionExp) {
 		return
 	}

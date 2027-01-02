@@ -135,6 +135,16 @@ func (c *Client) PublicKey() string {
 	return session.PublicText(c.identity.PublicKey())
 }
 
+// SessionExpiry returns the cached session expiry. A zero time means unknown.
+func (c *Client) SessionExpiry() time.Time {
+	if c == nil {
+		return time.Time{}
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.exp
+}
+
 // Session returns a cached session token, refreshing it when it is missing or near expiry.
 func (c *Client) Session(ctx context.Context) (string, error) {
 	if c == nil {

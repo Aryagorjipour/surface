@@ -53,7 +53,9 @@ func (h *Handlers) SetChannels(cfg ChannelsConfig) {
 	}
 	h.channels = &channelsService{policy: policy, entitlements: store}
 	if db := h.dsDB(); db != nil {
-		_ = migrateDS(context.Background(), db)
+		if err := migrateDS(context.Background(), db); err != nil && h.logger != nil {
+			h.logger.Error("delivery service migrate", "err", err)
+		}
 	}
 }
 
