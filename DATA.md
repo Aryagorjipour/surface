@@ -72,7 +72,7 @@ Without Redis, those rows live in connector process memory and a restart drops t
 
 `surface` writes `surface-prekeys/<my-key>/store.json`. The file mode is 0600. The directory mode is 0700. The connector does not read this file.
 
-The file stores a prekey snapshot and optional offline ratchet sessions. The snapshot holds signed-prekey private halves, unused one-time prekey private halves, consumed one-time prekey ids, and signed ML-KEM-1024 decapsulation keys. Each session entry is the Double Ratchet state for one peer public key: local and remote ratchet keys, root and chain keys, counters, skipped message keys, and associated data.
+The file stores a prekey snapshot and optional offline ratchet sessions. The snapshot holds signed-prekey private halves, unused one-time prekey private halves, consumed one-time prekey ids, and signed ML-KEM-1024 decapsulation keys. Each session entry is the Double Ratchet state for one peer public key: local and remote ratchet keys, root and chain keys, counters, skipped message keys, and associated data. Optional `session_modes` records whether that offline session started with `pqxdh` or `classic-x3dh`. Older sessions without a recorded mode stay readable and show as crypto unknown.
 
 An S09 `store.json` without PQ fields loads, generates a signed ML-KEM-1024 prekey, and keeps existing sessions. Anyone who can read this file can use those private keys.
 
@@ -134,9 +134,9 @@ If the variable is unset or blank, `surface` uses `surface-identity/<my-key>`. A
 
 `surface` keeps `surface-peers/<my-key>/pins.json` in its working directory. The file mode is 0600. The directory mode is 0700. The connector does not read this file.
 
-The file stores pinned peer public keys, local display labels, redirects, and optional verified safety numbers with timestamps. Peers are identified by the unpadded base64url public key. Labels stay local to the client.
+The file stores pinned peer public keys, local display labels, redirects, optional verified safety numbers with timestamps, and optional pending key-change records. Peers are identified by the unpadded base64url public key. Labels stay local to the client.
 
-The first time a peer key or local label is seen, `surface` records that public key. A later lookup, connect, accept, or label bind that presents a different identity key does not overwrite the pin. The client prints both fingerprints, clears any verified safety number, and waits for `trust`. `fingerprint` prints a short grouped hash of a public key. `safety` prints the 60-digit safety number. `verify` stores that number. `unverify` deletes the stored number.
+The first time a peer key or local label is seen, `surface` records that public key. A later lookup, connect, accept, or label bind that presents a different identity key does not overwrite the pin. The client prints both fingerprints, clears any verified safety number, stores the pending change, and waits for `trust`. While that pending change remains, the desk blocks message sends to the peer. `fingerprint` prints a short grouped hash of a public key. `safety` prints the 60-digit safety number. `verify` stores that number. `unverify` deletes the stored number.
 
 ## Shared-channel Delivery Service
 

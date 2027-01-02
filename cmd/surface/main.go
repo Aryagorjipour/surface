@@ -72,53 +72,54 @@ type app struct {
 	directSecure  bool
 	directRoots   *x509.CertPool
 
-	mu              sync.Mutex
-	presence        string
-	fromKey         map[string]savedCaller
-	handIDs         map[string]handshakeBind
-	gate            *Gate
-	registry        *Registry
-	node            *conv.Node
-	attemptBudget   time.Duration
-	dialTimeout     time.Duration
-	acceptPoll      time.Duration
-	maxChats        int
-	maxNamed        bool
-	limitsRoot      string
-	savedPresent    bool
-	savedLimit      int
-	savedVersion    int
-	auditRows       []auditEntry
-	auditShow       int
-	limitWarn       string
-	limitLevel      toastLevel
-	limitToast      string
-	limitToasts     []string
-	punchAddr       string
-	relayAddr       string
-	stunURL         string
-	relayUser       string
-	relayPass       string
-	relayOnly       bool
-	out             io.Writer
-	deskCh          chan tea.Msg
-	box             *mailboxclient.Box
-	client          *connectorclient.Client
-	clientBase      string
-	labels          map[string]string
-	sessionToken    string
-	pinsRoot        string
-	channelsRoot    string
-	pinsLoaded      bool
-	pinnedKeys      map[string]struct{}
-	pinRedirects    map[string]string
-	pendingPins     map[string]pendingPin
-	verifiedPins    map[string]verifiedPin
-	seenInvites     map[string]bool
-	heldInvites     map[string]savedCaller
-	warnedInvite    map[string]bool
-	refuseUnknown   bool
-	allowedNetworks map[string]struct{}
+	mu               sync.Mutex
+	presence         string
+	fromKey          map[string]savedCaller
+	handIDs          map[string]handshakeBind
+	gate             *Gate
+	registry         *Registry
+	node             *conv.Node
+	attemptBudget    time.Duration
+	dialTimeout      time.Duration
+	acceptPoll       time.Duration
+	maxChats         int
+	maxNamed         bool
+	limitsRoot       string
+	savedPresent     bool
+	savedLimit       int
+	savedVersion     int
+	auditRows        []auditEntry
+	auditShow        int
+	limitWarn        string
+	limitLevel       toastLevel
+	limitToast       string
+	limitToasts      []string
+	punchAddr        string
+	relayAddr        string
+	stunURL          string
+	relayUser        string
+	relayPass        string
+	relayOnly        bool
+	out              io.Writer
+	deskCh           chan tea.Msg
+	box              *mailboxclient.Box
+	client           *connectorclient.Client
+	clientBase       string
+	labels           map[string]string
+	sessionToken     string
+	pinsRoot         string
+	channelsRoot     string
+	pinsLoaded       bool
+	pinnedKeys       map[string]struct{}
+	pinRedirects     map[string]string
+	pendingPins      map[string]pendingPin
+	verifiedPins     map[string]verifiedPin
+	seenInvites      map[string]bool
+	heldInvites      map[string]savedCaller
+	warnedInvite     map[string]bool
+	refuseUnknown    bool
+	allowedNetworks  map[string]struct{}
+	identityMismatch bool
 }
 
 func main() {
@@ -280,6 +281,10 @@ func (a *app) handleLine(line string) error {
 		return a.handleLobbyVerb(verb, rest)
 	}
 	if focused, ok := a.registry.Focused(); ok {
+		if a.sendBlockedForPeer(focused.Peer()) {
+			pending, _ := a.pendingForPeer(focused.Peer())
+			return a.refuseBlockedSend(blockedDisplayNames(deskSnapshot{labels: a.labels}, []pendingPin{pending}))
+		}
 		if err := focused.SendText(line); err != nil {
 			a.println("send failed:", err)
 		}
@@ -510,7 +515,9 @@ func (a *app) handleLobbyVerb(verb string, rest []string) error {
 			return nil
 		}
 		if err := a.startOffline(rest[0], strings.Join(rest[1:], " ")); err != nil {
-			a.println("start error:", err)
+			if err != errKeyChanged {
+				a.println("start error:", err)
+			}
 		}
 	case "label":
 		if len(rest) != 2 {
@@ -530,6 +537,9 @@ func (a *app) handleLobbyVerb(verb string, rest []string) error {
 		if err := a.acceptPin(rest[0]); err != nil {
 			a.println("trust error:", err)
 			return nil
+		}
+		if a.deskCh != nil {
+			a.println("accepted new key for " + a.displayPeer(a.resolvePeer(rest[0])) + "; unverified")
 		}
 		a.println("trusted", rest[0])
 	case "channel":
@@ -675,6 +685,10 @@ func (a *app) handleMailbox(verb string, rest []string) error {
 			a.println("leave refused", mailboxclient.Class(mailboxclient.ErrInvalid))
 			return nil
 		}
+		if blocked, pending := a.pendingForLeave(rest[0]); blocked {
+			_ = a.refuseBlockedSend(blockedDisplayNames(deskSnapshot{labels: a.labels}, []pendingPin{pending}))
+			return errKeyChanged
+		}
 		a.syncBoxSession()
 		_, err := box.Leave(a.ctx, rest[0], strings.Join(rest[1:], " "))
 		if err != nil {
@@ -765,12 +779,14 @@ func (a *app) lookup(ref string) (*peer, error) {
 	got, err := c.Lookup(a.requestCtx(), lookupKey)
 	if err != nil {
 		if errors.Is(err, connectorclient.ErrIdentityMismatch) {
+			a.markIdentityMismatch()
 			a.warnLoud(remoteIdentityWarning(ref, key, ""))
 		}
 		return nil, mapClientErr(err)
 	}
 	p := peerFromClient(got)
 	if remoteErr == nil && presentedKey(p) != remote.PubKey {
+		a.markIdentityMismatch()
 		a.warnLoud(remoteIdentityWarning(ref, remote.PubKey, presentedKey(p)))
 		return nil, connectorclient.ErrIdentityMismatch
 	}
@@ -782,6 +798,15 @@ func (a *app) lookup(ref string) (*peer, error) {
 		return nil, err
 	}
 	return p, nil
+}
+
+func (a *app) markIdentityMismatch() {
+	if a == nil {
+		return
+	}
+	a.mu.Lock()
+	a.identityMismatch = true
+	a.mu.Unlock()
 }
 
 func remoteIdentityWarning(ref, want, got string) string {
@@ -1076,6 +1101,7 @@ func (a *app) onIncoming(c transport.Transport) {
 		return
 	}
 	id := a.gate.IDOf(sess)
+	a.dropQueuedSendsIfBlocked(ConvID(id))
 	_ = a.registry.DeliverResume(ConvID(id), c, sess)
 }
 

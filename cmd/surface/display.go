@@ -239,6 +239,7 @@ type chatCell struct {
 func wrapChatLines(lines []string, width int) []chatCell {
 	out := make([]chatCell, 0, len(lines))
 	for _, line := range lines {
+		line = sanitizeDisplay(line)
 		role := chatRole(line)
 		for _, part := range wrapText(line, width) {
 			out = append(out, chatCell{text: part, role: role})
@@ -247,24 +248,22 @@ func wrapChatLines(lines []string, width int) []chatCell {
 	return out
 }
 
-func formatPeerRow(mark, name, state string, width int) string {
+func formatBadgeRow(mark, name, code, glyph string, width int, ascii bool) string {
 	if width < 1 {
 		return ""
 	}
-	if state == "" {
-		return mark + name
+	suffix := " " + code + " " + glyph
+	if ascii {
+		suffix = " " + code + glyph
 	}
-	markRunes := []rune(mark)
-	stateRunes := []rune(state)
-	budget := width - len(markRunes) - 1 - len(stateRunes)
+	budget := width - displayWidth(mark) - displayWidth(suffix)
 	if budget < 1 {
-		return mark + name + " " + state
+		return padDisplay(mark+name+suffix, width)
 	}
-	nameRunes := []rune(name)
-	if len(nameRunes) > budget {
-		name = string(nameRunes[:budget])
+	if displayWidth(name) > budget {
+		name = truncateDisplay(name, budget, ellipsisGlyph(ascii))
 	}
-	return mark + name + " " + state
+	return padDisplay(mark+name+strings.Repeat(" ", budget-displayWidth(name))+suffix, width)
 }
 
 func inviteText(name, id string) string {

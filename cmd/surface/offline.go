@@ -350,6 +350,11 @@ func (a *app) startOffline(ref, text string) error {
 	if err := a.checkPeerPin(ref, presented); err != nil {
 		return err
 	}
+	if a.sendBlockedForPeer(key) {
+		pending, _ := a.pendingForPeer(key)
+		_ = a.refuseBlockedSend(blockedDisplayNames(deskSnapshot{labels: a.labels}, []pendingPin{pending}))
+		return errKeyChanged
+	}
 	if a.sessionID == nil {
 		return errSafetyIdentity
 	}

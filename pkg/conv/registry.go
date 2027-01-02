@@ -316,6 +316,35 @@ func (r *Registry) Owns(peer string) bool {
 	return false
 }
 
+// ForPeer returns one conversation owned by peer.
+func (r *Registry) ForPeer(peer string) *Conversation {
+	if r == nil || peer == "" {
+		return nil
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, c := range r.byID {
+		if c != nil && c.peer == peer {
+			return c
+		}
+	}
+	return nil
+}
+
+// PeerOf returns the peer key for id.
+func (r *Registry) PeerOf(id ConvID) string {
+	if r == nil || id == "" {
+		return ""
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	c := r.byID[id]
+	if c == nil {
+		return ""
+	}
+	return c.peer
+}
+
 // IDForPeer returns the conversation id when exactly one conversation owns peer.
 func (r *Registry) IDForPeer(peer string) ConvID {
 	r.mu.Lock()

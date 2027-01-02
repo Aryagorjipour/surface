@@ -40,7 +40,9 @@ func identityText(raw []byte) string {
 
 func (a *app) handleChannel(rest []string) error {
 	if err := a.runChannel(rest); err != nil {
-		a.println("channel error:", err)
+		if err != errKeyChanged {
+			a.println("channel error:", err)
+		}
 	}
 	return nil
 }
@@ -530,6 +532,10 @@ func (a *app) sendChannel(id, text string) error {
 	}
 	if text == "" {
 		return errChannelUsage
+	}
+	if pending := a.pendingForChannel(id); len(pending) > 0 {
+		_ = a.refuseBlockedSend(blockedDisplayNames(deskSnapshot{labels: a.labels}, pending))
+		return errKeyChanged
 	}
 	if err := a.syncOneChannel(id); err != nil {
 		return err
