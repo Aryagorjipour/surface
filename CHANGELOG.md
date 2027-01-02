@@ -2,6 +2,15 @@
 
 ## [Unreleased]
 
+### Security
+
+- `pkg/connectorclient` and `pkg/mailboxclient` adopt a rotated session token only when `Surface-Session-Expires` is strictly after the expiry already stored. A delayed response from before a rotation cannot replace a newer token with an older one. `mailboxclient.SetSession` stores the token and its expiry together, and `surface` passes the expiry the connector client already holds.
+- When channels are enabled, the connector creates SQLite tables `ds_key_packages`, `ds_channels`, `ds_handshake`, and `ds_messages` at start. The same migration still runs on the first Delivery Service request and stays idempotent. With channels disabled, those tables are not created.
+
+### Documentation
+
+- `SECURITY.md` and `DATA.md` state that when a 4096-slot rate-limit map is full, an evicted under-allowance id may return with a fresh counter, and a throttled id never does. Making room requires 4096 other distinct ids, each of which already has its own full allowance, so the total extra requests are bounded by the number of admissions.
+
 ## [0.7.2] - 2027-01-02
 
 **The Hybrid Wire, Patched Twice**

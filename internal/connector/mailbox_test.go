@@ -641,7 +641,7 @@ func TestMailboxExpireBeforeCollect(t *testing.T) {
 	}
 	pub, token := mailboxChatSessionBox(t, srv.URL, bob)
 	registerMailboxOwner(t, srv.URL, pub, token, bob.Public().String())
-	bob.SetSession(token)
+	bob.SetSession(token, time.Time{})
 	mailboxOwnerSessions.Store(bob.Public().String(), token)
 	var shown int
 	if err := bob.Collect(ctx, func(mailboxclient.Delivered) error {
@@ -828,7 +828,7 @@ func openTestBoxBusyFunc(t *testing.T, dir, me, endpoint string, busy func(strin
 	}
 	pub, token := mailboxChatSessionBox(t, endpoint, box)
 	registerMailboxOwner(t, endpoint, pub, token, box.Public().String())
-	box.SetSession(token)
+	box.SetSession(token, time.Time{})
 	mailboxOwnerSessions.Store(box.Public().String(), token)
 	return box
 }

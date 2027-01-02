@@ -1,6 +1,7 @@
 package connector
 
 import (
+	"context"
 	"database/sql"
 	"encoding/base64"
 	"encoding/json"
@@ -51,6 +52,11 @@ func (h *Handlers) SetChannels(cfg ChannelsConfig) {
 		store = relay.NewMemoryEntitlementStore()
 	}
 	h.channels = &channelsService{policy: policy, entitlements: store}
+	if db := h.dsDB(); db != nil {
+		if err := migrateDS(context.Background(), db); err != nil && h.logger != nil {
+			h.logger.Error("delivery service migrate", "err", err)
+		}
+	}
 }
 
 // LoadChannels builds a ChannelsConfig from the environment.

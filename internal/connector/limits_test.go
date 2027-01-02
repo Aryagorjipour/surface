@@ -646,3 +646,110 @@ func TestKeyMapFullThrottledRefusesUntilWindow(t *testing.T) {
 		t.Fatal("new key refused after the window ended")
 	}
 }
+
+func TestEvictedUnderAllowanceIDGetsOneFreshCounter(t *testing.T) {
+	cfg := DefaultConfig()
+	cfg.SourceAllowance = 3
+	cfg.KeyAllowance = 3
+	lim := NewLimits(cfg)
+	now := time.Date(2026, 10, 15, 12, 0, 0, 0, time.UTC)
+	lim.SetNow(func() time.Time { return now })
+
+	srcVictim := SourceHost("[::1]:1")
+	keyVictim := testPeerKey("fresh-victim")
+	for i := 0; i < cfg.SourceAllowance; i++ {
+		if !lim.AllowSource(srcVictim) {
+			t.Fatalf("source victim request %d refused", i)
+		}
+		if !lim.AllowKey(keyVictim) {
+			t.Fatalf("key victim request %d refused", i)
+		}
+	}
+	if lim.AllowSource(srcVictim) {
+		t.Fatal("source victim was not throttled")
+	}
+	if lim.AllowKey(keyVictim) {
+		t.Fatal("key victim was not throttled")
+	}
+
+	now = now.Add(time.Millisecond)
+	underSrc := testSlash64(1)
+	underKey := testPeerKey("fresh-under-0")
+	if !lim.AllowSource(underSrc) {
+		t.Fatal("under-allowance source refused")
+	}
+	if !lim.AllowKey(underKey) {
+		t.Fatal("under-allowance key refused")
+	}
+	now = now.Add(time.Millisecond)
+	for i := 2; i < maxLimitEntries; i++ {
+		if !lim.AllowSource(testSlash64(i)) {
+			t.Fatalf("fill source %d refused", i)
+		}
+		if !lim.AllowKey(testPeerKey("fresh-under-" + strconv.Itoa(i-1))) {
+			t.Fatalf("fill key %d refused", i)
+		}
+		now = now.Add(time.Millisecond)
+	}
+	lim.mu.Lock()
+	sources, keys := len(lim.sources), len(lim.keys)
+	lim.mu.Unlock()
+	if sources != maxLimitEntries || keys != maxLimitEntries {
+		t.Fatalf("cap fill sources %d keys %d", sources, keys)
+	}
+
+	if !lim.AllowSource(testSlash64(maxLimitEntries + 1)) {
+		t.Fatal("new source refused when under-allowance ids could be evicted")
+	}
+	if !lim.AllowKey(testPeerKey("fresh-under-new")) {
+		t.Fatal("new key refused when under-allowance ids could be evicted")
+	}
+
+	if lim.AllowSource(srcVictim) {
+		t.Fatal("throttled source was refreshed")
+	}
+	if lim.AllowKey(keyVictim) {
+		t.Fatal("throttled key was refreshed")
+	}
+	lim.mu.Lock()
+	_, keptSrcVictim := lim.sources[srcVictim]
+	_, keptKeyVictim := lim.keys[keyVictim]
+	_, keptUnderSrc := lim.sources[underSrc]
+	_, keptUnderKey := lim.keys[underKey]
+	lim.mu.Unlock()
+	if !keptSrcVictim {
+		t.Fatal("throttled source was evicted")
+	}
+	if !keptKeyVictim {
+		t.Fatal("throttled key was evicted")
+	}
+	if keptUnderSrc {
+		t.Fatal("oldest under-allowance source survived the eviction")
+	}
+	if keptUnderKey {
+		t.Fatal("oldest under-allowance key survived the eviction")
+	}
+
+	for i := 0; i < cfg.SourceAllowance; i++ {
+		if !lim.AllowSource(underSrc) {
+			t.Fatalf("evicted source fresh allowance request %d refused", i)
+		}
+	}
+	if lim.AllowSource(underSrc) {
+		t.Fatal("evicted source received more than one fresh allowance")
+	}
+	for i := 0; i < cfg.KeyAllowance; i++ {
+		if !lim.AllowKey(underKey) {
+			t.Fatalf("evicted key fresh allowance request %d refused", i)
+		}
+	}
+	if lim.AllowKey(underKey) {
+		t.Fatal("evicted key received more than one fresh allowance")
+	}
+	if lim.AllowSource(srcVictim) {
+		t.Fatal("throttled source was refreshed after the evicted id returned")
+	}
+	if lim.AllowKey(keyVictim) {
+		t.Fatal("throttled key was refreshed after the evicted id returned")
+	}
+}
