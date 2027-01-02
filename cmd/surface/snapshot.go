@@ -111,10 +111,23 @@ func copyIntMap(in map[string]int) map[string]int {
 	return out
 }
 
+func copyByteMap(in map[string]byte) map[string]byte {
+	if len(in) == 0 {
+		return map[string]byte{}
+	}
+	out := make(map[string]byte, len(in))
+	for k, v := range in {
+		out[k] = v
+	}
+	return out
+}
+
 type deskSnapshot struct {
 	labels           map[string]string
 	liveIDs          map[string]ConvID
+	liveWires        map[string]byte
 	liveResume       map[string]bool
+	liveNotes        []string
 	focused          bool
 	focusedPeer      string
 	focusedLines     []string
@@ -141,6 +154,7 @@ func (a *app) captureDeskSnapshot() deskSnapshot {
 	snap := deskSnapshot{
 		labels:       map[string]string{},
 		liveIDs:      map[string]ConvID{},
+		liveWires:    map[string]byte{},
 		liveResume:   map[string]bool{},
 		sessionModes: map[string]string{},
 		offlinePeers: map[string]bool{},
@@ -158,6 +172,7 @@ func (a *app) captureDeskSnapshot() deskSnapshot {
 	snap.limitText = a.limitWarn
 	snap.limitLevel = a.limitLevel
 	snap.identityMismatch = a.identityMismatch
+	snap.liveNotes = copyStringSlice(a.liveNotes)
 	registry := a.registry
 	myKey := a.myKey
 	verifiedPins := map[string]verifiedPin{}
@@ -211,6 +226,13 @@ func (a *app) captureDeskSnapshot() deskSnapshot {
 		if snap.focused && snap.focusedPeer != "" {
 			if id := registry.IDForPeer(snap.focusedPeer); id != "" {
 				snap.liveIDs[snap.focusedPeer] = id
+			}
+		}
+		for peer := range snap.liveIDs {
+			if conv := registry.ForPeer(peer); conv != nil {
+				if wire := conv.LiveWire(); wire != 0 {
+					snap.liveWires[peer] = wire
+				}
 			}
 		}
 	}
@@ -333,7 +355,9 @@ func (s screen) applySnapshot(snap deskSnapshot) screen {
 	s.snap = deskSnapshot{
 		labels:           copyStringMap(snap.labels),
 		liveIDs:          copyConvMap(snap.liveIDs),
+		liveWires:        copyByteMap(snap.liveWires),
 		liveResume:       copyBoolMap(snap.liveResume),
+		liveNotes:        copyStringSlice(snap.liveNotes),
 		focused:          snap.focused,
 		focusedPeer:      snap.focusedPeer,
 		focusedLines:     copyStringSlice(snap.focusedLines),

@@ -125,6 +125,8 @@ func cryptoDetails(kind cryptoKind) string {
 		return "PQXDH: hybrid X25519 + ML-KEM-1024 initial handshake. Mailbox sealing uses hybrid HPKE. Ongoing Double Ratchet is classical. Identity signatures are Ed25519."
 	case cryptoLive:
 		return "wire-v2: classical X25519 live session. Applies to direct and relayed chats and to pairwise groups of up to 32 members."
+	case cryptoLiveHybrid:
+		return "wire-v3: hybrid X25519 + ML-KEM-1024 live session. Applies to direct and relayed chats and to pairwise groups of up to 32 members."
 	case cryptoMLS:
 		return "MLS-classical: RFC 9420 Suite 1, MLS_128_DHKEMX25519_AES128GCM_SHA256_Ed25519. Classical cryptography."
 	case cryptoClassic:

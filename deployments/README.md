@@ -81,9 +81,10 @@ from any focus open help. In compose, `?` inserts a question mark. `F2`
 opens details. First-run Lobby shows the full public key and starter
 actions `1`, `2`, and `3`, which prefill a command without sending it.
 A pipe keeps the line commands. The desk header shows the conversation
-crypto mode and whether the safety number is verified. Live chats show
-classical `wire-v2`. Async start shows hybrid `PQXDH` with a classical
-ratchet. Shared MLS channels show `MLS-classical`. A pending key change
+crypto mode and whether the safety number is verified. A hybrid live
+chat shows `wire-v3`. A classical live fallback shows `wire-v2`. Async
+start shows hybrid `PQXDH` with a classical ratchet. Shared MLS channels
+show `MLS-classical`. A pending key change
 blocks sends until `trust`. `NO_COLOR` drops color. `SURFACE_ASCII=1`
 uses ASCII UI glyphs. A broadcast subscriber can enter only `:` or `/`
 commands.

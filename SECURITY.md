@@ -30,15 +30,15 @@ Hybrid post-quantum protection (`ML-KEM-1024`) applies only on the paths marked 
 | Path | What runs today | Hybrid PQ (`ML-KEM-1024`) |
 | --- | --- | --- |
 | Async / offline `start` and mailbox | Default `start <key> <text>` runs hybrid PQXDH (`X25519 + ML-KEM-1024`). When the peer bundle carries an ML-KEM-1024 prekey, `surface` wraps the mailbox line with nested hybrid `crypto/hpke`. The outer mailbox seal stays classical X25519. Explicit classic fallback (`SURFACE_ALLOW_CLASSIC_FALLBACK`) uses classical X3DH and skips the hybrid wrap. | Yes, on the default start handshake and the hybrid mailbox wrap |
-| Live 1:1 `wire-v2` | Live chats use the wire-v2 session codec. The handshake secret is one ephemeral X25519 ECDH. Chain keys, resume, and chat frames stay classical. | No |
-| Pairwise small groups (`pkg/conv.Group`, at most 32) | Each line fans out over that member's existing live 1:1 conversation (`SendGroup`). Membership changes are Ed25519-signed. | No |
+| Live 1:1 handshake | Default live chats offer hybrid `wire-v3` (`X25519 + ML-KEM-1024`). A completed hybrid handshake binds both shared secrets into the session keys. Resume keeps the same hybrid keys. Fallback to classical `wire-v2` happens only when the carrier closes or the attempt times out before any `wire-v3` reply arrives. A received `wire-v3` reply that fails is refused. After a peer identity completes `wire-v3` once, later `wire-v2` is refused. `--live-pq-only` refuses classical `wire-v2`. | Yes, on a completed `wire-v3` handshake. `wire-v2` fallback is classical |
+| Pairwise small groups (`pkg/conv.Group`, at most 32) | Each line fans out over that member's existing live 1:1 conversation (`SendGroup`). Membership changes are Ed25519-signed. | Yes, when that live session completed `wire-v3`. Classical when the live session fell back to `wire-v2` |
 | MLS shared group and broadcast channels | `pkg/mls` uses RFC 9420 suite 1, `MLS_128_DHKEMX25519_AES128GCM_SHA256_Ed25519`. | No |
 | Ongoing Double Ratchet after hybrid start | After hybrid PQXDH, the Double Ratchet continues with classical X25519 DH steps and symmetric chains. Mailbox wrapping is a separate layer: default `start` applies the hybrid HPKE wrap when the peer ML-KEM-1024 prekey is present. | Handshake secret only; the ratchet itself is classical |
 | Identity and prekey signatures | Identity authentication, signed prekeys, signed ML-KEM-1024 prekeys, pairwise-group membership changes, MLS signatures, and federation request signatures use Ed25519. | No |
 
 Default async start was inexpensive on the runner recorded in [docs/reviews/s10-pq-measurements.md](docs/reviews/s10-pq-measurements.md): a prekey bundle with one one-time prekey grows from `200 B` to `1,836 B`, and median handshake time moves from `1.56 ms` (`1,563,904 ns/op`) to `1.69 ms` (`1,689,926 ns/op`, `+0.13 ms`). Those figures cover the async PQXDH path.
 
-Live 1:1 sessions and pairwise groups stay classical today. Planned v0.7.0 work adds hybrid `X25519 + ML-KEM-1024` to those live paths. MLS suite 1 stays classical. Post-quantum MLS remains a separate tracking item. Identity signatures and the Double Ratchet stay classical on that plan as well.
+Live 1:1 `wire-v3` and default offline PQXDH are the hybrid `ML-KEM-1024` paths. MLS suite 1 stays classical. Post-quantum MLS remains a separate tracking item in [docs/reviews/s15-pq-mls-tracking.md](docs/reviews/s15-pq-mls-tracking.md). Identity signatures and the Double Ratchet stay classical. Live `wire-v2` fallback stays classical. On first contact, an on-path close or timeout before any `wire-v3` reply is indistinguishable from an old peer, so default policy can fall back. The classical badge, the one-time notice, the known-v3 pin, and strict mode are the mitigations. Live handshake size and latency are in [docs/reviews/s15-wire-v3-bench.md](docs/reviews/s15-wire-v3-bench.md).
 
 ## In scope
 
@@ -68,7 +68,7 @@ The connector speaks cleartext unless `--tls-cert` and `--tls-key` are both set.
 
 ## Session cryptography (S09)
 
-Live chats still use the wire-v2 session codec. That live path is classical X25519. S09 adds a separate X3DH + Double Ratchet path for asynchronous session start. The connector stores published prekey bundles and pops at most one unused one-time prekey per fetch. `surface` can show a safety number, persist a local verified flag, and clear that flag when a pinned identity key changes. Commands are `safety`, `verify`, `unverify`, and `start`.
+S09 adds a separate X3DH + Double Ratchet path for asynchronous session start. Live chats use the live session codec described under S15. The connector stores published prekey bundles and pops at most one unused one-time prekey per fetch. `surface` can show a safety number, persist a local verified flag, and clear that flag when a pinned identity key changes. Commands are `safety`, `verify`, `unverify`, and `start`.
 
 `pkg/session`, `pkg/conv`, `pkg/mls`, and `pkg/connectorclient` are public `v0.x` Go core packages. Those `v0.x` APIs may still evolve before `v1.0`.
 
@@ -95,7 +95,7 @@ X3DH uses HKDF-SHA256 with the `0xFF*32` prefix, salt of 32 zero bytes, and info
 
 ## Post-quantum key agreement (S10)
 
-S10 adds hybrid post-quantum key agreement for asynchronous session start. The connector, the connector client, and `surface` default to hybrid PQXDH (`X25519 + ML-KEM-1024`) on that offline path, using the Go standard library. Live `wire-v2` chats use a separate classical X25519 handshake. Classic fallback is explicit opt-in and prints a visible warning.
+S10 adds hybrid post-quantum key agreement for asynchronous session start. The connector, the connector client, and `surface` default to hybrid PQXDH (`X25519 + ML-KEM-1024`) on that offline path, using the Go standard library. Classic fallback is explicit opt-in and prints a visible warning. Live hybrid handshake is S15, below.
 
 ### What S10 protects against
 
@@ -113,13 +113,23 @@ S10 adds hybrid post-quantum key agreement for asynchronous session start. The c
 
 ### What S10 does not cover
 
-- Live `wire-v2` session establishment. Live 1:1 chats stay classical X25519.
+- Live session establishment. S10 left live 1:1 chats on classical X25519. S15 adds hybrid live `wire-v3`.
 - Post-quantum identity signatures. Prekeys and identity authentication stay Ed25519.
 - Post-quantum group messaging. Pairwise groups fan out over existing live 1:1 sessions. They are not a separate PQ group protocol. MLS shared channels stay on classical suite 1.
 - A post-quantum Double Ratchet. After the hybrid handshake, the existing classic Double Ratchet continues.
 - An external cryptographic audit, which is still pending.
 
 Measured bundle sizes and handshake latency are in [docs/reviews/s10-pq-measurements.md](docs/reviews/s10-pq-measurements.md).
+
+## Live hybrid handshake (S15)
+
+S15 adds hybrid `X25519 + ML-KEM-1024` to the live 1:1 handshake. A v0.7.0 client offers `wire-v3` first. Design is in [docs/s15-wire-v3-rfc.md](docs/s15-wire-v3-rfc.md). Handshake sizes are in [docs/reviews/s15-wire-v3-bench.md](docs/reviews/s15-wire-v3-bench.md).
+
+What stays classical: MLS suite 1 channels and groups, Ed25519 signatures, the Double Ratchet DH steps, and `wire-v2` fallback.
+
+First-contact caveat: unmodified `wire-v2` frames have no authenticated downgrade sentinel. Default policy retries `wire-v2` only when the carrier closes or the attempt times out before any `wire-v3` reply. That retry is first-contact indistinguishable from a forced close or timeout. The desk shows `wire-v2 · classical X25519 · live` and a one-time notice. After a peer completes `wire-v3` once, `known_v3` refuses later `wire-v2`. `--live-pq-only` refuses the retry.
+
+A resumed hybrid session keeps the hybrid badge. A resumed fallback session keeps the classical badge.
 
 ## Shared MLS channels (S07)
 

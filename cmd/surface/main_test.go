@@ -46,6 +46,8 @@ func TestSurfaceHelp(t *testing.T) {
 		"--pending-poll", "2s",
 		"--max-chats", "4",
 		"--insecure",
+		"--live-pq-only",
+		"SURFACE_LIVE_PQ_ONLY",
 	} {
 		if !strings.Contains(text, want) {
 			t.Fatalf("help missing %q\n%s", want, text)

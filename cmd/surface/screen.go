@@ -1190,16 +1190,39 @@ func (s screen) viewID() string {
 
 func (s screen) pinnedWarnLines(width int) []string {
 	narrow := width < 44 || s.height < 24
+	var out []string
 	if pending := s.activePending(); len(pending) > 0 {
-		return keyChangeWarningLines(pending, s.snap, width, narrow, s.ascii)
+		out = keyChangeWarningLines(pending, s.snap, width, narrow, s.ascii)
+	} else if s.snap.identityMismatch {
+		out = identityMismatchLines(narrow, width)
+	} else if s.conversationOpen() && s.openChannel == "" && cryptoForPeer(s.snap, s.snap.focusedPeer) == cryptoClassic {
+		out = []string{fallbackWarnLine(narrow, s.ascii, width)}
 	}
-	if s.snap.identityMismatch {
-		return identityMismatchLines(narrow, width)
+	return append(out, liveHandshakeWarnLines(s.snap.liveNotes, width)...)
+}
+
+func liveHandshakeWarnLines(notes []string, width int) []string {
+	if len(notes) == 0 {
+		return nil
 	}
-	if s.conversationOpen() && s.openChannel == "" && cryptoForPeer(s.snap, s.snap.focusedPeer) == cryptoClassic {
-		return []string{fallbackWarnLine(narrow, s.ascii, width)}
+	if len(notes) > 4 {
+		notes = notes[len(notes)-4:]
 	}
-	return nil
+	out := make([]string, 0, len(notes))
+	inner := width - 1
+	if inner < 1 {
+		inner = 1
+	}
+	for _, note := range notes {
+		text := sanitizeDisplay(strings.TrimSpace(note))
+		if text == "" {
+			continue
+		}
+		for _, line := range wrapText(text, inner) {
+			out = append(out, padDisplay(" "+line, width))
+		}
+	}
+	return out
 }
 
 func (s screen) chatViewHeight() int {
@@ -1375,6 +1398,13 @@ func (s screen) chatLines(width, n int) []chatCell {
 		for i, line := range onboard {
 			if i+1 < n {
 				out[i+1] = chatCell{text: line}
+			}
+		}
+		start := 1 + len(onboard)
+		for i, line := range warns {
+			idx := start + i
+			if idx < n {
+				out[idx] = chatCell{text: line, role: "warn"}
 			}
 		}
 		return out
