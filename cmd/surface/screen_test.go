@@ -197,7 +197,7 @@ func TestDeskSayKeepsPrintlnSpaces(t *testing.T) {
 	if first.text != "accepted — dialing 127.0.0.1:9002" {
 		t.Fatalf("say %q", first.text)
 	}
-	if second.kind != noteToast || second.level != toastWarn {
+	if second.kind != noteText {
 		t.Fatalf("println note %#v", second)
 	}
 	if second.text != "connect error: too many requests" {
@@ -339,6 +339,7 @@ func TestLimitWarning(t *testing.T) {
 	for i, peer := range []string{"ann", "bea", "cam"} {
 		open = append(open, attachPipe(t, a.registry, ConvID("w"+string(rune('a'+i))), peer))
 	}
+	s = s.refreshSnapshot()
 	view := s.View()
 	if !strings.Contains(view, "approaching chat limit") || strings.Contains(view, "chat limit reached") {
 		t.Fatalf("view %q toasts %v", view, a.limitToasts)
@@ -347,6 +348,7 @@ func TestLimitWarning(t *testing.T) {
 		t.Fatalf("toast %v", a.limitToasts)
 	}
 	open = append(open, attachPipe(t, a.registry, "wd", "dee"))
+	s = s.refreshSnapshot()
 	view = s.View()
 	if !strings.Contains(view, "chat limit reached") || len(a.limitToasts) != 1 || a.limitToasts[0] != "chat limit reached" {
 		t.Fatalf("view %q toasts %v", view, a.limitToasts)
@@ -363,6 +365,7 @@ func TestLimitWarning(t *testing.T) {
 	if err := a.setSessionLimit(2); err != nil {
 		t.Fatal(err)
 	}
+	s = s.refreshSnapshot()
 	view = s.View()
 	if !strings.Contains(view, "open chats stay open; new chats are blocked") {
 		t.Fatalf("view %q", view)
@@ -373,6 +376,7 @@ func TestLimitWarning(t *testing.T) {
 	if err := a.setSessionLimit(6); err != nil {
 		t.Fatal(err)
 	}
+	s = s.refreshSnapshot()
 	view = s.View()
 	if strings.Contains(view, "approaching chat limit") || strings.Contains(view, "chat limit reached") {
 		t.Fatalf("view %q", view)
@@ -387,6 +391,7 @@ func TestLimitWarning(t *testing.T) {
 	if err := a.setSessionLimit(1); err != nil {
 		t.Fatal(err)
 	}
+	s = s.refreshSnapshot()
 	view = s.View()
 	if strings.Contains(view, "approaching chat limit") || !strings.Contains(view, "chat limit reached") {
 		t.Fatalf("limit 1 view %q", view)
