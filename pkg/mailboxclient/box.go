@@ -73,6 +73,7 @@ type Box struct {
 	base       string
 	auth       string
 	session    atomic.Value
+	sessionExp time.Time
 	refresh    func() string
 	remote     Remote
 	held       []Held
@@ -623,7 +624,18 @@ func (b *Box) takeRotated(h http.Header) {
 	if token == "" {
 		return
 	}
-	b.SetSession(token)
+	expText := strings.TrimSpace(h.Get("Surface-Session-Expires"))
+	exp, err := time.Parse(time.RFC3339, expText)
+	if err != nil {
+		return
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if !exp.After(b.sessionExp) {
+		return
+	}
+	b.session.Store(token)
+	b.sessionExp = exp
 }
 
 func loadOrCreateIdentity(path string) (Identity, error) {

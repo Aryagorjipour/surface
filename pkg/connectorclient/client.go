@@ -312,6 +312,10 @@ func (c *Client) takeRotated(h http.Header) {
 		return
 	}
 	c.mu.Lock()
+	if !exp.After(c.exp) {
+		c.mu.Unlock()
+		return
+	}
 	c.token = token
 	c.exp = exp
 	c.mu.Unlock()
