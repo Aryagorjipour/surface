@@ -1,6 +1,6 @@
-# What v0.7.1 stores
+# What v0.7.2 stores
 
-This page lists stored data for v0.7.1. Run steps are in [deployments/README.md](deployments/README.md). v0.7.1 is licensed under GNU AGPL-3.0. v0.4.0 remains MIT-licensed at its tag.
+This page lists stored data for v0.7.2. Run steps are in [deployments/README.md](deployments/README.md). v0.7.2 is licensed under GNU AGPL-3.0. v0.4.0 remains MIT-licensed at its tag.
 
 ## Connector topology
 
