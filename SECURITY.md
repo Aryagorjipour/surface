@@ -23,6 +23,23 @@ v0.5.1 is the supported release. v0.5.1 is licensed under GNU AGPL-3.0. v0.4.0 a
 
 No external third-party cryptographic audit has been performed. Internal reviews are [docs/reviews/s09-crypto-review.md](docs/reviews/s09-crypto-review.md), [docs/reviews/s10-pq-review.md](docs/reviews/s10-pq-review.md), [docs/reviews/s10-pq-measurements.md](docs/reviews/s10-pq-measurements.md), and [docs/reviews/s07-mls-review.md](docs/reviews/s07-mls-review.md). The MLS implementation is unaudited until an external audit is funded.
 
+## Per-path cryptographic assumptions
+
+Hybrid post-quantum protection (`ML-KEM-1024`) applies only on the paths marked hybrid below. Every other listed path is classical: X25519, Ed25519, or both.
+
+| Path | What runs today | Hybrid PQ (`ML-KEM-1024`) |
+| --- | --- | --- |
+| Async / offline `start` and mailbox | Default `start <key> <text>` runs hybrid PQXDH (`X25519 + ML-KEM-1024`). When the peer bundle carries an ML-KEM-1024 prekey, `surface` wraps the mailbox line with nested hybrid `crypto/hpke`. The outer mailbox seal stays classical X25519. Explicit classic fallback (`SURFACE_ALLOW_CLASSIC_FALLBACK`) uses classical X3DH and skips the hybrid wrap. | Yes, on the default start handshake and the hybrid mailbox wrap |
+| Live 1:1 `wire-v2` | Live chats use the wire-v2 session codec. The handshake secret is one ephemeral X25519 ECDH. Chain keys, resume, and chat frames stay classical. | No |
+| Pairwise small groups (`pkg/conv.Group`, at most 32) | Each line fans out over that member's existing live 1:1 conversation (`SendGroup`). Membership changes are Ed25519-signed. | No |
+| MLS shared group and broadcast channels | `pkg/mls` uses RFC 9420 suite 1, `MLS_128_DHKEMX25519_AES128GCM_SHA256_Ed25519`. | No |
+| Ongoing Double Ratchet after hybrid start | After hybrid PQXDH, the Double Ratchet continues with classical X25519 DH steps and symmetric chains. Mailbox wrapping is a separate layer: default `start` applies the hybrid HPKE wrap when the peer ML-KEM-1024 prekey is present. | Handshake secret only; the ratchet itself is classical |
+| Identity and prekey signatures | Identity authentication, signed prekeys, signed ML-KEM-1024 prekeys, pairwise-group membership changes, MLS signatures, and federation request signatures use Ed25519. | No |
+
+Default async start was inexpensive on the runner recorded in [docs/reviews/s10-pq-measurements.md](docs/reviews/s10-pq-measurements.md): a prekey bundle with one one-time prekey grows from `200 B` to `1,836 B`, and median handshake time moves from `1.56 ms` (`1,563,904 ns/op`) to `1.69 ms` (`1,689,926 ns/op`, `+0.13 ms`). Those figures cover the async PQXDH path.
+
+Live 1:1 sessions and pairwise groups stay classical today. Planned v0.7.0 work adds hybrid `X25519 + ML-KEM-1024` to those live paths. MLS suite 1 stays classical. Post-quantum MLS remains a separate tracking item. Identity signatures and the Double Ratchet stay classical on that plan as well.
+
 ## In scope
 
 A flaw report can cover these parts of Surface:
@@ -51,7 +68,7 @@ The connector speaks cleartext unless `--tls-cert` and `--tls-key` are both set.
 
 ## Session cryptography (S09)
 
-Live chats still use the wire-v2 session codec. S09 adds a separate X3DH + Double Ratchet path for asynchronous session start. The connector stores published prekey bundles and pops at most one unused one-time prekey per fetch. `surface` can show a safety number, persist a local verified flag, and clear that flag when a pinned identity key changes. Commands are `safety`, `verify`, `unverify`, and `start`.
+Live chats still use the wire-v2 session codec. That live path is classical X25519. S09 adds a separate X3DH + Double Ratchet path for asynchronous session start. The connector stores published prekey bundles and pops at most one unused one-time prekey per fetch. `surface` can show a safety number, persist a local verified flag, and clear that flag when a pinned identity key changes. Commands are `safety`, `verify`, `unverify`, and `start`.
 
 `pkg/session`, `pkg/conv`, `pkg/mls`, and `pkg/connectorclient` are public `v0.x` Go core packages. Those `v0.x` APIs may still evolve before `v1.0`.
 
@@ -78,11 +95,11 @@ X3DH uses HKDF-SHA256 with the `0xFF*32` prefix, salt of 32 zero bytes, and info
 
 ## Post-quantum key agreement (S10)
 
-S10 adds hybrid post-quantum key agreement. The connector, the connector client, and `surface` default to hybrid PQXDH (`X25519 + ML-KEM-1024`) using the Go standard library. Classic fallback is explicit opt-in and prints a visible warning.
+S10 adds hybrid post-quantum key agreement for asynchronous session start. The connector, the connector client, and `surface` default to hybrid PQXDH (`X25519 + ML-KEM-1024`) on that offline path, using the Go standard library. Live `wire-v2` chats use a separate classical X25519 handshake. Classic fallback is explicit opt-in and prints a visible warning.
 
 ### What S10 protects against
 
-- **Harvest-now-decrypt-later on initial session establishment.** Hybrid initiate and respond combine X25519 (`DH1`..`DH4`) with an ML-KEM-1024 shared secret. HKDF-SHA256 uses info `surface-pqxdh-v1`. The Double Ratchet associated data binds `PQPreKeyID || PQCiphertext`. Changing either the X25519 secret or the ML-KEM secret changes the session key. A later quantum break of X25519 alone does not recover a recorded hybrid handshake.
+- **Harvest-now-decrypt-later on hybrid PQXDH session establishment.** Hybrid initiate and respond combine X25519 (`DH1`..`DH4`) with an ML-KEM-1024 shared secret. HKDF-SHA256 uses info `surface-pqxdh-v1`. The Double Ratchet associated data binds `PQPreKeyID || PQCiphertext`. Changing either the X25519 secret or the ML-KEM secret changes the session key. A later quantum break of X25519 alone does not recover a recorded hybrid handshake.
 - **Harvest-now-decrypt-later on hybrid HPKE mailbox blobs.** Hybrid mailbox seal nests ML-KEM-1024 HPKE inside X25519 HPKE (`HKDF-SHA256` + `AES-256-GCM`) through `crypto/hpke`. Opening requires both private keys. HPKE `info` binds `surface-mailbox-hpke-v1` and both recipient public keys. `surface` uses AAD `surface-offline-hpke-v1` on that wrap.
 
 ### Negotiation
@@ -96,8 +113,9 @@ S10 adds hybrid post-quantum key agreement. The connector, the connector client,
 
 ### What S10 does not cover
 
+- Live `wire-v2` session establishment. Live 1:1 chats stay classical X25519.
 - Post-quantum identity signatures. Prekeys and identity authentication stay Ed25519.
-- Post-quantum group messaging. Pairwise groups fan out over existing 1:1 sessions. They are not a separate PQ group protocol.
+- Post-quantum group messaging. Pairwise groups fan out over existing live 1:1 sessions. They are not a separate PQ group protocol. MLS shared channels stay on classical suite 1.
 - A post-quantum Double Ratchet. After the hybrid handshake, the existing classic Double Ratchet continues.
 - An external cryptographic audit, which is still pending.
 
@@ -105,7 +123,7 @@ Measured bundle sizes and handshake latency are in [docs/reviews/s10-pq-measurem
 
 ## Shared MLS channels (S07)
 
-S07 adds shared MLS group chats and one-way broadcast channels. The MLS core is `pkg/mls` on RFC 9420 suite 1. The library is `github.com/thomas-vilte/mls-go`. The internal review is [docs/reviews/s07-mls-review.md](docs/reviews/s07-mls-review.md). `mls-go` is unaudited. Passing RFC 9420 vectors is not a substitute for an external audit.
+S07 adds shared MLS group chats and one-way broadcast channels. The MLS core is `pkg/mls` on RFC 9420 suite 1 (`MLS_128_DHKEMX25519_AES128GCM_SHA256_Ed25519`), which is classical end-to-end. The library is `github.com/thomas-vilte/mls-go`. The internal review is [docs/reviews/s07-mls-review.md](docs/reviews/s07-mls-review.md). `mls-go` is unaudited. Passing RFC 9420 vectors is not a substitute for an external audit.
 
 The connector Delivery Service stays off unless `--channels` or `SURFACE_CHANNELS` is set. `/ds/` stores MLS KeyPackages, public membership metadata, handshake blobs, and application ciphertext. The connector inspects public MLS headers and public Commit proposals. It does not decrypt application plaintext. Broadcast uploads are gated to designated publishers. 1:1 chat never uses MLS. [DATA.md](DATA.md) lists the stored fields.
 

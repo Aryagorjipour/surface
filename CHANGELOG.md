@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Changed
+
+- `SECURITY.md` lists a per-path cryptographic assumptions matrix, and `README.md` has a `## Limits` section. Hybrid `ML-KEM-1024` currently covers default offline start and the hybrid mailbox wrap. Live `wire-v2` chats, pairwise groups, MLS suite 1 channels, the Double Ratchet after hybrid start, and identity/prekey signatures remain classical. This note follows the protection-boundary question raised by `@epure_liviu` (https://x.com/epure_liviu/status/2136909537294606664).
+
 ## [0.5.1] - 2026-12-26
 
 **The Second Server, Readable**

@@ -10,13 +10,13 @@ The release is [v0.5.1](https://github.com/Aryagorjipour/surface/releases/tag/v0
 
 Two people can chat in a terminal after the connector introduces them. One `surface` can keep several direct chats open. The limit commands are in [CHANGELOG.md](CHANGELOG.md). ICE is the fallback when a direct socket is unreachable. The TURN relay is optional. The mailbox stays off unless `SURFACE_MAILBOX` is a positive duration on the connector and on `surface`.
 
-A live chat still uses the wire-v2 session codec. Offline start is separate. `start <key> <text>` fetches the peer prekey bundle, runs hybrid PQXDH (`X25519 + ML-KEM-1024`), and leaves the first Double Ratchet message in the mailbox. Follow-up offline lines use that ratchet. Default offline start requires a signed ML-KEM-1024 prekey. A classic-only bundle fails unless `SURFACE_ALLOW_CLASSIC_FALLBACK` is `1`, `true`, or `t`. Fallback prints a visible warning.
+A live chat still uses the classical wire-v2 session codec. Offline start is separate. `start <key> <text>` fetches the peer prekey bundle, runs hybrid PQXDH (`X25519 + ML-KEM-1024`), and leaves the first Double Ratchet message in the mailbox. Follow-up offline lines use that ratchet. Default offline start requires a signed ML-KEM-1024 prekey. A classic-only bundle fails unless `SURFACE_ALLOW_CLASSIC_FALLBACK` is `1`, `true`, or `t`. Fallback prints a visible warning.
 
-`pkg/conv` can fan a line out over existing 1:1 sessions as a pairwise group of at most 32 members. Membership changes are ed25519-signed. Shared MLS group chats and one-way broadcast channels are separate. They stay off unless the connector is started with `--channels` or `SURFACE_CHANNELS=1`. The default channel policy is paid-only, matching the relay. `SURFACE_CHANNELS_POLICY=open` admits any valid identity. 1:1 chat never uses MLS.
+`pkg/conv` can fan a line out over existing live 1:1 sessions as a pairwise group of at most 32 members. Those live sessions are classical `wire-v2`. Membership changes are ed25519-signed. Shared MLS group chats and one-way broadcast channels are separate. They stay off unless the connector is started with `--channels` or `SURFACE_CHANNELS=1`. The default channel policy is paid-only, matching the relay. `SURFACE_CHANNELS_POLICY=open` admits any valid identity. 1:1 chat never uses MLS.
 
 On `surface`, `channel keypackage` publishes an MLS KeyPackage. `channel create group <id> [label]` or `channel create broadcast <id> [label]` starts a channel. `channel invite <id> <key>` adds a member. The invitee runs `channel sync <id>` to join from the Welcome. `channel send <id> <text>` and `channel read <id>` exchange lines. `channel list` and `channel info <id>` show local channels and members or roles. Admins use `channel remove`, `channel promote`, and `channel demote`. The same verbs work in the desk compose line, and as one-shot commands: `surface channel <connector-url> <my-key> <verb> ...`.
 
-The MLS library `github.com/thomas-vilte/mls-go` is currently unaudited. Passing RFC 9420 vectors is not a substitute for an external audit.
+The MLS library `github.com/thomas-vilte/mls-go` is currently unaudited. Passing RFC 9420 vectors is not a substitute for an external audit. Shared MLS channels use classical RFC 9420 suite 1. The per-path cryptographic limits are in [Limits](#limits).
 
 `pkg/session`, `pkg/conv`, `pkg/mls`, and `pkg/connectorclient` are the first public `v0.x` Go core packages. Those `v0.x` APIs may still evolve before `v1.0`.
 
@@ -33,6 +33,12 @@ The supported connector topology is a single node. Peers live in SQLite or libSQ
 Federation between self-hosted connectors stays off unless `--federation` or `SURFACE_FEDERATION=1` is set. Each federating connector needs `--federation-origin` or `SURFACE_FEDERATION_ORIGIN`, and a long-term Ed25519 key from `SURFACE_FEDERATION_KEY`, `SURFACE_FEDERATION_KEY_FILE`, or an auto-generated `federation.key` in the data directory. Connector-to-connector calls use `/fed/v1/` and signed headers. `SURFACE_FEDERATION_ALLOW` lists allowed origins, optionally pinned as `origin=pubkey`. `SURFACE_FEDERATION_BLOCK` lists blocked origins. A client looks up and connects to a remote peer as `<pubkey>@<connector-url>`. The local connector forwards that introduction so the client IP is not sent to the remote operator. The client refuses a lookup whose returned identity key does not match the pubkey in the address. `SURFACE_REFUSE_UNKNOWN_NETWORKS=1` or `--refuse-unknown-networks` rejects incoming requests from origins that are not in `SURFACE_ALLOWED_NETWORKS`. Chat stays end-to-end encrypted on the direct path.
 
 The TURN relay is optional. It records relayed byte counts and never stores chat content. Stored fields are in [DATA.md](DATA.md). The run book is [deployments/README.md](deployments/README.md). The release notes are in [CHANGELOG.md](CHANGELOG.md). Cryptography notes are in [SECURITY.md](SECURITY.md). The license is [AGPL-3.0](LICENSE).
+
+## Limits
+
+Hybrid post-quantum protection (`ML-KEM-1024`) covers default offline `start` and the hybrid mailbox wrap. Live 1:1 chats use classical `wire-v2` (X25519). Pairwise groups of at most 32 members fan out over those live sessions, so they stay classical. Shared MLS group and broadcast channels use classical RFC 9420 suite 1. After a hybrid start, the Double Ratchet stays classical X25519. Identity and prekey signatures stay Ed25519. The outer mailbox seal also stays classical X25519.
+
+The full per-path matrix is in [SECURITY.md](SECURITY.md). Bundle-size and handshake-latency numbers for the async hybrid path are in [docs/reviews/s10-pq-measurements.md](docs/reviews/s10-pq-measurements.md): a prekey bundle with one one-time prekey grows from `200 B` to `1,836 B`, and the median handshake delta is `+0.13 ms`. Planned v0.7.0 work adds hybrid protection to live 1:1 sessions and pairwise groups. MLS suite 1 stays classical. Post-quantum MLS remains a separate tracking item.
 
 ## Run
 
@@ -99,6 +105,8 @@ v0.5.1 is licensed under the GNU Affero General Public License v3.0. See [LICENS
 - [Contributing](CONTRIBUTING.md)
 - [Code of conduct](CODE_OF_CONDUCT.md)
 - [Security](SECURITY.md)
+- [Limits](#limits)
+- [Post-quantum measurements](docs/reviews/s10-pq-measurements.md)
 - [AGPL-3.0 license](LICENSE)
 - [NOTICE](NOTICE)
 - [Commercial license](LICENSE-COMMERCIAL.md)
