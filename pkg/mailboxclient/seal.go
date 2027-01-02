@@ -173,7 +173,7 @@ func unseal(me Identity, from Held, id DropID, body Ciphertext) (Delivered, erro
 		return Delivered{}, ErrUnauth
 	}
 	name := string(plain[2 : 2+n])
-	if name != from.name.s {
+	if _, err := ParsePeer(name); err != nil {
 		return Delivered{}, ErrUnauth
 	}
 	text := string(plain[2+n:])

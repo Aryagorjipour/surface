@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"io"
@@ -19,7 +20,67 @@ import (
 	"github.com/Aryagorjipour/surface/pkg/connectorclient"
 	"github.com/Aryagorjipour/surface/pkg/mailboxclient"
 	"github.com/Aryagorjipour/surface/pkg/session"
+	_ "modernc.org/sqlite"
 )
+
+func TestOfflineHoldByIdentityKeyStartByIdentityKey(t *testing.T) {
+	base := startMailboxConnector(t)
+	root := t.TempDir()
+	t.Chdir(root)
+
+	alice := testMailboxApp(t, "alice", base, root)
+	bob := testMailboxApp(t, "bob", base, root)
+	if err := alice.mailboxBox().Hold(bob.peerKey(), bob.mailboxBox().Public().String()); err != nil {
+		t.Fatal(err)
+	}
+	if err := bob.mailboxBox().Hold(alice.peerKey(), alice.mailboxBox().Public().String()); err != nil {
+		t.Fatal(err)
+	}
+	if err := bob.publishLocalPreKeys(); err != nil {
+		t.Fatal(err)
+	}
+	if err := alice.startOffline(bob.peerKey(), "hello-identity-hold"); err != nil {
+		t.Fatal(err)
+	}
+
+	bob.collect()
+	out := bob.out.(*lockedBuffer).String()
+	if !strings.Contains(out, "hello-identity-hold") {
+		t.Fatalf("bob output %q", out)
+	}
+}
+
+func TestCollectUnopenableDropShowsError(t *testing.T) {
+	base, dbPath := startMailboxConnectorDB(t)
+	root := t.TempDir()
+	t.Chdir(root)
+
+	alice := testMailboxApp(t, "alice", base, root)
+	bob := testMailboxApp(t, "bob", base, root)
+	bindAndHold(t, alice, bob)
+	if err := bob.publishLocalPreKeys(); err != nil {
+		t.Fatal(err)
+	}
+	if err := alice.startOffline("bob", "keep-this-drop"); err != nil {
+		t.Fatal(err)
+	}
+
+	id, body := onlyMailboxRow(t, dbPath)
+	body[len(body)-1] ^= 0xff
+	rewriteMailboxBody(t, dbPath, id, body)
+
+	printed := captureStdout(t, bob.collect)
+	shown := bob.out.(*lockedBuffer).String()
+	if strings.Contains(shown, "keep-this-drop") || strings.Contains(printed, "keep-this-drop") {
+		t.Fatalf("tampered drop was shown out %q stdout %q", shown, printed)
+	}
+	if !strings.Contains(printed, "collect refused") || !strings.Contains(printed, "unauth") {
+		t.Fatalf("missing visible error %q", printed)
+	}
+	if n := mailboxRowCount(t, dbPath); n != 1 {
+		t.Fatalf("unopenable drop deleted, rows %d", n)
+	}
+}
 
 func TestHybridPQXDHOfflineMailboxRoundTrip(t *testing.T) {
 	base := startMailboxConnector(t)
@@ -280,12 +341,19 @@ func TestLegacyS09StoreGainsPQPreKey(t *testing.T) {
 
 func startMailboxConnector(t *testing.T) string {
 	t.Helper()
+	base, _ := startMailboxConnectorDB(t)
+	return base
+}
+
+func startMailboxConnectorDB(t *testing.T) (string, string) {
+	t.Helper()
 	dir := t.TempDir()
+	dbPath := filepath.Join(dir, "pq.db")
 	key := make([]byte, 32)
 	for i := range key {
 		key[i] = 'k'
 	}
-	store, err := connector.Open(context.Background(), "file:"+filepath.Join(dir, "pq.db"), "", key)
+	store, err := connector.Open(context.Background(), "file:"+dbPath, "", key)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -313,7 +381,48 @@ func startMailboxConnector(t *testing.T) string {
 			wait()
 		}
 	})
-	return srv.URL
+	return srv.URL, dbPath
+}
+
+func onlyMailboxRow(t *testing.T, dbPath string) (string, []byte) {
+	t.Helper()
+	db, err := sql.Open("sqlite", dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = db.Close() }()
+	var id string
+	var body []byte
+	if err := db.QueryRow(`SELECT id, body FROM mailbox`).Scan(&id, &body); err != nil {
+		t.Fatal(err)
+	}
+	return id, body
+}
+
+func rewriteMailboxBody(t *testing.T, dbPath, id string, body []byte) {
+	t.Helper()
+	db, err := sql.Open("sqlite", dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = db.Close() }()
+	if _, err := db.Exec(`UPDATE mailbox SET body = ? WHERE id = ?`, body, id); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func mailboxRowCount(t *testing.T, dbPath string) int {
+	t.Helper()
+	db, err := sql.Open("sqlite", dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = db.Close() }()
+	var n int
+	if err := db.QueryRow(`SELECT COUNT(*) FROM mailbox`).Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	return n
 }
 
 func testMailboxApp(t *testing.T, name, base, root string) *app {

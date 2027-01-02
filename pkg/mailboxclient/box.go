@@ -299,7 +299,7 @@ func (b *Box) Leave(ctx context.Context, peer, line string) (DropID, error) {
 
 // Collect flushes the outbox, pulls this identity's slot, and opens each body.
 // A fingerprint with no book entry stays on the shelf.
-// ErrUnauth deletes that row and does not show it.
+// A drop that fails to open stays on the shelf and Collect returns ErrUnauth.
 // An inbox file that already exists deletes a resurrected row and does not call show.
 func (b *Box) Collect(ctx context.Context, show func(Delivered) error) error {
 	if b == nil {
@@ -320,12 +320,19 @@ func (b *Box) Collect(ctx context.Context, show func(Delivered) error) error {
 	if err != nil {
 		return err
 	}
+	var first error
 	for _, row := range rows {
 		if err := b.take(ctx, row, show); err != nil {
+			if errors.Is(err, ErrUnauth) {
+				if first == nil {
+					first = err
+				}
+				continue
+			}
 			return err
 		}
 	}
-	return nil
+	return first
 }
 
 func (b *Box) heldByName(name PeerName) (Held, bool) {
@@ -425,9 +432,6 @@ func (b *Box) take(ctx context.Context, row Stored, show func(Delivered) error) 
 		return nil
 	}
 	delivered, err := unseal(b.id, held, row.ID, row.Body)
-	if errors.Is(err, ErrUnauth) {
-		return b.remove(ctx, row.ID)
-	}
 	if err != nil {
 		return err
 	}

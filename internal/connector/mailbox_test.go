@@ -187,8 +187,8 @@ func TestMailboxTamperAndUnknown(t *testing.T) {
 	if err := bob.Collect(ctx, func(mailboxclient.Delivered) error {
 		shown++
 		return nil
-	}); err != nil {
-		t.Fatal(err)
+	}); !errors.Is(err, mailboxclient.ErrUnauth) {
+		t.Fatalf("tamper collect: %v", err)
 	}
 	if shown != 0 {
 		t.Fatalf("tamper shown %d", shown)
@@ -197,7 +197,7 @@ func TestMailboxTamperAndUnknown(t *testing.T) {
 	if err := store.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM mailbox WHERE id = ?`, id.String()).Scan(&n); err != nil {
 		t.Fatal(err)
 	}
-	if n != 0 {
+	if n != 1 {
 		t.Fatalf("tamper row %d", n)
 	}
 
