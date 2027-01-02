@@ -19,6 +19,16 @@ import (
 	"github.com/google/uuid"
 )
 
+func fedPeerBinds(got fedPeerResponse, pub string) bool {
+	if got.Key != pub || got.Identity != pub {
+		return false
+	}
+	if got.PreKeys != nil && got.PreKeys.IdentityKey != pub {
+		return false
+	}
+	return true
+}
+
 type fedPeerResponse struct {
 	Key      string            `json:"key"`
 	Address  string            `json:"address"`
@@ -496,6 +506,9 @@ func (h *Handlers) fedLookup(ctx context.Context, peer connectorclient.RemotePee
 	if err := json.Unmarshal(raw, &got); err != nil {
 		return fedPeerResponse{}, http.StatusBadGateway, "federation failed", err
 	}
+	if !fedPeerBinds(got, peer.PubKey) {
+		return fedPeerResponse{}, http.StatusBadGateway, "federation failed", errors.New("federation failed")
+	}
 	return got, status, "", nil
 }
 
@@ -504,6 +517,11 @@ func (h *Handlers) fedDo(ctx context.Context, method, origin, path string, body 
 	if fed == nil {
 		return nil, http.StatusForbidden, fedDisabledPhrase, errors.New(fedDisabledPhrase)
 	}
+	normalized, err := connectorclient.NormalizeOrigin(origin)
+	if err != nil || !fed.allowedOrigin(normalized) {
+		return nil, http.StatusForbidden, "forbidden", errors.New("forbidden")
+	}
+	origin = normalized
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -537,6 +555,9 @@ func (h *Handlers) fedDo(ctx context.Context, method, origin, path string, body 
 	phrase := strings.TrimSpace(string(raw))
 	if resp.StatusCode == http.StatusOK || resp.StatusCode == http.StatusCreated {
 		return raw, resp.StatusCode, "", nil
+	}
+	if resp.StatusCode >= 300 && resp.StatusCode < 400 {
+		return nil, http.StatusBadGateway, "federation failed", errors.New("federation failed")
 	}
 	if phrase == "" {
 		phrase = "federation failed"

@@ -31,6 +31,11 @@ func TestParseRemoteAddr(t *testing.T) {
 		t.Fatalf("loopback %+v %v", got, err)
 	}
 
+	got, err = ParseRemoteAddr(pub + "@HTTP://B.Example.COM")
+	if err != nil || got.Origin != "http://b.example.com" {
+		t.Fatalf("canonical %+v %v", got, err)
+	}
+
 	for _, bad := range []string{
 		"",
 		pub,
@@ -40,9 +45,13 @@ func TestParseRemoteAddr(t *testing.T) {
 		pub + "@https://b.example.com/fed",
 		"not-a-key@https://b.example.com",
 		pub + "@https://user@b.example.com",
+		pub + "@https://user:pass@b.example.com",
 	} {
 		if _, err := ParseRemoteAddr(bad); err == nil {
 			t.Fatalf("accepted %q", bad)
 		}
+	}
+	if _, err := NormalizeOrigin("https://user@b.example.com"); err == nil {
+		t.Fatal("userinfo origin accepted")
 	}
 }
