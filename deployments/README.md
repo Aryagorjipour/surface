@@ -315,7 +315,8 @@ A refused origin returns 403 and is not contacted. Connector-to-connector
 calls use signed `/fed/v1/` headers and do not follow redirects.
 Outbound dials refuse loopback, private, link-local, and metadata
 addresses unless `--federation-allow-private` or
-`SURFACE_FEDERATION_ALLOW_PRIVATE=1` is set.
+`SURFACE_FEDERATION_ALLOW_PRIVATE=1` is set. Federation ignores
+`HTTP_PROXY`, `HTTPS_PROXY`, and other proxy environment variables.
 
 A client looks up and connects to a remote peer as
 `<pubkey>@<connector-url>`. `SURFACE_REFUSE_UNKNOWN_NETWORKS=1` or

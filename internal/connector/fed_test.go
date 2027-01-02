@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -589,5 +590,84 @@ func TestFederationRedirectBodyIsNotAPeer(t *testing.T) {
 	}
 	if strings.Contains(lookup.Body.String(), "203.0.113.9:4444") {
 		t.Fatalf("3xx body parsed as peer %s", lookup.Body.String())
+	}
+}
+
+func TestFederationHTTPClientIgnoresProxy(t *testing.T) {
+	proxyURL, err := url.Parse("http://127.0.0.1:9")
+	if err != nil {
+		t.Fatal(err)
+	}
+	base := http.DefaultTransport.(*http.Transport).Clone()
+	base.Proxy = http.ProxyURL(proxyURL)
+	client := fedHTTPClient(&http.Client{Transport: base, Timeout: time.Second}, false)
+	tr, ok := client.Transport.(*http.Transport)
+	if !ok {
+		t.Fatalf("transport %T", client.Transport)
+	}
+	if tr.Proxy != nil {
+		t.Fatal("cloned federation transport still uses a proxy")
+	}
+
+	plain := fedHTTPClient(nil, false)
+	tr, ok = plain.Transport.(*http.Transport)
+	if !ok {
+		t.Fatalf("default transport %T", plain.Transport)
+	}
+	if tr.Proxy != nil {
+		t.Fatal("default federation transport still uses a proxy")
+	}
+}
+
+func TestFederationProxyEnvDoesNotReachPrivateOrigin(t *testing.T) {
+	var proxyHits, targetHits atomic.Int32
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		targetHits.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(fedPeerResponse{
+			Key:      testPeerKey("fed-proxy"),
+			Identity: testPeerKey("fed-proxy"),
+			Address:  "127.0.0.1:9102",
+			State:    "available",
+		})
+	}))
+	t.Cleanup(target.Close)
+	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		proxyHits.Add(1)
+		http.Error(w, "proxy", http.StatusBadGateway)
+	}))
+	t.Cleanup(proxy.Close)
+	t.Setenv("HTTP_PROXY", proxy.URL)
+	t.Setenv("http_proxy", proxy.URL)
+	t.Setenv("HTTPS_PROXY", proxy.URL)
+	t.Setenv("https_proxy", proxy.URL)
+
+	proxyTransport := http.DefaultTransport.(*http.Transport).Clone()
+	proxyURL, err := url.Parse(proxy.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	proxyTransport.Proxy = http.ProxyURL(proxyURL)
+
+	a := startFedNode(t, "", "", nil)
+	a.h.SetFederation(FederationConfig{
+		Enabled: true,
+		Origin:  a.orig,
+		Key:     a.key,
+		HTTP:    &http.Client{Transport: proxyTransport, Timeout: time.Second},
+	})
+	if rec := postPeer(t, a.mux, "fed-proxy-alice", "127.0.0.1:9101", "available"); rec.Code != http.StatusOK {
+		t.Fatalf("alice register %d %s", rec.Code, rec.Body.String())
+	}
+	token := mintTestSession(a.mux, testPeerKey("fed-proxy-alice"))
+	lookup := remoteUserGET(t, a, "/remote/lookup?peer="+testPeerKey("fed-proxy")+"@"+target.URL, token)
+	if lookup.Code != http.StatusForbidden && lookup.Code != http.StatusBadGateway {
+		t.Fatalf("proxy lookup status %d %s", lookup.Code, lookup.Body.String())
+	}
+	if targetHits.Load() != 0 {
+		t.Fatalf("private origin received %d requests", targetHits.Load())
+	}
+	if proxyHits.Load() != 0 {
+		t.Fatalf("proxy received %d requests", proxyHits.Load())
 	}
 }

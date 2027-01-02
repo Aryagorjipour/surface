@@ -307,6 +307,7 @@ func fedTransport(base http.RoundTripper, allowPrivate bool) http.RoundTripper {
 	default:
 		transport = http.DefaultTransport.(*http.Transport).Clone()
 	}
+	transport.Proxy = nil
 	transport.DialContext = (&net.Dialer{
 		Timeout: fedHTTPTimeout,
 		Control: fedDialControl(allowPrivate),
