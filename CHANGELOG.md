@@ -5,6 +5,9 @@
 ### Changed
 
 - `SECURITY.md` lists a per-path cryptographic assumptions matrix, and `README.md` has a `## Limits` section. Hybrid `ML-KEM-1024` currently covers default offline start and the hybrid mailbox wrap. Live `wire-v2` chats, pairwise groups, MLS suite 1 channels, the Double Ratchet after hybrid start, and identity/prekey signatures remain classical. This note follows the protection-boundary question raised by `@epure_liviu` (https://x.com/epure_liviu/status/2136909537294606664).
+- Desk command output in the TUI is written to the transcript instead of a warning toast. Real warnings, including key-change and classical-fallback notices, stay on the existing warning path.
+- A pending pinned-key change is saved in `pins.json` and restored after restart. `pins.json` stays version 1. A failed save still keeps the in-memory pending change and reports `peer pins were not saved`.
+- Offline session crypto mode (`pqxdh` or `classic-x3dh`) is saved in `surface-prekeys/<key>/store.json` as optional `session_modes` and restored after restart. v0.5.1 pin and prekey files load without a migration step.
 
 ## [0.5.1] - 2026-12-26
 

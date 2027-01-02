@@ -106,6 +106,7 @@ type screen struct {
 	toastSeq   uint64
 	limitText  string
 	limitLevel toastLevel
+	snap       deskSnapshot
 }
 
 func newScreen(a *app) screen {
@@ -113,7 +114,7 @@ func newScreen(a *app) screen {
 	if a != nil {
 		key = a.myKey
 	}
-	return screen{
+	s := screen{
 		app:    a,
 		follow: true,
 		width:  80,
@@ -124,9 +125,18 @@ func newScreen(a *app) screen {
 			"(in chat: type messages; /chats /focus /quit; lobby verbs still work)",
 		},
 	}
+	return s.refreshSnapshot()
 }
 
-func (s screen) Init() tea.Cmd { return nil }
+func (s screen) Init() tea.Cmd {
+	if s.app == nil {
+		return nil
+	}
+	app := s.app
+	return func() tea.Msg {
+		return snapshotMsg(app.captureDeskSnapshot())
+	}
+}
 
 func (s screen) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	next, in, cmd := reduce(s, msg)
@@ -141,9 +151,11 @@ func (s screen) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		app := next.app
 		line := in.line
 		action = func() tea.Msg {
-			return lineDone{err: app.handleLine(line)}
+			err := app.handleLine(line)
+			return lineDone{err: err}
 		}
 	}
+	next = next.refreshSnapshot()
 	return next, tea.Batch(cmd, action)
 }
 
@@ -158,7 +170,6 @@ func (s screen) View() string {
 		sep := styleSep.Render("│")
 		rows = append(rows, l+sep+r)
 	}
-	s = s.pullLimit()
 	warn := s.limitText
 	warnStyle := lipgloss.NewStyle().Foreground(colorWarn)
 	if s.limitLevel == toastError {
@@ -175,7 +186,12 @@ func (s screen) View() string {
 }
 
 func reduce(s screen, msg tea.Msg) (screen, intent, tea.Cmd) {
+	if _, ok := msg.(snapshotMsg); !ok {
+		s = s.refreshSnapshot()
+	}
 	switch m := msg.(type) {
+	case snapshotMsg:
+		return s.applySnapshot(deskSnapshot(m)), intent{}, nil
 	case tea.WindowSizeMsg:
 		s.width = m.Width
 		s.height = m.Height
@@ -231,11 +247,13 @@ func applyNote(s screen, n note) (screen, intent, tea.Cmd) {
 			s.focus = focusPeers
 		}
 	case noteClear:
-		for i := range s.rows {
-			if s.rows[i].invite == n.id {
-				s.rows[i].invite = ""
+		rows := append([]row(nil), s.rows...)
+		for i := range rows {
+			if rows[i].invite == n.id {
+				rows[i].invite = ""
 			}
 		}
+		s.rows = rows
 	case noteToast:
 		text := strings.Trim(n.text, "\n")
 		if text == "" {
@@ -262,10 +280,11 @@ func (s screen) pushToast(level toastLevel, text string) (screen, tea.Cmd) {
 	}
 	s.toastSeq++
 	id := s.toastSeq
-	s.toasts = append(s.toasts, toast{id: id, level: level, text: text})
-	if len(s.toasts) > maxToasts {
-		s.toasts = s.toasts[len(s.toasts)-maxToasts:]
+	next := append(append([]toast(nil), s.toasts...), toast{id: id, level: level, text: text})
+	if len(next) > maxToasts {
+		next = append([]toast(nil), next[len(next)-maxToasts:]...)
 	}
+	s.toasts = next
 	return s, toastTick(id)
 }
 
@@ -276,7 +295,7 @@ func toastTick(id uint64) tea.Cmd {
 }
 
 func (s screen) dropToast(id uint64) screen {
-	out := s.toasts[:0]
+	out := make([]toast, 0, len(s.toasts))
 	for _, t := range s.toasts {
 		if t.id != id {
 			out = append(out, t)
@@ -534,32 +553,34 @@ func (s screen) touch(key, state, address, invite string) screen {
 	if key == "" {
 		return s
 	}
-	for i := range s.rows {
-		if s.rows[i].key != key {
+	rows := append([]row(nil), s.rows...)
+	for i := range rows {
+		if rows[i].key != key {
 			continue
 		}
 		if state != "" {
-			s.rows[i].state = state
+			rows[i].state = state
 		}
 		if address != "" {
-			s.rows[i].address = address
+			rows[i].address = address
 		}
 		if invite != "" {
-			s.rows[i].invite = invite
+			rows[i].invite = invite
 		}
+		s.rows = rows
 		s.sel = i
 		return s
 	}
 	if state == "" {
 		state = "request"
 	}
-	s.rows = append(s.rows, row{key: key, state: state, address: address, invite: invite})
+	s.rows = append(rows, row{key: key, state: state, address: address, invite: invite})
 	s.sel = len(s.rows) - 1
 	return s
 }
 
 func (s screen) addLine(text string) screen {
-	s.lines = append(s.lines, text)
+	s.lines = append(append([]string(nil), s.lines...), text)
 	return s.stick()
 }
 
@@ -631,8 +652,8 @@ func (s screen) chatViewHeight() int {
 }
 
 func (s screen) chatSourceLines() []string {
-	if c, ok := s.focusedConv(); ok {
-		return c.Lines()
+	if s.snap.focused {
+		return s.snap.focusedLines
 	}
 	return s.lines
 }
@@ -700,8 +721,8 @@ func (s screen) peerLines(width, n int) []string {
 func (s screen) chatLines(width, n int) []chatCell {
 	out := make([]chatCell, n)
 	title := "chat"
-	if c, ok := s.focusedConv(); ok {
-		title = s.displayPeer(c.Peer())
+	if s.snap.focused {
+		title = s.displayPeer(s.snap.focusedPeer)
 	} else if s.myKey != "" {
 		title = s.myKey
 	}
@@ -712,7 +733,7 @@ func (s screen) chatLines(width, n int) []chatCell {
 	if visible < 1 {
 		visible = 1
 	}
-	if _, ok := s.focusedConv(); ok && s.follow {
+	if s.snap.focused && s.follow {
 		start = len(cells) - visible
 		if start < 0 {
 			start = 0
@@ -727,49 +748,18 @@ func (s screen) chatLines(width, n int) []chatCell {
 	return out
 }
 
-func (s screen) focusedConv() (*Conversation, bool) {
-	if s.app == nil || s.app.registry == nil {
-		return nil, false
-	}
-	return s.app.registry.Focused()
-}
-
 func (s screen) liveIDFor(peer string) ConvID {
-	if s.app == nil || s.app.registry == nil {
+	if peer == "" || s.snap.liveIDs == nil {
 		return ""
 	}
-	return s.app.registry.IDForPeer(peer)
-}
-
-func (s screen) pullLimit() screen {
-	if s.app == nil {
-		return s
-	}
-	s.app.refreshLimitWarning()
-	s.limitText = s.app.limitWarn
-	s.limitLevel = s.app.limitLevel
-	if s.app.limitToast == "" {
-		return s
-	}
-	s.toastSeq++
-	s.toasts = append(s.toasts, toast{id: s.toastSeq, level: s.limitLevel, text: s.app.limitToast})
-	s.app.limitToast = ""
-	return s
+	return s.snap.liveIDs[peer]
 }
 
 func (s screen) statusText() string {
 	if s.hint != "" {
 		return s.hint
 	}
-	extra := ""
-	if s.app != nil && s.app.registry != nil {
-		lines := s.app.registry.StatusLines()
-		shown := make([]string, 0, len(lines))
-		for _, line := range lines {
-			shown = append(shown, s.app.displayStatusLine(line))
-		}
-		extra = strings.Join(shown, " | ")
-	}
+	extra := strings.Join(s.snap.statusLines, " | ")
 	var base string
 	switch s.phase {
 	case phaseChat:

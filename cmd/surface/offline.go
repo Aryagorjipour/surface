@@ -26,14 +26,35 @@ var (
 	offlineHPKEAAD    = []byte("surface-offline-hpke-v1")
 )
 
+const (
+	sessionModePQXDH       = "pqxdh"
+	sessionModeClassicX3DH = "classic-x3dh"
+)
+
 type offlineSession struct {
 	peer    string
 	ratchet *session.Ratchet
+	mode    string
 }
 
 type prekeyFile struct {
-	Snapshot session.PreKeySnapshot          `json:"snapshot"`
-	Sessions map[string]session.RatchetState `json:"sessions,omitempty"`
+	Snapshot     session.PreKeySnapshot          `json:"snapshot"`
+	Sessions     map[string]session.RatchetState `json:"sessions,omitempty"`
+	SessionModes map[string]string               `json:"session_modes,omitempty"`
+}
+
+func sessionModeFromNeg(neg session.X3DHNegotiation) string {
+	if neg.UsedPQ {
+		return sessionModePQXDH
+	}
+	if neg.DowngradedToClassic {
+		return sessionModeClassicX3DH
+	}
+	return ""
+}
+
+func validSessionMode(mode string) bool {
+	return mode == sessionModePQXDH || mode == sessionModeClassicX3DH
 }
 
 func (a *app) prekeysRootDir() string {
@@ -148,7 +169,11 @@ func (a *app) loadPreKeyStore() (*session.PreKeyStore, map[string]*offlineSessio
 			if err != nil {
 				return nil, nil, false, err
 			}
-			sessions[peer] = &offlineSession{peer: peer, ratchet: ratchet}
+			mode := file.SessionModes[peer]
+			if mode != "" && !validSessionMode(mode) {
+				return nil, nil, false, errors.New("prekeys")
+			}
+			sessions[peer] = &offlineSession{peer: peer, ratchet: ratchet, mode: mode}
 		}
 		return store, sessions, migrated, nil
 	}
@@ -189,7 +214,7 @@ func (a *app) savePreKeyStore(store *session.PreKeyStore) error {
 	if err != nil {
 		return err
 	}
-	file := prekeyFile{Snapshot: snap, Sessions: map[string]session.RatchetState{}}
+	file := prekeyFile{Snapshot: snap, Sessions: map[string]session.RatchetState{}, SessionModes: map[string]string{}}
 	a.offlineMu.Lock()
 	for peer, sess := range a.offline {
 		if sess == nil || sess.ratchet == nil || !session.ValidPublic(peer) {
@@ -201,8 +226,14 @@ func (a *app) savePreKeyStore(store *session.PreKeyStore) error {
 			return err
 		}
 		file.Sessions[peer] = state
+		if validSessionMode(sess.mode) {
+			file.SessionModes[peer] = sess.mode
+		}
 	}
 	a.offlineMu.Unlock()
+	if len(file.SessionModes) == 0 {
+		file.SessionModes = nil
+	}
 	raw, err := json.Marshal(file)
 	if err != nil {
 		return err
@@ -356,7 +387,7 @@ func (a *app) startOffline(ref, text string) error {
 	if a.offline == nil {
 		a.offline = map[string]*offlineSession{}
 	}
-	a.offline[key] = &offlineSession{peer: key, ratchet: ratchet}
+	a.offline[key] = &offlineSession{peer: key, ratchet: ratchet, mode: sessionModeFromNeg(neg)}
 	a.offlineMu.Unlock()
 	a.mu.Lock()
 	store := a.prekeys
@@ -462,7 +493,7 @@ func (a *app) openOfflineInitial(from string, raw []byte) {
 	if a.offline == nil {
 		a.offline = map[string]*offlineSession{}
 	}
-	a.offline[presented] = &offlineSession{peer: presented, ratchet: ratchet}
+	a.offline[presented] = &offlineSession{peer: presented, ratchet: ratchet, mode: sessionModeFromNeg(neg)}
 	a.offlineMu.Unlock()
 	a.say("offline:", from, string(plain))
 }

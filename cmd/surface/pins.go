@@ -38,11 +38,17 @@ type verifiedPin struct {
 }
 
 type pinDocument struct {
-	Version   int                    `json:"version"`
-	Keys      []string               `json:"keys"`
-	Labels    map[string]string      `json:"labels"`
-	Redirects map[string]string      `json:"redirects,omitempty"`
-	Verified  map[string]verifiedPin `json:"verified,omitempty"`
+	Version   int                      `json:"version"`
+	Keys      []string                 `json:"keys"`
+	Labels    map[string]string        `json:"labels"`
+	Redirects map[string]string        `json:"redirects,omitempty"`
+	Verified  map[string]verifiedPin   `json:"verified,omitempty"`
+	Pending   map[string]pendingPinDoc `json:"pending,omitempty"`
+}
+
+type pendingPinDoc struct {
+	OldKey string `json:"old_key"`
+	NewKey string `json:"new_key"`
 }
 
 type pendingPin struct {
@@ -51,6 +57,10 @@ type pendingPin struct {
 	newKey   string
 	oldPrint string
 	newPrint string
+}
+
+func pendingAppliesTo(p pendingPin, peerKey string) bool {
+	return peerKey != "" && (p.oldKey == peerKey || p.ref == peerKey)
 }
 
 func fingerprintOf(publicText string) (string, error) {
@@ -116,6 +126,7 @@ func (a *app) loadPins() error {
 	labels := map[string]string{}
 	redirects := map[string]string{}
 	verified := map[string]verifiedPin{}
+	pending := map[string]pendingPin{}
 	if err == nil {
 		raw, readErr := os.ReadFile(path)
 		if readErr == nil {
@@ -153,6 +164,13 @@ func (a *app) loadPins() error {
 				verified[key] = row
 				keys[key] = struct{}{}
 			}
+			for ref, row := range doc.Pending {
+				loaded, loadErr := pendingFromDoc(ref, row)
+				if loadErr != nil {
+					return loadErr
+				}
+				pending[ref] = loaded
+			}
 		} else if !os.IsNotExist(readErr) {
 			return readErr
 		}
@@ -165,6 +183,7 @@ func (a *app) loadPins() error {
 	a.pinnedKeys = keys
 	a.pinRedirects = redirects
 	a.verifiedPins = verified
+	a.pendingPins = pending
 	if a.labels == nil {
 		a.labels = labels
 	} else {
@@ -178,6 +197,24 @@ func (a *app) loadPins() error {
 	return nil
 }
 
+func pendingFromDoc(ref string, row pendingPinDoc) (pendingPin, error) {
+	if ref == "" || (!validLabel(ref) && !session.ValidPublic(ref)) {
+		return pendingPin{}, errPinsFile
+	}
+	if !session.ValidPublic(row.OldKey) || !session.ValidPublic(row.NewKey) || row.OldKey == row.NewKey {
+		return pendingPin{}, errPinsFile
+	}
+	oldPrint, err := fingerprintOf(row.OldKey)
+	if err != nil {
+		oldPrint = row.OldKey
+	}
+	newPrint, err := fingerprintOf(row.NewKey)
+	if err != nil {
+		newPrint = row.NewKey
+	}
+	return pendingPin{ref: ref, oldKey: row.OldKey, newKey: row.NewKey, oldPrint: oldPrint, newPrint: newPrint}, nil
+}
+
 func (a *app) savePinsLocked() error {
 	path, err := pinsPath(a.pinsRootDir(), a.myKey)
 	if err != nil {
@@ -186,7 +223,7 @@ func (a *app) savePinsLocked() error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return errPinsPersist
 	}
-	doc := pinDocument{Version: pinsVersion, Labels: map[string]string{}, Redirects: map[string]string{}, Verified: map[string]verifiedPin{}}
+	doc := pinDocument{Version: pinsVersion, Labels: map[string]string{}, Redirects: map[string]string{}, Verified: map[string]verifiedPin{}, Pending: map[string]pendingPinDoc{}}
 	for key := range a.pinnedKeys {
 		doc.Keys = append(doc.Keys, key)
 	}
@@ -205,6 +242,18 @@ func (a *app) savePinsLocked() error {
 		if session.ValidPublic(key) && strings.TrimSpace(row.SafetyNumber) != "" && strings.TrimSpace(row.VerifiedAt) != "" {
 			doc.Verified[key] = row
 		}
+	}
+	for ref, pending := range a.pendingPins {
+		if ref == "" || (!validLabel(ref) && !session.ValidPublic(ref)) {
+			continue
+		}
+		if !session.ValidPublic(pending.oldKey) || !session.ValidPublic(pending.newKey) {
+			continue
+		}
+		doc.Pending[ref] = pendingPinDoc{OldKey: pending.oldKey, NewKey: pending.newKey}
+	}
+	if len(doc.Pending) == 0 {
+		doc.Pending = nil
 	}
 	raw, err := json.Marshal(doc)
 	if err != nil {
@@ -417,8 +466,11 @@ func (a *app) stageKeyChangeLocked(ref, oldKey, newKey, requestID string) (strin
 	}
 	a.pendingPins[ref] = pendingPin{ref: ref, oldKey: oldKey, newKey: newKey, oldPrint: oldPrint, newPrint: newPrint}
 	a.clearVerifiedLocked(oldKey)
-	_ = a.savePinsLocked()
-	return keyChangeWarning(ref, oldPrint, newPrint, requestID), errKeyChanged
+	warning := keyChangeWarning(ref, oldPrint, newPrint, requestID)
+	if err := a.savePinsLocked(); err != nil {
+		warning += "\n" + errPinsPersist.Error()
+	}
+	return warning, errKeyChanged
 }
 
 func (a *app) clearVerifiedLocked(key string) {

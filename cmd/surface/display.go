@@ -63,10 +63,48 @@ func (a *app) displayPeer(key string) string {
 }
 
 func (s screen) displayPeer(key string) string {
-	if s.app != nil {
-		return s.app.displayPeer(key)
+	if key == "" {
+		return ""
+	}
+	if label := snapshotLabel(s.snap.labels, key, s.myKey); label != "" {
+		return label
 	}
 	return fallbackDisplay(key)
+}
+
+func snapshotLabel(labels map[string]string, key, myKey string) string {
+	if len(labels) == 0 || key == "" {
+		return ""
+	}
+	var found []string
+	for label, bound := range labels {
+		if bound == key && label != "" && label != myKey {
+			found = append(found, label)
+		}
+	}
+	if len(found) == 0 {
+		return ""
+	}
+	sort.Strings(found)
+	return found[0]
+}
+
+func displayStatusFromSnapshot(line string, labels map[string]string, myKey string) string {
+	if line == "" {
+		return line
+	}
+	fields := strings.Fields(line)
+	out := line
+	for _, field := range fields {
+		if session.ValidPublic(field) {
+			name := snapshotLabel(labels, field, myKey)
+			if name == "" {
+				name = fallbackDisplay(field)
+			}
+			out = strings.ReplaceAll(out, field, name)
+		}
+	}
+	return out
 }
 
 func (a *app) lookupLine(p *peer) string {

@@ -47,7 +47,7 @@ func lineText(args ...any) string {
 
 func (a *app) println(args ...any) {
 	if a != nil && a.deskCh != nil {
-		a.note(note{kind: noteToast, level: toastWarn, text: lineText(args...)})
+		a.note(note{kind: noteText, text: lineText(args...)})
 		return
 	}
 	fmt.Println(args...)
