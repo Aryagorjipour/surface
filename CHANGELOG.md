@@ -6,6 +6,8 @@
 
 - The TURN relay refuses `CreatePermission` and `ChannelBind` to loopback, unspecified, `0.0.0.0/8`, link-local, RFC1918, IPv6 unique-local, site-local `fec0::/10`, CGNAT `100.64.0.0/10`, multicast, reserved `240.0.0.0/4`, IETF `192.0.0.0/24`, benchmarking `198.18.0.0/15`, the relay's own public and listen addresses, and IPv4 embedded in mapped, NAT64, 6to4, or IPv4-compatible forms of those ranges. `--allow-private-peers` or `SURFACE_RELAY_ALLOW_PRIVATE_PEERS` lifts only the loopback, private, link-local, CGNAT, and self refusals.
 - Offline mailbox collect binds a held sender by the mailbox public key fingerprint. A peer held under an identity key or another local label can open mail sealed with the sender's local name. A drop that fails to open stays on the shelf until it expires, and `surface` prints `collect refused` with the error class. The version-2 blob format is unchanged, so v0.6.x and v0.7.0 senders stay compatible.
+- Live sessions delete acknowledged frames from the resend map and keep opened-frame hashes only for the last `ReplayWindow` (1024) sequences. A replay at or below `highest-ReplayWindow` is refused. Resume still applies the peer's highest displayed sequence as an ack, so `Pending` retransmits only frames the peer has not displayed.
+- The connector rate limiter drops idle source-host and identity-key entries after the 60 second window. The idle walk runs at most once per second. Each map holds at most 4096 ids. When a map is full, the id whose most recent stamp is oldest is evicted and the new id is admitted. IPv6 sources share one bucket per `/64`. IPv4-mapped addresses use the IPv4 bucket.
 
 ## [0.7.0] - 2027-01-02
 

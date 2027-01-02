@@ -9,6 +9,7 @@ import (
 	"encoding/base64"
 	"encoding/binary"
 	"errors"
+	"runtime"
 	"testing"
 	"time"
 )
@@ -708,6 +709,170 @@ func TestHandshakeRejectsSwappedTargetOrIdentity(t *testing.T) {
 	st.targetID = "other-id"
 	if _, err = FinishOffer(reply, st); err == nil {
 		t.Fatal("swapped target identity finished")
+	}
+}
+
+func TestSessionMapsStayBoundedAfterAckedFrames(t *testing.T) {
+	dialer, listener, _ := pair(t)
+	const frames = 10000
+	for i := 1; i <= frames; i++ {
+		out, err := Seal(dialer, "d", Highest(dialer))
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, display, err := Open(listener, out)
+		if err != nil || !display || got != "d" {
+			t.Fatalf("dialer frame %d %q %v %v", i, got, display, err)
+		}
+		back, err := Seal(listener, "l", Highest(listener))
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, display, err = Open(dialer, back)
+		if err != nil || !display || got != "l" {
+			t.Fatalf("listener frame %d %q %v %v", i, got, display, err)
+		}
+		dialer.mu.Lock()
+		sentD, openedD := len(dialer.sent), len(dialer.opened)
+		dialer.mu.Unlock()
+		listener.mu.Lock()
+		sentL, openedL := len(listener.sent), len(listener.opened)
+		listener.mu.Unlock()
+		if sentD > 1 || sentL > 1 {
+			t.Fatalf("frame %d sent grew dialer %d listener %d", i, sentD, sentL)
+		}
+		if openedD > ReplayWindow || openedL > ReplayWindow {
+			t.Fatalf("frame %d opened grew dialer %d listener %d", i, openedD, openedL)
+		}
+	}
+	if pending := Pending(dialer); len(pending) != 0 {
+		t.Fatalf("acked dialer still pending %d", len(pending))
+	}
+	if pending := Pending(listener); len(pending) != 1 {
+		t.Fatalf("last listener frame pending %d", len(pending))
+	}
+}
+
+func TestSessionHeapAfterAckedFrames(t *testing.T) {
+	dialer, listener, _ := pair(t)
+	runtime.GC()
+	var before runtime.MemStats
+	runtime.ReadMemStats(&before)
+	const frames = 10000
+	for i := 1; i <= frames; i++ {
+		out, err := Seal(dialer, "d", Highest(dialer))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, display, err := Open(listener, out); err != nil || !display {
+			t.Fatalf("dialer frame %d %v %v", i, display, err)
+		}
+		back, err := Seal(listener, "l", Highest(listener))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, display, err := Open(dialer, back); err != nil || !display {
+			t.Fatalf("listener frame %d %v %v", i, display, err)
+		}
+	}
+	runtime.GC()
+	var after runtime.MemStats
+	runtime.ReadMemStats(&after)
+	dialer.mu.Lock()
+	sentD, openedD := len(dialer.sent), len(dialer.opened)
+	dialer.mu.Unlock()
+	listener.mu.Lock()
+	sentL, openedL := len(listener.sent), len(listener.opened)
+	listener.mu.Unlock()
+	t.Logf("heap before %d after %d delta %d sent %d/%d opened %d/%d",
+		before.HeapAlloc, after.HeapAlloc, int64(after.HeapAlloc)-int64(before.HeapAlloc),
+		sentD, sentL, openedD, openedL)
+	if sentD > 1 || sentL > 1 || openedD > ReplayWindow || openedL > ReplayWindow {
+		t.Fatalf("maps sent %d/%d opened %d/%d", sentD, sentL, openedD, openedL)
+	}
+}
+
+func TestReplayBelowWindowIsRejected(t *testing.T) {
+	dialer, listener, _ := pair(t)
+	first, err := Seal(dialer, "first", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, display, err := Open(listener, first); err != nil || !display {
+		t.Fatal(err)
+	}
+	var recent []byte
+	for i := 2; i <= ReplayWindow+1; i++ {
+		frame, err := Seal(dialer, "n", Highest(dialer))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, display, err := Open(listener, frame); err != nil || !display {
+			t.Fatalf("frame %d %v %v", i, display, err)
+		}
+		recent = frame
+	}
+	again, display, err := Open(listener, recent)
+	if err != nil || display || again != "" {
+		t.Fatalf("in-window replay %q %v %v", again, display, err)
+	}
+	if _, _, err = Open(listener, first); err == nil {
+		t.Fatal("replay below the window was accepted")
+	}
+	if Finished(listener) {
+		t.Fatal("old replay finished the session")
+	}
+	next, err := Seal(dialer, "after-old-replay", Highest(dialer))
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, display, err := Open(listener, next)
+	if err != nil || !display || got != "after-old-replay" {
+		t.Fatalf("live frame after old replay %q %v %v", got, display, err)
+	}
+}
+
+func TestResumeKeepsUnackedFramesAfterAckTrim(t *testing.T) {
+	dialer, listener, _ := pair(t)
+	first, err := Seal(dialer, "one", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, display, err := Open(listener, first); err != nil || !display {
+		t.Fatal(err)
+	}
+	if _, err := Seal(dialer, "two", Highest(listener)); err != nil {
+		t.Fatal(err)
+	}
+
+	now := time.Date(2026, 10, 16, 12, 0, 0, 0, time.UTC)
+	deadline := now.Add(time.Second)
+	offer, err := ResumeOffer(dialer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reply, err := AcceptResume(listener, offer, now, deadline)
+	if err != nil || len(reply) == 0 {
+		t.Fatal(err)
+	}
+	if back, err := AcceptResume(dialer, reply, now, deadline); err != nil || back != nil {
+		t.Fatalf("dialer resume %v %v", back, err)
+	}
+	dialer.mu.Lock()
+	kept := len(dialer.sent)
+	_, hasFirst := dialer.sent[1]
+	_, hasHeld := dialer.sent[2]
+	dialer.mu.Unlock()
+	if kept != 1 || hasFirst || !hasHeld {
+		t.Fatalf("acked trim sent %d first %v held %v", kept, hasFirst, hasHeld)
+	}
+	pending := Pending(dialer)
+	if len(pending) != 1 {
+		t.Fatalf("pending after resume %d", len(pending))
+	}
+	plain, display, err := Open(listener, pending[0])
+	if err != nil || !display || plain != "two" {
+		t.Fatalf("held after resume %q %v %v", plain, display, err)
 	}
 }
 

@@ -2,6 +2,7 @@ package connector
 
 import (
 	"net/http"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -121,14 +122,14 @@ func TestSourceWindow(t *testing.T) {
 	if SourceHost("192.0.2.1:1234") != "192.0.2.1" {
 		t.Fatalf("ipv4 host: %s", SourceHost("192.0.2.1:1234"))
 	}
-	if SourceHost("[::1]:8080") != "::1" {
+	if SourceHost("[::1]:8080") != "::/64" {
 		t.Fatalf("ipv6 host: %s", SourceHost("[::1]:8080"))
 	}
 	if SourceHost("") != "unknown" {
 		t.Fatalf("empty host: %q", SourceHost(""))
 	}
-	if SourceHost("192.0.2.1:1234") == SourceHost("[::ffff:192.0.2.1]:9") {
-		t.Fatal("spellings must stay distinct")
+	if SourceHost("192.0.2.1:1234") != SourceHost("[::ffff:192.0.2.1]:9") {
+		t.Fatal("ipv4-mapped address did not share the ipv4 bucket")
 	}
 
 	if !lim.AllowSource("198.51.100.1") {
@@ -277,5 +278,151 @@ func TestKeyWindow(t *testing.T) {
 		if !bad.AllowKey(long) {
 			t.Fatal("oversized key became a rate-limit identity")
 		}
+	}
+}
+
+func TestLimiterDropsIdleEntriesAfterWindow(t *testing.T) {
+	cfg := DefaultConfig()
+	lim := NewLimits(cfg)
+	now := time.Date(2026, 10, 15, 12, 0, 0, 0, time.UTC)
+	lim.SetNow(func() time.Time { return now })
+
+	for i := 0; i < 32; i++ {
+		host := "198.51.100." + strconv.Itoa(i+1)
+		if !lim.AllowSource(host) {
+			t.Fatalf("source %s refused", host)
+		}
+		if !lim.AllowKey(testPeerKey("idle-" + strconv.Itoa(i))) {
+			t.Fatalf("key %d refused", i)
+		}
+	}
+	lim.mu.Lock()
+	sources, keys := len(lim.sources), len(lim.keys)
+	lim.mu.Unlock()
+	if sources != 32 || keys != 32 {
+		t.Fatalf("filled sources %d keys %d", sources, keys)
+	}
+
+	now = now.Add(window + time.Nanosecond)
+	if !lim.AllowSource("203.0.113.1") {
+		t.Fatal("fresh source refused after idle window")
+	}
+	if !lim.AllowKey(testPeerKey("fresh")) {
+		t.Fatal("fresh key refused after idle window")
+	}
+	lim.mu.Lock()
+	sources, keys = len(lim.sources), len(lim.keys)
+	_, keptOld := lim.sources["198.51.100.1"]
+	lim.mu.Unlock()
+	if sources != 1 || keys != 1 {
+		t.Fatalf("idle entries remained sources %d keys %d", sources, keys)
+	}
+	if keptOld {
+		t.Fatal("idle source stamp survived the window")
+	}
+}
+
+func TestLimiterMapCapEvictsOldest(t *testing.T) {
+	cfg := DefaultConfig()
+	cfg.SourceAllowance = 2
+	cfg.KeyAllowance = 2
+	lim := NewLimits(cfg)
+	now := time.Date(2026, 10, 15, 12, 0, 0, 0, time.UTC)
+	lim.SetNow(func() time.Time { return now })
+
+	for i := 0; i < maxLimitEntries; i++ {
+		host := "cap-src-" + strconv.Itoa(i)
+		if !lim.AllowSource(host) {
+			t.Fatalf("source %d refused before the cap", i)
+		}
+		if !lim.AllowKey(testPeerKey("cap-key-" + strconv.Itoa(i))) {
+			t.Fatalf("key %d refused before the cap", i)
+		}
+		now = now.Add(time.Millisecond)
+	}
+	lim.mu.Lock()
+	sources, keys := len(lim.sources), len(lim.keys)
+	lim.mu.Unlock()
+	if sources != maxLimitEntries || keys != maxLimitEntries {
+		t.Fatalf("cap fill sources %d keys %d", sources, keys)
+	}
+
+	if !lim.AllowSource("cap-src-new") {
+		t.Fatal("source past the map cap was refused")
+	}
+	if !lim.AllowKey(testPeerKey("cap-key-new")) {
+		t.Fatal("key past the map cap was refused")
+	}
+	if !lim.AllowSource("cap-src-1") {
+		t.Fatal("existing source under allowance was refused at the cap")
+	}
+	if !lim.AllowKey(testPeerKey("cap-key-1")) {
+		t.Fatal("existing key under allowance was refused at the cap")
+	}
+	lim.mu.Lock()
+	sources, keys = len(lim.sources), len(lim.keys)
+	_, keptOldestSrc := lim.sources["cap-src-0"]
+	_, keptOldestKey := lim.keys[testPeerKey("cap-key-0")]
+	_, keptNewSrc := lim.sources["cap-src-new"]
+	_, keptNewKey := lim.keys[testPeerKey("cap-key-new")]
+	lim.mu.Unlock()
+	if sources != maxLimitEntries || keys != maxLimitEntries {
+		t.Fatalf("cap grew sources %d keys %d", sources, keys)
+	}
+	if keptOldestSrc || keptOldestKey {
+		t.Fatal("oldest entry survived the cap eviction")
+	}
+	if !keptNewSrc || !keptNewKey {
+		t.Fatal("new id was not stored after eviction")
+	}
+
+	now = now.Add(window + time.Nanosecond)
+	if !lim.AllowSource("cap-src-later") {
+		t.Fatal("source refused after idle entries expired")
+	}
+	if !lim.AllowKey(testPeerKey("cap-key-later")) {
+		t.Fatal("key refused after idle entries expired")
+	}
+	lim.mu.Lock()
+	sources, keys = len(lim.sources), len(lim.keys)
+	lim.mu.Unlock()
+	if sources != 1 || keys != 1 {
+		t.Fatalf("after expiry sources %d keys %d", sources, keys)
+	}
+}
+
+func TestIPv6SourcesShareSlash64Bucket(t *testing.T) {
+	cfg := DefaultConfig()
+	cfg.SourceAllowance = 2
+	lim := NewLimits(cfg)
+	now := time.Date(2026, 10, 15, 12, 0, 0, 0, time.UTC)
+	lim.SetNow(func() time.Time { return now })
+
+	sameA := SourceHost("[2001:db8:1:2::1]:443")
+	sameB := SourceHost("[2001:db8:1:2:ffff::9]:80")
+	other := SourceHost("[2001:db8:1:3::1]:443")
+	if sameA != sameB {
+		t.Fatalf("same /64 buckets %q %q", sameA, sameB)
+	}
+	if sameA == other {
+		t.Fatalf("different /64 shared bucket %q", sameA)
+	}
+	if !lim.AllowSource(sameA) || !lim.AllowSource(sameB) {
+		t.Fatal("first two requests in one /64 were refused")
+	}
+	if lim.AllowSource(SourceHost("[2001:db8:1:2::abcd]:9")) {
+		t.Fatal("third request in the same /64 was allowed")
+	}
+	if !lim.AllowSource(other) {
+		t.Fatal("other /64 was refused")
+	}
+
+	mapped := NewLimits(cfg)
+	mapped.SetNow(func() time.Time { return now })
+	if !mapped.AllowSource(SourceHost("192.0.2.8:1")) || !mapped.AllowSource(SourceHost("[::ffff:192.0.2.8]:2")) {
+		t.Fatal("ipv4-mapped source did not share the ipv4 allowance")
+	}
+	if mapped.AllowSource("192.0.2.8") {
+		t.Fatal("ipv4-mapped source ignored the shared allowance")
 	}
 }

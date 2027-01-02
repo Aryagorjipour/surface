@@ -47,6 +47,13 @@ const (
 	chatHeader = 22
 )
 
+// ReplayWindow is how many recently opened sequences a live session keeps
+// for duplicate detection. A replay of a sequence at or below
+// highest-ReplayWindow is refused. Resume applies the peer's highest
+// displayed sequence as an ack, so Pending only retransmits frames the
+// peer has not displayed; those frames are newer than this window.
+const ReplayWindow = 1024
+
 // WireVersion is the classical session codec version carried on wire-v2 frames.
 const WireVersion byte = 2
 
@@ -375,7 +382,8 @@ func End(sess *Session) ([]byte, error) {
 }
 
 // Open decrypts a chat or end frame.
-// An already displayed sequence returns display false and a nil error.
+// An already displayed sequence inside [ReplayWindow] returns display false
+// and a nil error. A replay at or below highest-[ReplayWindow] is refused.
 // Delivery stays strict in-order. A frame that fails to parse, carries the
 // wrong wire version, fails authentication, or is outside the next sequence
 // is dropped: Open returns an error and the session stays live.
@@ -405,6 +413,9 @@ func Open(sess *Session, frame []byte) (plaintext string, display bool, err erro
 		return "", false, ErrRefused
 	}
 	if seq < sess.nextRecv {
+		if sess.belowReplayWindow(seq) {
+			return "", false, ErrRefused
+		}
 		return sess.replayLocked(seq, frame)
 	}
 	mk, next := chainStep(sess.recv)
@@ -432,7 +443,19 @@ func Open(sess *Session, frame []byte) (plaintext string, display bool, err erro
 	if seq > sess.highest {
 		sess.highest = seq
 	}
+	sess.trimOpenedLocked()
 	return plain, true, nil
+}
+
+func (s *Session) belowReplayWindow(seq uint64) bool {
+	return s.highest >= ReplayWindow && seq <= s.highest-ReplayWindow
+}
+
+func (s *Session) trimOpenedLocked() {
+	if s.highest <= ReplayWindow {
+		return
+	}
+	delete(s.opened, s.highest-ReplayWindow)
 }
 
 func (s *Session) replayLocked(seq uint64, frame []byte) (string, bool, error) {
@@ -620,6 +643,11 @@ func (s *Session) applyAck(ack uint64) {
 		return
 	}
 	s.peerAck = ack
+	for seq := range s.sent {
+		if seq <= ack {
+			delete(s.sent, seq)
+		}
+	}
 }
 
 func newSession(sendDir byte, requestID, callerKey, targetKey string, shared []byte, key HandshakeKey) (*Session, error) {

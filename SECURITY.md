@@ -131,6 +131,10 @@ First-contact caveat: unmodified `wire-v2` frames have no authenticated downgrad
 
 A resumed hybrid session keeps the hybrid badge. A resumed fallback session keeps the classical badge.
 
+A live session keeps sealed frames only until the peer acknowledges them. Opened-frame hashes stay for duplicate detection inside `ReplayWindow` (1024 sequences). A replay at or below `highest-ReplayWindow` is refused. Resume reports the peer's highest displayed sequence, which acknowledges those frames, so retransmission covers only frames the peer has not displayed.
+
+The connector rate limiter keeps request times in process memory. Idle source-host and identity-key entries leave the maps after the 60 second window. Each map holds at most 4096 ids. When a map is full, the id whose most recent stamp is oldest is evicted and the new id is admitted. IPv6 sources share one bucket per `/64`. IPv4-mapped addresses use the IPv4 bucket.
+
 ## Shared MLS channels (S07)
 
 S07 adds shared MLS group chats and one-way broadcast channels. The MLS core is `pkg/mls` on RFC 9420 suite 1 (`MLS_128_DHKEMX25519_AES128GCM_SHA256_Ed25519`), which is classical end-to-end. The library is `github.com/thomas-vilte/mls-go`. The internal review is [docs/reviews/s07-mls-review.md](docs/reviews/s07-mls-review.md). `mls-go` is unaudited. Passing RFC 9420 vectors is not a substitute for an external audit.

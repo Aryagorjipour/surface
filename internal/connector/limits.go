@@ -13,7 +13,11 @@ import (
 	"github.com/Aryagorjipour/surface/pkg/session"
 )
 
-const window = 60 * time.Second
+const (
+	window          = 60 * time.Second
+	maxLimitEntries = 4096
+	sweepEvery      = time.Second
+)
 
 // Config is the operator's ceilings and allowances for one Connector process.
 type Config struct {
@@ -44,12 +48,18 @@ func DefaultConfig() Config {
 }
 
 // Limits counts requests for one Connector process.
+// Each of the source and key maps holds at most maxLimitEntries ids.
+// Idle ids are dropped after the 60 second window. The idle walk runs at
+// most once per second. When a map is full, the id whose most recent stamp
+// is oldest is evicted and the new id is admitted. IPv6 sources share one
+// bucket per /64. IPv4-mapped addresses use the IPv4 bucket.
 type Limits struct {
-	cfg     Config
-	mu      sync.Mutex
-	now     func() time.Time
-	sources map[string][]time.Time
-	keys    map[string][]time.Time
+	cfg       Config
+	mu        sync.Mutex
+	now       func() time.Time
+	sources   map[string][]time.Time
+	keys      map[string][]time.Time
+	lastSweep time.Time
 }
 
 // NewLimits returns a limiter with the given config.
@@ -79,35 +89,56 @@ func (l *Limits) clock() time.Time {
 	return l.now()
 }
 
-// SourceHost is the connection host without the port.
-// An empty address shares the source named unknown.
+// SourceHost is the rate-limit bucket for a connection address.
+// An empty address shares the source named unknown. IPv4 stays the host.
+// IPv6 is the /64 prefix. An IPv4-mapped address uses the IPv4 host.
 func SourceHost(remoteAddr string) string {
 	if remoteAddr == "" {
 		return "unknown"
 	}
 	host, _, err := net.SplitHostPort(remoteAddr)
 	if err != nil {
-		return remoteAddr
+		return sourceBucket(remoteAddr)
 	}
 	if host == "" {
 		return "unknown"
 	}
-	return host
+	return sourceBucket(host)
+}
+
+func sourceBucket(host string) string {
+	if host == "" || host == "unknown" {
+		return "unknown"
+	}
+	ip := net.ParseIP(host)
+	if ip == nil {
+		return host
+	}
+	if v4 := ip.To4(); v4 != nil {
+		return v4.String()
+	}
+	ip = ip.To16()
+	if ip == nil {
+		return host
+	}
+	return ip.Mask(net.CIDRMask(64, 128)).String() + "/64"
 }
 
 // AllowSource reports whether this source may proceed.
 // A refused call does not occupy a slot.
 func (l *Limits) AllowSource(host string) bool {
-	if host == "" {
-		host = "unknown"
-	}
+	host = sourceBucket(host)
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	now := l.clock()
+	l.maybeSweepLocked(now)
 	kept := sweep(l.sources[host], now)
 	if len(kept) >= l.cfg.SourceAllowance {
 		storeStamps(l.sources, host, kept)
 		return false
+	}
+	if _, ok := l.sources[host]; !ok && len(l.sources) >= maxLimitEntries {
+		evictOldest(l.sources, nil)
 	}
 	l.sources[host] = append(kept, now)
 	return true
@@ -123,7 +154,9 @@ func (l *Limits) AllowKey(keys ...string) bool {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	now := l.clock()
+	l.maybeSweepLocked(now)
 	kept := make([][]time.Time, len(distinct))
+	fresh := 0
 	for i, key := range distinct {
 		kept[i] = sweep(l.keys[key], now)
 		if len(kept[i]) >= l.cfg.KeyAllowance {
@@ -131,6 +164,18 @@ func (l *Limits) AllowKey(keys ...string) bool {
 				storeStamps(l.keys, distinct[j], kept[j])
 			}
 			return false
+		}
+		if _, ok := l.keys[key]; !ok {
+			fresh++
+		}
+	}
+	keep := make(map[string]struct{}, len(distinct))
+	for _, key := range distinct {
+		keep[key] = struct{}{}
+	}
+	for len(l.keys)+fresh > maxLimitEntries {
+		if !evictOldest(l.keys, keep) {
+			break
 		}
 	}
 	for i, key := range distinct {
@@ -176,6 +221,53 @@ func storeStamps(m map[string][]time.Time, id string, stamps []time.Time) {
 		return
 	}
 	m[id] = stamps
+}
+
+func (l *Limits) maybeSweepLocked(now time.Time) {
+	if !l.lastSweep.IsZero() && !now.Before(l.lastSweep) && now.Sub(l.lastSweep) < sweepEvery {
+		return
+	}
+	l.lastSweep = now
+	sweepIdle(l.sources, now)
+	sweepIdle(l.keys, now)
+}
+
+func sweepIdle(m map[string][]time.Time, now time.Time) {
+	for id, stamps := range m {
+		storeStamps(m, id, sweep(stamps, now))
+	}
+}
+
+func evictOldest(m map[string][]time.Time, keep map[string]struct{}) bool {
+	var oldestID string
+	var oldest time.Time
+	found := false
+	for id, stamps := range m {
+		if _, skip := keep[id]; skip {
+			continue
+		}
+		recent := latestStamp(stamps)
+		if !found || recent.Before(oldest) || (recent.Equal(oldest) && id < oldestID) {
+			oldest = recent
+			oldestID = id
+			found = true
+		}
+	}
+	if !found {
+		return false
+	}
+	delete(m, oldestID)
+	return true
+}
+
+func latestStamp(stamps []time.Time) time.Time {
+	var latest time.Time
+	for _, stamp := range stamps {
+		if stamp.After(latest) {
+			latest = stamp
+		}
+	}
+	return latest
 }
 
 func bad(phrase string) (Fault, bool) {
