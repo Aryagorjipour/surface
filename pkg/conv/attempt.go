@@ -231,7 +231,7 @@ func (n *Node) dialDirect(ctx context.Context, raw, id, caller, target string, p
 		}
 		return false
 	}
-	n.noteLiveSession(sess)
+	n.noteLiveSession(sess, targetID)
 	return n.finishDirectDial(c, sess, id, target, raw)
 }
 
@@ -259,7 +259,7 @@ func (n *Node) dialDirectV2(ctx context.Context, raw, id, caller, target, caller
 		}
 		return false
 	}
-	n.noteLiveSession(sess)
+	n.noteLiveSession(sess, targetID)
 	return n.finishDirectDial(c, sess, id, target, raw)
 }
 
@@ -461,8 +461,13 @@ func (n *Node) udpDialWire(ctx context.Context, link transport.Transport, peer, 
 	tick := time.NewTicker(n.cfg.PunchEvery)
 	defer tick.Stop()
 	sawReply := false
+	sawFailedV3 := false
 	for {
 		if n.chatting(id) || ctx.Err() != nil {
+			if hybrid && ctx.Err() != nil && sawFailedV3 {
+				n.say(session.V3HandshakeWarning)
+				return false, true
+			}
 			if hybrid && !sawReply && ctx.Err() != nil {
 				return false, false
 			}
@@ -477,6 +482,10 @@ func (n *Node) udpDialWire(ctx context.Context, link transport.Transport, peer, 
 		if err != nil {
 			select {
 			case <-ctx.Done():
+				if hybrid && sawFailedV3 {
+					n.say(session.V3HandshakeWarning)
+					return false, true
+				}
 				return false, false
 			case <-tick.C:
 				continue
@@ -486,15 +495,14 @@ func (n *Node) udpDialWire(ctx context.Context, link transport.Transport, peer, 
 		sess, err := session.FinishOffer(reply, st)
 		if err != nil {
 			if hybrid {
-				n.say(session.V3HandshakeWarning)
-				return false, true
+				if v3ShapedReply(reply) {
+					sawFailedV3 = true
+				}
+				continue
 			}
 			continue
 		}
-		n.noteLiveSession(sess)
-		if session.Hybrid(sess) {
-			n.livePolicy().record(targetID)
-		}
+		n.noteLiveSession(sess, targetID)
 		if n.beginChat(link, sess, true, peer, ConvID(id), target, false, time.Time{}) {
 			n.say(ConnectedPrompt(true))
 			return true, false
@@ -556,11 +564,7 @@ func (n *Node) acceptDirect(msg []byte, id, caller, target string, proof session
 	if err := n.gate.Admit(id, sess); err != nil {
 		return nil, nil, err
 	}
-	if session.Hybrid(sess) {
-		n.livePolicy().record(callerID)
-	} else {
-		n.noteLiveSession(sess)
-	}
+	n.noteLiveSession(sess, callerID)
 	return reply, sess, nil
 }
 

@@ -135,10 +135,12 @@ func (g *Gate) dialOnce(ctx context.Context, conn transport.Transport, requestID
 	if err != nil {
 		return nil, err
 	}
-	if session.Hybrid(sess) {
-		g.livePolicy().record(targetID)
-	}
+	g.observeLive(sess, targetID)
 	return sess, nil
+}
+
+func v3ShapedReply(msg []byte) bool {
+	return len(msg) >= 2 && msg[0] == 0x02 && msg[1] == session.WireVersionV3
 }
 
 func offerWire(msg []byte) byte {
@@ -155,20 +157,33 @@ func (n *Node) livePolicy() LivePolicy {
 	return n.gate.livePolicy()
 }
 
-func (n *Node) noteLiveSession(sess *session.Session) {
-	if n == nil || sess == nil {
+func (g *Gate) observeLive(sess *session.Session, peer string) {
+	if g == nil || sess == nil {
 		return
 	}
 	if session.Hybrid(sess) {
+		g.livePolicy().record(peer)
 		return
 	}
-	n.mu.Lock()
-	shown := n.fallbackNoted
-	n.fallbackNoted = true
-	n.mu.Unlock()
-	if !shown {
-		n.say(session.ClassicalFallbackNotice)
+	g.mu.Lock()
+	if g.noticed == nil {
+		g.noticed = map[string]bool{}
 	}
+	shown := g.noticed[peer]
+	if peer != "" {
+		g.noticed[peer] = true
+	}
+	g.mu.Unlock()
+	if !shown {
+		g.livePolicy().say(session.ClassicalFallbackNotice)
+	}
+}
+
+func (n *Node) noteLiveSession(sess *session.Session, peer string) {
+	if n == nil || n.gate == nil {
+		return
+	}
+	n.gate.observeLive(sess, peer)
 }
 
 func (n *Node) icePathV2(ctx context.Context, id, caller, target string, proof session.HandshakeKey) {
@@ -286,10 +301,6 @@ func (n *Node) streamHandshake(ctx context.Context, link transport.Transport, id
 	if err != nil {
 		return nil, err
 	}
-	if session.Hybrid(sess) {
-		n.livePolicy().record(targetID)
-	} else {
-		n.noteLiveSession(sess)
-	}
+	n.noteLiveSession(sess, targetID)
 	return sess, nil
 }

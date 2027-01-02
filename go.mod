@@ -73,4 +73,3 @@ require (
 	modernc.org/memory v1.12.1 // indirect
 )
 
-replace github.com/pion/turn/v5 => ./third_party/pion-turn

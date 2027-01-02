@@ -29,6 +29,27 @@ Worst-case offer uses `MaxIDChars` 64 and `MaxKeyChars` 128: wire-v3 offer
 ICE seal adds a 4-byte length, 12-byte nonce, and 16-byte tag. A typical sealed
 wire-v3 offer is 1,749 B. The worst-case sealed offer is 1,862 B.
 
+## Datagram fragments
+
+Datagram carriers split any sealed ICE frame or UDP session frame larger than
+1,200 B into two fragments. Each fragment is at most 1,200 B, including an
+8-byte header. Frames that already fit in 1,200 B stay byte-identical.
+
+| Datagram | Bytes |
+| --- | ---: |
+| Typical sealed wire-v3 offer, fragment 0 | 1,200 |
+| Typical sealed wire-v3 offer, fragment 1 | 565 |
+| Typical wire-v3 UDP offer, fragment 0 | 1,200 |
+| Typical wire-v3 UDP offer, fragment 1 | 533 |
+| Typical sealed wire-v3 reply, fragment 0 | 1,200 |
+| Typical sealed wire-v3 reply, fragment 1 | 482 |
+| Worst-case sealed wire-v3 offer, fragment 0 | 1,200 |
+| Worst-case sealed wire-v3 offer, fragment 1 | 678 |
+| wire-v2 offer or reply | unchanged, under 1,200 |
+
+1,200 B leaves room under the 1,280 B IPv6 minimum MTU after IPv6 and UDP
+headers, and under the stock pion/turn 1,600 B read buffers after ChannelData.
+
 ## Handshake latency
 
 Each iteration runs offer, accept, and finish for one live handshake.
@@ -47,19 +68,10 @@ ciphertext.
 | Path | Limit | Measured fit |
 | --- | --- | --- |
 | Direct WebSocket | default read limit 32,768 B | fits |
-| ICE / UDP / relay adapter | `MaxCarrierMessage` = 2,048 | 1,830 B worst-case offer fits |
-| ICE seal | sealed typical offer 1,749 B | fits the 2,048 B session-frame cap |
+| ICE / UDP | `MaxCarrierMessage` = 2,048; datagrams ≤ 1,200 | hybrid frames fragment |
+| ICE seal | sealed typical offer 1,749 B | two fragments, 1,200 B and 565 B |
 | pion/ice v4.4.10 | `receiveMTU` 8,192 | fits |
-| pion/turn v5.1.5 | default inbound MTU 1,600; allocation `rtpMTU` 1,600 | sealed 1,749 B offer does not fit the stock 1,600 B reads |
+| pion/turn v5.1.5 | default inbound MTU 1,600; allocation `rtpMTU` 1,600 | 1,200 B fragments fit |
 
-This tree sets the Surface TURN server `InboundMTU` to 8,192 and vendors
-`github.com/pion/turn/v5` v5.1.5 with allocation `rtpMTU` raised from 1,600 to
-8,192. Without that change, a relay-only ICE handshake completed on wire-v2 and
-stalled on wire-v3 because the sealed offer was dropped or truncated.
-
-IPv6 minimum MTU is 1,280 B, so a 1,717 B offer and a 1,749 B sealed offer are
-larger than one minimum-MTU packet. On this runner, IPv4 loopback, the VM
-Ethernet path, and IPv6 loopback delivered 1,717 B, 1,749 B, 1,830 B, and
-2,048 B UDP datagrams. Those deliveries used local reassembly. A path that
-drops fragments, or a TURN hop that still reads 1,600 B, will not carry the
-hybrid handshake until that hop accepts the sealed frame.
+IPv6 minimum MTU is 1,280 B. A 1,200 B fragment plus a 40 B IPv6 header and an
+8 B UDP header is 1,248 B, so the fragment fits in one minimum-MTU packet.

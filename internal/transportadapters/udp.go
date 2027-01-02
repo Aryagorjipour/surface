@@ -16,14 +16,15 @@ const MaxCarrierMessage = 2048
 
 // UDP is a datagram [transport.Transport].
 type UDP struct {
-	conn *net.UDPConn
-	peer *net.UDPAddr
+	conn  *net.UDPConn
+	peer  *net.UDPAddr
+	reasm *reassembler
 }
 
 // NewUDP returns a Transport that reads and writes datagrams on conn.
 // peer may be nil until the first datagram arrives.
 func NewUDP(conn *net.UDPConn, peer *net.UDPAddr) *UDP {
-	return &UDP{conn: conn, peer: peer}
+	return &UDP{conn: conn, peer: peer, reasm: newReassembler(MaxCarrierMessage)}
 }
 
 // Read returns the next datagram from the punched peer.
@@ -59,9 +60,14 @@ func (u *UDP) Read(ctx context.Context) ([]byte, error) {
 		if u.peer == nil && addr != nil {
 			u.peer = addr
 		}
-		out := make([]byte, n)
-		copy(out, buf[:n])
-		return out, nil
+		if u.reasm == nil {
+			u.reasm = newReassembler(MaxCarrierMessage)
+		}
+		frame, ok := u.reasm.push(buf[:n], time.Now())
+		if !ok {
+			continue
+		}
+		return frame, nil
 	}
 }
 
@@ -79,8 +85,16 @@ func (u *UDP) Write(ctx context.Context, frame []byte) error {
 	if len(frame) < 1 || len(frame) > MaxCarrierMessage || u.peer == nil {
 		return fmt.Errorf("refused")
 	}
-	_, err := u.conn.WriteToUDP(frame, u.peer)
-	return err
+	parts, err := splitDatagrams(frame, MaxCarrierMessage)
+	if err != nil {
+		return err
+	}
+	for _, part := range parts {
+		if _, err := u.conn.WriteToUDP(part, u.peer); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // Close closes the UDP socket.

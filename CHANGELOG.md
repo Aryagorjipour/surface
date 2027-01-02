@@ -10,6 +10,9 @@
 - Live sessions expose whether the completed handshake was hybrid `wire-v3` or classical `wire-v2`, so a later desk change can render the badge. This change does not add the TUI badge.
 - Design RFC for live hybrid `wire-v3` (`X25519 + ML-KEM-1024`) in `docs/s15-wire-v3-rfc.md`. MLS suite 1 stays classical. Post-quantum MLS remains a separate tracking item.
 - Handshake size and latency measurements for `wire-v2` and `wire-v3` in `docs/reviews/s15-wire-v3-bench.md`.
+- Datagram carriers split sealed ICE frames and UDP session frames larger than 1,200 B into two fragments. Frames that already fit stay byte-identical, so `wire-v2` and v0.6.x peers are unchanged. Stock pion/turn v5 can carry a relay-only `wire-v3` handshake.
+- On UDP, a junk or failed reply is ignored until the `wire-v3` deadline. The first valid `wire-v3` reply finishes the handshake. If the deadline passes after a failed `wire-v3`-shaped reply, the attempt is refused and is not retried as `wire-v2`.
+- Every live handshake path records a completed `wire-v3` peer and shows the classical fallback notice at most once per peer.
 
 ## [0.6.0] - 2027-01-02
 

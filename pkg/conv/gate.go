@@ -24,6 +24,7 @@ type Gate struct {
 	bootstrapOK func(requestID string) bool
 	tracer      trace.Tracer
 	policy      LivePolicy
+	noticed     map[string]bool
 }
 
 type invite struct {
@@ -199,11 +200,7 @@ func (g *Gate) finishAdmit(ctx context.Context, conn transport.Transport, msg []
 		_ = conn.Close()
 		return err
 	}
-	if session.Hybrid(sess) {
-		g.livePolicy().record(callerID)
-	} else {
-		g.livePolicy().say(session.ClassicalFallbackNotice)
-	}
+	g.observeLive(sess, callerID)
 	if err := conn.Write(ctx, reply); err != nil {
 		return err
 	}

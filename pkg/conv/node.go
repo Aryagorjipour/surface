@@ -18,8 +18,6 @@ type Node struct {
 	punch  PunchDialer
 	relay  RelayDialer
 	ice    ICEDialer
-
-	fallbackNoted bool
 }
 
 // New returns a Node for cfg.
