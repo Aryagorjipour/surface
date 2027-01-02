@@ -92,12 +92,14 @@ func TestHandshakeRejectsBadProof(t *testing.T) {
 		{name: "spent", proof: raw, id: "req-1", key: "caller", spent: true},
 	}
 	for _, tc := range cases {
-		sum := proofMAC(tc.proof[:], macInput(typeOffer, tc.id, tc.key, "target", "caller-id", "target-id", offerEph(t, offer), nil))
+		eph, kemEK := offerV3Parts(t, offer)
+		input := transcriptV3(typeOffer, tc.id, tc.key, "target", "caller-id", "target-id", eph, nil, kemEK, nil)
+		sum := proofMAC(tc.proof[:], input)
 		if len(sum) != sha256.Size {
 			t.Fatalf("%s mac %d", tc.name, len(sum))
 		}
 		manual := hmac.New(sha256.New, tc.proof[:])
-		_, _ = manual.Write(macInput(typeOffer, tc.id, tc.key, "target", "caller-id", "target-id", offerEph(t, offer), nil))
+		_, _ = manual.Write(input)
 		if !hmac.Equal(sum, manual.Sum(nil)) {
 			t.Fatalf("%s mac ignored part of the proof", tc.name)
 		}
@@ -460,13 +462,13 @@ func dropKey(s *Session) {
 	s.recv = nil
 }
 
-func offerEph(t *testing.T, offer []byte) []byte {
+func offerV3Parts(t *testing.T, offer []byte) (eph, kemEK []byte) {
 	t.Helper()
-	eph, _, err := splitOffer(offer)
+	eph, kemEK, _, err := splitOfferV3(offer)
 	if err != nil {
 		t.Fatal(err)
 	}
-	return eph
+	return eph, kemEK
 }
 
 func flipKey(in HandshakeKey, i int) HandshakeKey {
@@ -566,15 +568,15 @@ func TestReplayUsesFrameHashOnly(t *testing.T) {
 }
 
 func TestMismatchedWireVersionRejected(t *testing.T) {
-	if WireVersion != 2 {
-		t.Fatalf("wire version %d", WireVersion)
+	if WireVersion != 2 || WireVersionV3 != 3 {
+		t.Fatalf("wire versions %d %d", WireVersion, WireVersionV3)
 	}
 	dialer, listener, key := pair(t)
 	frame, err := Seal(dialer, "versioned", 0)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if frame[1] != WireVersion {
+	if frame[1] != WireVersionV3 {
 		t.Fatalf("sealed version %d", frame[1])
 	}
 
@@ -596,7 +598,7 @@ func TestMismatchedWireVersionRejected(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if offer[1] != WireVersion {
+	if offer[1] != WireVersionV3 {
 		t.Fatalf("offer version %d", offer[1])
 	}
 	stale := append([]byte(nil), offer...)
