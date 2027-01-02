@@ -50,7 +50,7 @@ func (a *app) println(args ...any) {
 		a.note(note{kind: noteText, text: lineText(args...)})
 		return
 	}
-	fmt.Println(args...)
+	fmt.Println(sanitizeArgs(args)...)
 }
 
 func (a *app) lobbyLog(text string) {
@@ -58,7 +58,7 @@ func (a *app) lobbyLog(text string) {
 		a.note(note{kind: noteLobby, text: text})
 		return
 	}
-	fmt.Println(text)
+	fmt.Println(sanitizeDisplay(text))
 }
 
 func (a *app) confirm(text string) {
@@ -66,7 +66,19 @@ func (a *app) confirm(text string) {
 		a.note(note{kind: noteToast, level: toastSuccess, text: text})
 		return
 	}
-	fmt.Println(text)
+	fmt.Println(sanitizeDisplay(text))
+}
+
+func sanitizeArgs(args []any) []any {
+	out := make([]any, len(args))
+	for i, arg := range args {
+		if s, ok := arg.(string); ok {
+			out[i] = sanitizeDisplay(s)
+			continue
+		}
+		out[i] = arg
+	}
+	return out
 }
 
 func (a *app) serveDesk(in io.Reader, out io.Writer) error {

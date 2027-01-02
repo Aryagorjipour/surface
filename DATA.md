@@ -38,7 +38,7 @@ The connector process can read every column. Anyone who can read the database fi
 
 A caller with a valid per-identity session token can look up a peer. When a join token is configured, that token is also required. The response includes `key`, `address`, `state`, and `identity`.
 
-`turso_url` accepts a local libSQL `file:` URL or a hosted libSQL URL. A Turso cloud account is not required. The dev stack uses `file:/app/data/surface.db`.
+`turso_url` accepts a local libSQL `file:` URL or a hosted libSQL URL. A Turso cloud account is not required. The dev stack uses `file:/app/data/surface.db`. A local database file, and any `-wal`, `-shm`, or `-journal` sidecar, is mode 0600. The connector tightens an existing file to 0600 on start.
 
 ## Redis peer cache
 
@@ -198,7 +198,7 @@ Do not use the dev token on a reachable connector.
 
 `surface` and the connector write JSON slog to stdout. Logged fields include `service`, `addr`, `err`, `endpoint`, `op`, `class`, and `count`. Treat stdout as sensitive.
 
-If `OTEL_STDOUT` is `1`, spans go to stdout and the OTLP exporter is not started. Otherwise traces stay off until `OTEL_EXPORTER_OTLP_ENDPOINT` is set. The OTLP exporter uses an insecure client. Connector route spans record the route template and the HTTP status.
+If `OTEL_STDOUT` is `1`, spans go to stdout and the OTLP exporter is not started. Otherwise traces stay off until `OTEL_EXPORTER_OTLP_ENDPOINT` is set. The value must be an `http://` or `https://` URL with a host. A bare `host:port` is refused at startup. The connector flag is `--trace-endpoint`. An `http://` URL uses an insecure client. An `https://` URL uses TLS. Connector route spans record the route template and the HTTP status.
 
 ## Chat lines
 

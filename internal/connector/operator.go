@@ -67,7 +67,7 @@ func ConnectorHelp() string {
   --cache-addr address
         cache address (default unset)
   --trace-endpoint endpoint
-        trace endpoint (default unset)
+        OTLP HTTP URL, http:// or https:// with a host (default unset)
   --punch address
         punch listen address (default 127.0.0.1:8081)
   --mailbox duration
@@ -176,7 +176,7 @@ func ParseOperator(args []string, lookup func(string) (string, bool)) (Operator,
 	maxID := fs.String("max-id-chars", "64", "max id characters")
 	maxBody := fs.String("max-body-bytes", "8192", "max body bytes")
 	cacheAddr := fs.String("cache-addr", "", "cache address")
-	trace := fs.String("trace-endpoint", "", "trace endpoint")
+	trace := fs.String("trace-endpoint", "", "OTLP HTTP URL, http:// or https:// with a host")
 	punch := fs.String("punch", "127.0.0.1:8081", "punch listen address")
 	mailboxFlag := fs.String("mailbox", "", "mailbox TTL")
 	channelsFlag := fs.Bool("channels", false, "shared-channel delivery service")

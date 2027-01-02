@@ -63,10 +63,14 @@ func Open(ctx context.Context, url, token string, encKey []byte) (*Store, error)
 	dsn := url
 	isFile := strings.HasPrefix(url, "file:")
 
+	var filePath string
 	if isFile {
-		path := strings.TrimPrefix(url, "file:")
-		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		filePath = sqliteFilePath(url)
+		if err := os.MkdirAll(filepath.Dir(filePath), 0o700); err != nil {
 			return nil, fmt.Errorf("create data dir: %w", err)
+		}
+		if err := ensureSQLiteFile(filePath); err != nil {
+			return nil, fmt.Errorf("create sqlite file: %w", err)
 		}
 	} else if token != "" {
 		dsn = fmt.Sprintf("%s?authToken=%s", url, token)
@@ -87,6 +91,14 @@ func Open(ctx context.Context, url, token string, encKey []byte) (*Store, error)
 		}
 		return nil, fmt.Errorf("ping turso: %w", err)
 	}
+	if isFile {
+		if err := restrictSQLiteFiles(filePath); err != nil {
+			if cerr := db.Close(); cerr != nil {
+				return nil, fmt.Errorf("restrict sqlite files: %w; close: %v", err, cerr)
+			}
+			return nil, fmt.Errorf("restrict sqlite files: %w", err)
+		}
+	}
 
 	s := &Store{db: db, encKey: encKey}
 	if err := s.migrate(ctx); err != nil {
@@ -95,7 +107,40 @@ func Open(ctx context.Context, url, token string, encKey []byte) (*Store, error)
 		}
 		return nil, err
 	}
+	if isFile {
+		if err := restrictSQLiteFiles(filePath); err != nil {
+			if cerr := db.Close(); cerr != nil {
+				return nil, fmt.Errorf("restrict sqlite files: %w; close: %v", err, cerr)
+			}
+			return nil, fmt.Errorf("restrict sqlite files: %w", err)
+		}
+	}
 	return s, nil
+}
+
+func sqliteFilePath(url string) string {
+	path := strings.TrimPrefix(url, "file:")
+	if i := strings.IndexAny(path, "?#"); i >= 0 {
+		path = path[:i]
+	}
+	return path
+}
+
+func ensureSQLiteFile(path string) error {
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		return err
+	}
+	return f.Close()
+}
+
+func restrictSQLiteFiles(path string) error {
+	for _, name := range []string{path, path + "-wal", path + "-shm", path + "-journal"} {
+		if err := os.Chmod(name, 0o600); err != nil && !os.IsNotExist(err) {
+			return err
+		}
+	}
+	return nil
 }
 
 func (s *Store) migrate(ctx context.Context) error {

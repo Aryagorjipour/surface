@@ -5,6 +5,10 @@
 ### Security
 
 - Rate-limit maps for connector sources, connector keys, and inbound `/fed/v1/` sources never evict an id that is currently at or over its allowance. When a map of 4096 ids is full, the oldest id that is still under its allowance is evicted. If every entry is at or over its allowance, the new id is refused until a window ends.
+- The `surface` direct WebSocket listener sets `ReadHeaderTimeout` to 5 seconds and `IdleTimeout` to 60 seconds. An incomplete request header is closed. After the upgrade, connection deadlines are cleared so a live chat is not cut by those HTTP timeouts.
+- A local connector SQLite file, and any `-wal`, `-shm`, or `-journal` sidecar it creates, is mode 0600. An existing file is tightened to 0600 on start.
+- Line-mode chat strips terminal escapes and other control characters from inbound peer lines and other peer-supplied strings before printing.
+- `--trace-endpoint` and `OTEL_EXPORTER_OTLP_ENDPOINT` must be an `http://` or `https://` URL with a host. A bare `host:port` is refused at startup.
 
 ## [0.7.1] - 2027-01-02
 
